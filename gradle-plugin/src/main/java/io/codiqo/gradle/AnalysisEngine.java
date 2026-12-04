@@ -66,11 +66,13 @@ public class AnalysisEngine {
             }
         }
     }
-    /** the run's settings with the lombok agent the daemon resolved for the language server */
+    /** the run's settings with what the daemon resolved for the language server: the lombok agent and how to run Gradle */
     @VisibleForTesting
     public static RunArgs runArgs(AnalysisRequest request) {
         RunArgs toReturn = runArgs(request.getSettings());
         Optional.ofNullable(request.getLombokAgentJar()).map(File::new).ifPresent(toReturn.getAgents()::add);
+        Optional.ofNullable(request.getGradleJavaHome()).map(File::new).ifPresent(toReturn::setGradleJavaHome);
+        toReturn.getGradleArguments().addAll(request.getGradleArguments());
         return toReturn;
     }
     /**

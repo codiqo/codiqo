@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -94,6 +95,7 @@ import org.eclipse.lsp4j.services.LanguageClient;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.slf4j.event.Level;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Maps;
 
 import io.codiqo.api.BuildTool;
@@ -363,12 +365,7 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         mavenImport.put("disableTestClasspathFlag", false);
         importOpts.put("maven", mavenImport);
 
-        Map<String, Object> gradleImport = Maps.newHashMap();
-        gradleImport.put("enabled", importerEnabled(BuildTool.GRADLE));
-        gradleImport.put("wrapper", Map.of("enabled", true));
-        gradleImport.put("offline", Map.of("enabled", false));
-        gradleImport.put("annotationProcessing", Map.of("enabled", true));
-        importOpts.put("gradle", gradleImport);
+        importOpts.put("gradle", gradleImport(args, importerEnabled(BuildTool.GRADLE)));
 
         importOpts.put("exclusions", List.of(
                 "**/node_modules/**",
@@ -627,5 +624,23 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
             return true;
         }
         return buildTool == importer;
+    }
+    /**
+     * java.import.gradle: the import runs the build's own Gradle through its wrapper, on the JDK and with the toolchain
+     * arguments that Gradle ran with in the build ({@link RunArgs#getGradleJavaHome()}). Run on the server's Java 25
+     * instead, Gradle 8.14.1 failed to start ("Can't use Java 25 and Gradle 8.14.1 to import Gradle project"), no file
+     * mapped to a project, and every caller count was zero. On Linux the server cannot find a fitting JDK by itself, as
+     * JDK detection is off (see JdtLspProcess); on macOS it still registers the installed JDKs and picked one of them.
+     */
+    @VisibleForTesting
+    public static Map<String, Object> gradleImport(RunArgs args, boolean enabled) {
+        Map<String, Object> toReturn = Maps.newHashMap();
+        toReturn.put("enabled", enabled);
+        toReturn.put("wrapper", Map.of("enabled", true));
+        toReturn.put("offline", Map.of("enabled", false));
+        toReturn.put("annotationProcessing", Map.of("enabled", true));
+        toReturn.put("arguments", args.getGradleArguments());
+        Optional.ofNullable(args.getGradleJavaHome()).ifPresent(home -> toReturn.put("java", Map.of("home", home.getAbsolutePath())));
+        return toReturn;
     }
 }

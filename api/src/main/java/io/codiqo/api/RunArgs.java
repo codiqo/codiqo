@@ -426,6 +426,21 @@ public class RunArgs {
     private transient File gradleHome;
 
     /**
+     * JDK the analysed build's Gradle ran on, which the language server runs that Gradle on to import the build. The
+     * server's own JDK can be too new for it: Gradle 8.14 cannot compile a build script on Java 25, so a build whose
+     * Gradle ran on an older JDK, the analysis still on 25, left the server without a project. The Gradle plugin sets
+     * the daemon's JDK. Unset means the server's own runtime.
+     */
+    @Nullable
+    private transient File gradleJavaHome;
+
+    /**
+     * Arguments the language server passes Gradle when it imports the build: the toolchain locations the build was
+     * given on its command line, which the import needs once its Gradle runs on another JDK than the toolchain.
+     */
+    private transient List<String> gradleArguments = Lists.newArrayList();
+
+    /**
      * Bytecode index over the built reactor, assigned by the Maven analyze mojo for the duration of the analysis.
      * Readers reach the same scan through their own {@link ProjectSpec} rather than off this field, which is why it
      * has no getter call sites in the engine.

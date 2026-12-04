@@ -51,6 +51,10 @@ public class AnalysisRequest implements Serializable {
     private String lombokAgentJar;
     private String lombokAgentError;
 
+    /** the daemon's JDK and the toolchain arguments it was given, for the language server's import of the build */
+    private String gradleJavaHome;
+    private List<String> gradleArguments = Lists.newArrayList();
+
     private Map<String, String> settings = Maps.newTreeMap();
     private List<ModuleData> modules = Lists.newArrayList();
 }

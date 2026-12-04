@@ -79,6 +79,8 @@ class AnalysisRequestSerializationTest {
         toReturn.setBuildFailureDetail(":app:compileJava: Execution failed for task ':app:compileJava'.");
         toReturn.setBuildFailureCategory(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE);
         toReturn.setCompilerCrash("App.java:4: error: An unhandled exception was thrown by the Error Prone static analysis plugin.");
+        toReturn.setGradleJavaHome("/jdk-21");
+        toReturn.getGradleArguments().add("-Porg.gradle.java.installations.paths=/jdk-25");
         toReturn.getModules().add(module);
         return toReturn;
     }

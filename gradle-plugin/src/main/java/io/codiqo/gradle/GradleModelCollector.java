@@ -15,6 +15,7 @@ import java.util.Set;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.gradle.api.GradleException;
 import org.gradle.api.Project;
@@ -33,6 +34,7 @@ import org.gradle.api.tasks.SourceSet;
 import org.gradle.api.tasks.SourceSetContainer;
 import org.gradle.api.tasks.testing.Test;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
@@ -57,6 +59,7 @@ public class GradleModelCollector {
     private static final String CODIQO_OUTPUT_DIR = "codiqo";
     private static final String VERSIONS_RESOURCE = "codiqo.versions";
     private static final String LOMBOK_MODULE = "org.projectlombok:lombok";
+    private static final String TOOLCHAIN_PROPERTY_PREFIX = "org.gradle.java.installations.";
 
     /** @param unresolved receives every module classpath that could not be resolved, by its configuration's path */
     public AnalysisRequest collect(Project root, CodiqoExtension ext, Map<String, Throwable> unresolved) {
@@ -93,6 +96,14 @@ public class GradleModelCollector {
         RunArgs args = GradleSettings.runArgs(settings);
         request.setSettings(settings);
 
+        /**
+         * The language server imports the build by running its Gradle again, so it runs it as this build ran: on the
+         * daemon's JDK, which can run this Gradle when the server's own is too new for it, and with the toolchain locations
+         * the command line gave, which that import needs to find the toolchain on another JDK than its own.
+         */
+        request.setGradleJavaHome(System.getProperty("java.home"));
+        request.setGradleArguments(toolchainArguments(root.getGradle().getStartParameter().getProjectProperties()));
+
         if (args.isJdtLombokAgent()) {
             resolveLombokAgent(root, request);
         }
@@ -105,6 +116,18 @@ public class GradleModelCollector {
             }
         }
         return request;
+    }
+    /**
+     * The command line's {@code -P} toolchain-location properties as the arguments that give them again. Only these: the
+     * rest can hold credentials, and the language server's import is logged.
+     */
+    @VisibleForTesting
+    public List<String> toolchainArguments(Map<String, String> projectProperties) {
+        return projectProperties.entrySet().stream()
+                .filter(property -> Strings.CS.startsWith(property.getKey(), TOOLCHAIN_PROPERTY_PREFIX))
+                .map(property -> "-P" + property.getKey() + "=" + property.getValue())
+                .sorted()
+                .toList();
     }
     /**
      * Empty for anything that is not an analysable leaf. Container projects are skipped (Maven parity: an empty

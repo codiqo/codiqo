@@ -405,7 +405,10 @@ measured.
   run (1.62.0 and later, the default) needs Java 25; `codiqo.javaHome` names that JDK when Maven or Gradle runs on
   an older one. On Maven it is also the JDK the analysed commit is built with; on Gradle it runs only the analysis.
   A Maven project that must build on an older JDK keeps that JDK in `codiqo.javaHome` and names a Java 25 JDK for
-  the language server alone in `codiqo.jdtlsJavaHome`.
+  the language server alone in `codiqo.jdtlsJavaHome`. On Gradle, the language server imports the build by running
+  its Gradle on the JDK the build ran it on, so a Gradle too old for Java 25 can run on an older JDK while the
+  analysis runs on 25. Give that Gradle the JDK 25 toolchain with `-Porg.gradle.java.installations.paths`; the
+  import receives the same `-Porg.gradle.java.installations.*` properties.
 - Maven 3.10 or newer, or Gradle.
 - The `opencode` executable on the `PATH` for the AI review (`npm install -g @opencode/cli`; the GitHub Action
   installs it for you).
