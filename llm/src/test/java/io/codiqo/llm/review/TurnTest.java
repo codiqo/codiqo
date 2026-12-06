@@ -104,7 +104,7 @@ class TurnTest {
         assertEquals(List.of(PROMPT), prompts, "the turn is not prompted again");
     }
     /**
-     * Every type OpenCode 2.4.1 ends a turn with other than the two the commit causes, plus one no version has yet: each
+     * Every type OpenCode 2.4.5 ends a turn with other than the two the commit causes, plus one no version has yet: each
      * halts the project, so the commit is reviewed again on resume rather than silently excluded. The types are those of
      * its session/to-session-error.ts, which provider.chatgpt-workspace-limit joined in 2.4.0, those its runner records
      * itself (aborted and tool.result-missing in session/runner/step.ts, aborted again in session/execution/restart.ts)
