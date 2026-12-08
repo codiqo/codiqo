@@ -1,5 +1,6 @@
 package io.codiqo.maven.surefire;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -10,11 +11,13 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Objects;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Build;
 import org.apache.maven.model.Model;
 import org.apache.maven.model.Plugin;
 import org.apache.maven.model.PluginExecution;
+import org.apache.maven.model.PluginManagement;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.junit.jupiter.api.AfterEach;
@@ -87,6 +90,51 @@ class JUnitTimeoutInjectorTest {
         String argLine = argLine(surefire);
         assertTrue(argLine.startsWith("-Xmx1g "), "the project's existing argLine must be preserved");
         assertTrue(argLine.contains(DEFAULT_ARG), "the timeout args must be appended after the existing argLine");
+    }
+
+    @Test
+    void definesAnUndefinedLonePropertyReferenceAsEmpty() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("${surefireArgLine}"));
+        build.addPlugin(surefire);
+        Plugin failsafe = plugin(MAVEN_PLUGINS, FAILSAFE);
+        failsafe.addExecution(executionWithArgLine("integration-test", "${failsafeArgLine}"));
+        build.addPlugin(failsafe);
+
+        MavenProject project = runInjector(build, "jar", TIMEOUT_SECONDS, "${defaultArgLine}");
+
+        assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("surefireArgLine"), "Maven drops a lone reference nothing defines, so it must evaluate to nothing beside the timeout");
+        assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("failsafeArgLine"), "an execution's lone reference must be defined too");
+        assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("defaultArgLine"), "an argLine project property that is one lone reference is dropped by Maven as well");
+        assertTrue(argLine(surefire).startsWith("${surefireArgLine} "), "the reference stays, so a plugin that sets it during the build still reaches the test JVM");
+    }
+
+    @Test
+    void definesNothingForAPluginTheModuleOnlyManages() {
+        Build build = build();
+        build.addPlugin(plugin(MAVEN_PLUGINS, SUREFIRE));
+        Plugin failsafe = plugin(MAVEN_PLUGINS, FAILSAFE);
+        failsafe.setConfiguration(configurationWithArgLine("${failsafeArgLine}"));
+        PluginManagement management = new PluginManagement();
+        management.addPlugin(failsafe);
+        build.setPluginManagement(management);
+
+        MavenProject project = runInjector(build, "jar", TIMEOUT_SECONDS, null);
+
+        assertNull(project.getProperties().getProperty("failsafeArgLine"), "a managed failsafe the module never binds runs no test JVM, so its argLine must not define a module-wide property");
+    }
+
+    @Test
+    void leavesEmbeddedPropertyReferencesAlone() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Xmx1g ${undefinedOptions}"));
+        build.addPlugin(surefire);
+
+        MavenProject project = runInjector(build, "jar", TIMEOUT_SECONDS, null);
+
+        assertNull(project.getProperties().getProperty("undefinedOptions"), "an embedded reference was literal text before the timeout was appended too, so it is not the injector's to define");
     }
 
     @Test
@@ -169,9 +217,9 @@ class JUnitTimeoutInjectorTest {
         runInjector(build, "jar", seconds, null);
     }
 
-    private static void runInjector(Build build, String packaging, long seconds, String argLineProperty) {
+    private static MavenProject runInjector(Build build, String packaging, long seconds, String argLineProperty) {
         System.setProperty(SurefireInjectorConfig.PROP_PER_TEST_TIMEOUT_SECONDS, String.valueOf(seconds));
-        afterProjectsRead(build, packaging, argLineProperty);
+        return afterProjectsRead(build, packaging, argLineProperty);
     }
 
     private static void runInjectorWithoutTimeout(Build build) {
@@ -179,7 +227,7 @@ class JUnitTimeoutInjectorTest {
         afterProjectsRead(build, "jar", null);
     }
 
-    private static void afterProjectsRead(Build build, String packaging, String argLineProperty) {
+    private static MavenProject afterProjectsRead(Build build, String packaging, String argLineProperty) {
         Model model = new Model();
         model.setArtifactId("module-under-test");
         model.setPackaging(packaging);
@@ -187,12 +235,13 @@ class JUnitTimeoutInjectorTest {
         if (Objects.nonNull(argLineProperty)) {
             model.addProperty("argLine", argLineProperty);
         }
-        MavenProject project = new MavenProject(model);
+        MavenProject toReturn = new MavenProject(model);
 
         MavenSession session = mock(MavenSession.class);
-        when(session.getAllProjects()).thenReturn(List.of(project));
+        when(session.getAllProjects()).thenReturn(List.of(toReturn));
 
         new JUnitTimeoutInjector().afterProjectsRead(session);
+        return toReturn;
     }
 
     private static Xpp3Dom configurationWithArgLine(String value) {
