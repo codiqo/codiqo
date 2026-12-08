@@ -28,6 +28,7 @@ import org.apache.maven.model.PluginExecution;
 import org.apache.maven.model.PluginManagement;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
+import org.eclipse.sisu.Priority;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -44,7 +45,25 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Singleton
 @Named("codiqo-jacoco-injector")
+@Priority(JacocoAgentInjector.PARTICIPANT_PRIORITY)
 public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
+    /**
+     * Sisu ranks the lifecycle participants Maven runs by this, highest first, and it must stay above the per-test
+     * timeout injector's ({@code JUnitTimeoutInjector}). Only this participant strips the project's JaCoCo agent tokens,
+     * so only it can see that {@code <argLine>@{argLine} ${x}</argLine>} is the lone reference ${x} once those are gone:
+     * run after the timeout flags were appended, it saw a composite, defined nothing, and ${x} reached the test JVM as
+     * literal text. Without a priority the order was only the order of the two jars on maven.ext.class.path.
+     *
+     * <p>The two values sit at the bottom of the range so that they order only these two participants. Sisu ranks a
+     * participant without a priority at {@code Integer.MIN_VALUE} plus the rank of the injector that found it, and every
+     * injector Plexus adds later ranks higher: the one for maven.ext.class.path, which holds this jar, ranks lowest, and
+     * the project's {@code .mvn/extensions.xml} above it. Their participants therefore ran before this one; a priority
+     * above theirs would run this participant first, and an agent such an extension appends to the argLine would then
+     * land after JaCoCo, which {@code appendAgent} keeps last. A build extension the POM declares is not ordered by rank
+     * at all: Maven looks its participants up after these, once per project realm, and runs them after both injectors.
+     */
+    public static final int PARTICIPANT_PRIORITY = Integer.MIN_VALUE + 1;
+
     /** surefire's late property evaluation, {@code @{argLine}} */
     private static final String LATE_PROPERTY_START = "@{";
     private static final String MAVEN_PLUGINS_GROUP_ID = "org.apache.maven.plugins";
@@ -141,8 +160,8 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         Set<String> agentPropertyNames = jacocoAgentPropertyNames(project);
         String argLineProperty = StringUtils.trimToEmpty(project.getProperties().getProperty(ARG_LINE));
 
-        injectAgent(resolveSurefire(project), javaAgent, agentPropertyNames, argLineProperty);
-        findDeclaredPlugin(project, FAILSAFE_ARTIFACT_ID).ifPresent(failsafe -> injectAgent(failsafe, javaAgent, agentPropertyNames, argLineProperty));
+        injectAgent(resolveSurefire(project), javaAgent, agentPropertyNames, argLineProperty, project);
+        findDeclaredPlugin(project, FAILSAFE_ARTIFACT_ID).ifPresent(failsafe -> injectAgent(failsafe, javaAgent, agentPropertyNames, argLineProperty, project));
 
         log.info("[codiqo] injected JaCoCo agent into {} test argLine (destfile: {})", project.getArtifactId(), destFile);
     }
@@ -166,7 +185,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         }
         return jacocoAgent;
     }
-    private static void injectAgent(Plugin plugin, String javaAgent, Set<String> agentPropertyNames, String argLineProperty) {
+    private static void injectAgent(Plugin plugin, String javaAgent, Set<String> agentPropertyNames, String argLineProperty, MavenProject project) {
         /**
          * append to the plugin-level argLine, which reaches the executions the lifecycle adds later (surefire's
          * default-test), and to every declared execution. A declared execution already carries its own merged copy of
@@ -179,7 +198,13 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
             config = new Xpp3Dom(CONFIGURATION);
             plugin.setConfiguration(config);
         }
-        appendAgent(config, javaAgent, agentPropertyNames, argLineProperty);
+        /**
+         * read from the plugin list, never through getPluginsAsMap(): that builds and caches the module's plugin map,
+         * which addPlugin never clears, so a plugin a later participant adds would be missing from
+         * MavenProject.getPlugin for the rest of the build
+         */
+        boolean bound = project.getBuild().getPlugins().contains(plugin);
+        appendAgent(config, javaAgent, agentPropertyNames, argLineProperty, project, bound);
 
         for (PluginExecution execution : plugin.getExecutions()) {
             Xpp3Dom executionConfig = (Xpp3Dom) execution.getConfiguration();
@@ -187,10 +212,10 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
                 executionConfig = new Xpp3Dom(CONFIGURATION);
                 execution.setConfiguration(executionConfig);
             }
-            appendAgent(executionConfig, javaAgent, agentPropertyNames, argLineProperty);
+            appendAgent(executionConfig, javaAgent, agentPropertyNames, argLineProperty, project, bound);
         }
     }
-    private static void appendAgent(Xpp3Dom config, String javaAgent, Set<String> agentPropertyNames, String argLineProperty) {
+    private static void appendAgent(Xpp3Dom config, String javaAgent, Set<String> agentPropertyNames, String argLineProperty, MavenProject project, boolean bound) {
         /**
          * the agent deliberately goes LAST: running jacoco before another transforming -javaagent (e.g. allure's
          * aspectjweaver) was verified to destroy recording in that JVM entirely (a server module went from 448 covered
@@ -205,14 +230,47 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
             /**
              * with no explicit argLine surefire falls back to the ${argLine} PROJECT property; the injected value
              * replaces that fallback, so a static argLine property (JVM opts some projects define there) must be
-             * carried over
+             * carried over, without the agent's own tokens for the reason stripAgentPropertyTokens gives
              */
-            argLine.setValue(StringUtils.isBlank(argLineProperty) ? javaAgent : argLineProperty + " " + javaAgent);
+            String carried = stripAgentPropertyTokens(argLineProperty, agentPropertyNames);
+            defineLonePropertyReference(carried, project, bound);
+            argLine.setValue(StringUtils.isBlank(carried) ? javaAgent : carried + StringUtils.SPACE + javaAgent);
             return;
         }
 
         String base = stripAgentPropertyTokens(StringUtils.defaultString(argLine.getValue()), agentPropertyNames);
+        defineLonePropertyReference(base, project, bound);
         argLine.setValue(StringUtils.isBlank(base) ? javaAgent : base + " " + javaAgent);
+    }
+    /**
+     * Defines, as empty, the property named by the value the agent is appended to (an argLine once the agent's own
+     * property tokens are stripped, or the argLine project property an argLine is created from) when that value is one
+     * ${name} reference and nothing else, and the project does not define the property. Maven drops such an argLine: its
+     * parameter evaluator returns null for an expression it cannot resolve when that expression is the whole value, and
+     * the test JVM starts without one. Appending the agents makes the value a composite, in which Maven leaves an
+     * unresolved expression as literal text, and the test JVM then refuses to start on it: spring-ai declares
+     * {@code <argLine>${surefireArgLine}</argLine>} and defines the property nowhere, and every module's tests died with
+     * "The forked VM terminated without properly saying goodbye", so every commit was excluded as a build failure.
+     *
+     * <p>The value is read exactly as Maven's {@code stripTokens} reads one, so this matches the values Maven treats as
+     * one expression. The empty value keeps Maven's own outcome for the argLine. A system or user property of that name
+     * still wins, since the evaluator reads those before the project's properties, and so does a plugin that sets the
+     * property unconditionally during the build, since the expression is evaluated when the test mojo runs; one that sets
+     * it only while it is undefined now finds it defined and leaves it empty. The definition is a project property, so
+     * every other ${name} of the module resolves to empty as well where it stayed literal text or left a parameter unset,
+     * in another plugin's configuration or in a filtered resource; that is why each one is logged, and why a plugin the
+     * module only manages ({@code bound} false: failsafe in a parent's pluginManagement that the module never binds)
+     * defines nothing. This participant runs before the per-test timeout injector ({@link #PARTICIPANT_PRIORITY}), which
+     * applies the same rule to the raw argLine for a run without coverage.
+     */
+    private static void defineLonePropertyReference(String value, MavenProject project, boolean bound) {
+        if (BooleanUtils.and(new boolean[] { bound, value.startsWith(StringSubstitutor.DEFAULT_VAR_START), value.indexOf(StringSubstitutor.DEFAULT_VAR_END) == value.length() - StringSubstitutor.DEFAULT_VAR_END.length() })) {
+            String name = value.substring(StringSubstitutor.DEFAULT_VAR_START.length(), value.length() - StringSubstitutor.DEFAULT_VAR_END.length());
+            if (BooleanUtils.and(new boolean[] { StringUtils.isNotEmpty(name), Objects.isNull(project.getProperties().getProperty(name)) })) {
+                project.getProperties().setProperty(name, StringUtils.EMPTY);
+                log.info("[codiqo] defined {} as empty in {}: without the skipped agent's tokens the test argLine is that one undefined reference, which the appended agent would leave as text", name, project.getArtifactId());
+            }
+        }
     }
     private static String stripAgentPropertyTokens(String argLine, Set<String> agentPropertyNames) {
         /**

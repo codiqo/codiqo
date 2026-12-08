@@ -6,14 +6,17 @@ import java.util.Optional;
 import javax.inject.Named;
 import javax.inject.Singleton;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.math.NumberUtils;
+import org.apache.commons.text.StringSubstitutor;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Plugin;
 import org.apache.maven.model.PluginExecution;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
+import org.eclipse.sisu.Priority;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -46,7 +49,18 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Singleton
 @Named("codiqo-junit-timeout-injector")
+@Priority(JUnitTimeoutInjector.PARTICIPANT_PRIORITY)
 public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
+    /**
+     * Sisu ranks the lifecycle participants Maven runs by this, highest first, and it must stay below the coverage
+     * injector's ({@code JacocoAgentInjector.PARTICIPANT_PRIORITY}), which has to see each argLine before the timeout
+     * flags are appended to it: only it strips the project's JaCoCo agent tokens, and so only it can tell that
+     * {@code @{argLine} ${x}} is the lone reference ${x} once they are gone. It is the lowest rank there is, so every
+     * other participant ranked with it, those of the project's {@code .mvn/extensions.xml} included, still runs before
+     * this one; the coverage injector's Javadoc gives the ranks, and why a POM's build extensions run after both.
+     */
+    public static final int PARTICIPANT_PRIORITY = Integer.MIN_VALUE;
+
     private static final String CONFIGURATION = "configuration";
     private static final String ARG_LINE = "argLine";
     private static final String POM_PACKAGING = "pom";
@@ -72,13 +86,13 @@ public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
         String timeoutArgs = timeoutArgs(timeoutSeconds);
         String argLineProperty = StringUtils.trimToEmpty(project.getProperties().getProperty(ARG_LINE));
 
-        injectArgLine(resolveSurefire(project), timeoutArgs, argLineProperty);
+        injectArgLine(resolveSurefire(project), timeoutArgs, argLineProperty, project);
         SurefirePlugins.findDeclared(project, SurefirePlugins.FAILSAFE_ARTIFACT_ID)
-                .ifPresent(failsafe -> injectArgLine(failsafe, timeoutArgs, argLineProperty));
+                .ifPresent(failsafe -> injectArgLine(failsafe, timeoutArgs, argLineProperty, project));
 
         log.info("[codiqo] injected JUnit per-test timeout into {} ({}s, SAME_THREAD)", project.getArtifactId(), timeoutSeconds);
     }
-    private static void injectArgLine(Plugin plugin, String timeoutArgs, String argLineProperty) {
+    private static void injectArgLine(Plugin plugin, String timeoutArgs, String argLineProperty, MavenProject project) {
         /**
          * append to the plugin-level argLine (applies to executions that do not declare their own argLine) and to every
          * execution that sets its own argLine — an execution-level value overrides the plugin-level one, so a shared
@@ -89,16 +103,22 @@ public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
             config = new Xpp3Dom(CONFIGURATION);
             plugin.setConfiguration(config);
         }
-        appendArgs(config, timeoutArgs, argLineProperty);
+        /**
+         * read from the plugin list, never through getPluginsAsMap(): that builds and caches the module's plugin map,
+         * which addPlugin never clears, so a plugin a later participant adds would be missing from
+         * MavenProject.getPlugin for the rest of the build
+         */
+        boolean bound = project.getBuild().getPlugins().contains(plugin);
+        appendArgs(config, timeoutArgs, argLineProperty, project, bound);
 
         for (PluginExecution execution : plugin.getExecutions()) {
             Xpp3Dom executionConfig = (Xpp3Dom) execution.getConfiguration();
             if (Objects.nonNull(executionConfig) && Objects.nonNull(executionConfig.getChild(ARG_LINE))) {
-                appendArgs(executionConfig, timeoutArgs, argLineProperty);
+                appendArgs(executionConfig, timeoutArgs, argLineProperty, project, bound);
             }
         }
     }
-    private static void appendArgs(Xpp3Dom config, String timeoutArgs, String argLineProperty) {
+    private static void appendArgs(Xpp3Dom config, String timeoutArgs, String argLineProperty, MavenProject project, boolean bound) {
         Xpp3Dom argLine = config.getChild(ARG_LINE);
         if (Objects.isNull(argLine)) {
             argLine = new Xpp3Dom(ARG_LINE);
@@ -109,12 +129,38 @@ public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
              * replaces that fallback, so a static argLine property (JVM opts, and the coverage injector's carry-over)
              * must be preserved ahead of the timeout flags.
              */
+            defineLonePropertyReference(argLineProperty, project, bound);
             argLine.setValue(StringUtils.isBlank(argLineProperty) ? timeoutArgs : argLineProperty + " " + timeoutArgs);
             return;
         }
 
         String base = StringUtils.defaultString(argLine.getValue());
+        defineLonePropertyReference(base, project, bound);
         argLine.setValue(StringUtils.isBlank(base) ? timeoutArgs : base + " " + timeoutArgs);
+    }
+    /**
+     * Defines, as empty, the property named by the value the timeout flags are appended to (an argLine, or the argLine
+     * project property an argLine is created from) when that value is one ${name} reference and nothing else, and the
+     * project does not define the property. Maven drops such an argLine (its parameter evaluator returns null for an
+     * unresolvable expression that is the whole value), but once the flags are appended the value is a composite, in
+     * which Maven leaves the unresolved expression as literal text, and the test JVM refuses to start on it: spring-ai's
+     * {@code <argLine>${surefireArgLine}</argLine>}, with the property defined nowhere, failed every module's tests that
+     * way. The value is read exactly as Maven's {@code stripTokens} reads one. A system or user property of that name,
+     * or a plugin that sets it unconditionally during the build, still wins; one that sets it only while it is undefined
+     * now finds it defined and leaves it empty. The definition is a project property, so every other ${name} of the
+     * module resolves to empty as well where it stayed literal text or left a parameter unset, in another plugin's
+     * configuration or in a filtered resource; that is why each one is logged, and why a plugin the module only manages
+     * ({@code bound} false) defines nothing. With coverage on, the coverage injector has already run
+     * ({@link #PARTICIPANT_PRIORITY}) and defined what it found; this covers a run without coverage.
+     */
+    private static void defineLonePropertyReference(String value, MavenProject project, boolean bound) {
+        if (BooleanUtils.and(new boolean[] { bound, value.startsWith(StringSubstitutor.DEFAULT_VAR_START), value.indexOf(StringSubstitutor.DEFAULT_VAR_END) == value.length() - StringSubstitutor.DEFAULT_VAR_END.length() })) {
+            String name = value.substring(StringSubstitutor.DEFAULT_VAR_START.length(), value.length() - StringSubstitutor.DEFAULT_VAR_END.length());
+            if (BooleanUtils.and(new boolean[] { StringUtils.isNotEmpty(name), Objects.isNull(project.getProperties().getProperty(name)) })) {
+                project.getProperties().setProperty(name, StringUtils.EMPTY);
+                log.info("[codiqo] defined {} as empty in {}: the test argLine is that one undefined reference, which Maven drops and the appended timeout would leave as text", name, project.getArtifactId());
+            }
+        }
     }
     private static String timeoutArgs(long timeoutSeconds) {
         return "-D" + TIMEOUT_DEFAULT_KEY + "=" + timeoutSeconds + " -D" + TIMEOUT_THREAD_MODE_KEY + "=" + SAME_THREAD;
