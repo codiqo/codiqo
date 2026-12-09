@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Properties;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.execution.MavenSession;
@@ -151,6 +152,76 @@ class JUnitTimeoutInjectorTest {
     }
 
     @Test
+    void carriesTheArgLinePropertyIntoABlankArgLine() {
+        Build build = build();
+        Plugin surefire = new Plugin();
+        surefire.setGroupId(MAVEN_PLUGINS);
+        surefire.setArtifactId(SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine(null));
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", TIMEOUT_SECONDS, "-Duser.timezone=UTC");
+
+        assertTrue(argLine(surefire).startsWith("-Duser.timezone=UTC "), "Maven fills a blank argLine with the ${argLine} default, as it fills a missing one");
+    }
+    @Test
+    void doublesTheDollarsOfAnArgLinePropertyWithoutExpressions() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", TIMEOUT_SECONDS, "-Dpattern=a$$b");
+
+        assertTrue(argLine(surefire).startsWith("-Dpattern=a$$$$b "), "Maven reads every $$ of configuration text without an expression as $, while its ${argLine} fallback passes the property on whole");
+    }
+    @Test
+    void readsAnExpressionNeverClosedAsText() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", TIMEOUT_SECONDS, "-Dp=a$$b -Dq=${");
+
+        assertTrue(argLine(surefire).startsWith("-Dp=a$$$$b -Dq=${ "), "Maven's ${argLine} fallback passes the text ahead of a ${ never closed on raw, while it reads configuration text with no closed expression as text");
+    }
+    @Test
+    void keepsADollarAheadOfAnExpressionNeverClosed() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", TIMEOUT_SECONDS, "-Dp=$${");
+
+        assertTrue(argLine(surefire).startsWith("-Dp=$$${ "), "Maven's ${argLine} fallback passes -Dp=$${ on whole, and its parameter evaluator reads the $$ pairs of configuration text with no closed expression as $, from the left");
+    }
+    @Test
+    void carriesAnArgLineGivenToMavenIntoACreatedArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+        Properties systemProperties = new Properties();
+        systemProperties.setProperty("argLine", "-Xmx2g");
+
+        runInjector(build, "jar", TIMEOUT_SECONDS, "-Xmx1g", systemProperties);
+
+        assertTrue(argLine(surefire).startsWith("-Xmx2g "), "Maven's parameter evaluator reads an argLine given to Maven ahead of the project's");
+    }
+    @Test
+    void keepsAnArgLineEmptiedWithCombineSelfOverride() {
+        Build build = build();
+        Plugin surefire = new Plugin();
+        surefire.setGroupId(MAVEN_PLUGINS);
+        surefire.setArtifactId(SUREFIRE);
+        Xpp3Dom config = configurationWithArgLine(null);
+        config.getChild("argLine").setAttribute("combine.self", "override");
+        surefire.setConfiguration(config);
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", TIMEOUT_SECONDS, "-Duser.timezone=UTC");
+
+        assertTrue(argLine(surefire).startsWith("-Djunit."), "Maven fills no default into an argLine combine.self=\"override\" empties, so the property is not carried");
+    }
+    @Test
     void appendsToExecutionLevelArgLineOverride() {
         Build build = build();
         Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
@@ -218,16 +289,19 @@ class JUnitTimeoutInjectorTest {
     }
 
     private static MavenProject runInjector(Build build, String packaging, long seconds, String argLineProperty) {
+        return runInjector(build, packaging, seconds, argLineProperty, new Properties());
+    }
+    private static MavenProject runInjector(Build build, String packaging, long seconds, String argLineProperty, Properties systemProperties) {
         System.setProperty(SurefireInjectorConfig.PROP_PER_TEST_TIMEOUT_SECONDS, String.valueOf(seconds));
-        return afterProjectsRead(build, packaging, argLineProperty);
+        return afterProjectsRead(build, packaging, argLineProperty, systemProperties);
     }
 
     private static void runInjectorWithoutTimeout(Build build) {
         System.clearProperty(SurefireInjectorConfig.PROP_PER_TEST_TIMEOUT_SECONDS);
-        afterProjectsRead(build, "jar", null);
+        afterProjectsRead(build, "jar", null, new Properties());
     }
 
-    private static MavenProject afterProjectsRead(Build build, String packaging, String argLineProperty) {
+    private static MavenProject afterProjectsRead(Build build, String packaging, String argLineProperty, Properties systemProperties) {
         Model model = new Model();
         model.setArtifactId("module-under-test");
         model.setPackaging(packaging);
@@ -239,6 +313,8 @@ class JUnitTimeoutInjectorTest {
 
         MavenSession session = mock(MavenSession.class);
         when(session.getAllProjects()).thenReturn(List.of(toReturn));
+        when(session.getSystemProperties()).thenReturn(systemProperties);
+        when(session.getUserProperties()).thenReturn(new Properties());
 
         new JUnitTimeoutInjector().afterProjectsRead(session);
         return toReturn;

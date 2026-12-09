@@ -9,8 +9,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Properties;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.execution.MavenSession;
@@ -19,10 +30,21 @@ import org.apache.maven.model.Model;
 import org.apache.maven.model.Plugin;
 import org.apache.maven.model.PluginExecution;
 import org.apache.maven.model.PluginManagement;
+import org.apache.maven.plugin.MojoExecution;
+import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
+import org.apache.maven.plugin.descriptor.MojoDescriptor;
+import org.apache.maven.plugin.descriptor.PluginDescriptor;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 class JacocoAgentInjectorTest {
     private static final String SUREFIRE = "maven-surefire-plugin";
@@ -31,9 +53,27 @@ class JacocoAgentInjectorTest {
     private static final String JACOCO_PLUGIN = "jacoco-maven-plugin";
     private static final String MAVEN_PLUGINS = "org.apache.maven.plugins";
 
+    /**
+     * surefire copies the outer build's user properties into this JVM, so a run of codiqo over this repository hands the
+     * test the fork's own injector settings; those would change what the injector does here
+     */
+    private static final List<String> INJECTOR_PROPERTIES = List.of(
+            CoverageInjectorConfig.PROP_AGENT_JAR,
+            CoverageInjectorConfig.PROP_TEST_AGENT,
+            CoverageInjectorConfig.PROP_UNINSTRUMENTED_REPORT);
+
+    private final Map<String, String> inherited = new HashMap<>();
+
+    @BeforeEach
+    void clearInheritedInjectorProperties() {
+        for (String name : INJECTOR_PROPERTIES) {
+            Optional.ofNullable(System.clearProperty(name)).ifPresent(value -> inherited.put(name, value));
+        }
+    }
     @AfterEach
-    void clearAgentProperty() {
-        System.clearProperty(CoverageInjectorConfig.PROP_AGENT_JAR);
+    void restoreInheritedInjectorProperties() {
+        INJECTOR_PROPERTIES.forEach(System::clearProperty);
+        inherited.forEach(System::setProperty);
     }
 
     @Test
@@ -45,8 +85,18 @@ class JacocoAgentInjectorTest {
         runInjector(build, "/opt/build agent/org.jacoco.agent-runtime.jar");
 
         String argLine = argLine(surefire);
-        assertTrue(argLine.startsWith("\"-javaagent:"), "spaced agent path must be quoted as one token");
+        assertTrue(argLine.startsWith("-javaagent:\""), "a spaced agent path is quoted as one token, after the dash, so no escape a backslash before it carries can reach the quote");
         assertTrue(argLine.endsWith("\""), "quoted argument must be closed");
+    }
+    @Test
+    void quotesAnAgentPathWithAnApostrophe() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+
+        runInjector(build, "/Users/o'brien/org.jacoco.agent-runtime.jar");
+
+        assertTrue(argLine(surefire).startsWith("-javaagent:\"/Users/o'brien/"), "surefire takes an unquoted ' out of the argLine, so the path is quoted");
     }
 
     @Test
@@ -113,6 +163,382 @@ class JacocoAgentInjectorTest {
         assertTrue(result.contains("-javaagent:"), "the agent must replace the stripped token");
     }
     @Test
+    void refersTheArgLineTokenToTheArgLinePropertyThePomDefines() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} -Dfile.encoding=UTF-8"));
+        build.addPlugin(surefire);
+        build.addPlugin(plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN));
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "--add-opens java.base/java.lang=ALL-UNNAMED -Xmx1g");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertTrue(argLine(surefire).startsWith("@{codiqo.frozen.argLine} -Dfile.encoding=UTF-8 "), "the token must refer to a property no plugin of the build writes, so no agent the build puts into argLine reaches the test JVM");
+        assertEquals("--add-opens java.base/java.lang=ALL-UNNAMED -Xmx1g", project.getProperties().getProperty("codiqo.frozen.argLine"), "the static options the project's own build passes must reach the test JVM");
+    }
+    @Test
+    void resolvesTheAgentReferencesAPropertyValueHolds() {
+        Plugin jacoco = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        Xpp3Dom jacocoConfig = new Xpp3Dom("configuration");
+        Xpp3Dom propertyName = new Xpp3Dom("propertyName");
+        propertyName.setValue("jacocoArgs");
+        jacocoConfig.addChild(propertyName);
+        jacoco.setConfiguration(jacocoConfig);
+
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} -Dx=1"));
+        build.addPlugin(surefire);
+        build.addPlugin(jacoco);
+        Model model = model(build, "jar");
+        model.addProperty("jacocoArgs", "--add-opens java.base/java.lang=ALL-UNNAMED @{argLine}");
+        model.addProperty("argLine", "@{jacocoArgs} -Dfoo @{argLine}");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertEquals("--add-opens java.base/java.lang=ALL-UNNAMED  -Dfoo", project.getProperties().getProperty("codiqo.frozen.argLine"), "another agent property's value replaces its reference, without the references it holds in turn, and a reference to itself is removed");
+        assertTrue(argLine(surefire).startsWith("@{codiqo.frozen.argLine} -Dx=1 "), "the argLine refers to the resolved value");
+    }
+    @Test
+    void keepsTheValueAsThePomWroteIt() {
+        Plugin jacoco = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        Xpp3Dom jacocoConfig = new Xpp3Dom("configuration");
+        Xpp3Dom propertyName = new Xpp3Dom("propertyName");
+        propertyName.setValue("jacocoArgs");
+        jacocoConfig.addChild(propertyName);
+        jacoco.setConfiguration(jacocoConfig);
+
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine}${jacocoArgs} $${argLine} -Dlate=$@{argLine}"));
+        build.addPlugin(surefire);
+        build.addPlugin(jacoco);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-Dpattern=a$$b -Dfoo=$");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertEquals("-Dpattern=a$$b -Dfoo=$", project.getProperties().getProperty("codiqo.frozen.argLine"), "surefire fills the reference in raw, as it fills @{argLine} in the project's own build");
+        assertTrue(evaluated(project, argLine(surefire)).startsWith("@{codiqo.frozen.argLine} ${argLine} -Dlate=$@{codiqo.frozen.argLine} "), "Maven reads its escaped ${argLine} as the project's own build reads it, and a late reference has no escape");
+    }
+    @Test
+    void definesALoneReferenceBehindAnEmptyArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} ${extraArgs}"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", StringUtils.EMPTY);
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("extraArgs"), "an empty argLine's reference is removed, which leaves the lone reference Maven would drop");
+        assertTrue(argLine(surefire).startsWith("${extraArgs} "), "the reference stays ahead of the agent");
+    }
+    @Test
+    void removesAJacocoAgentTheProjectWroteIntoItsArgLineProperty() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} -Dfile.encoding=UTF-8"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-javaagent:\"/Users/John Doe/.m2/org.jacoco.agent-0.8.12-runtime.jar\"=destfile=target/ut.exec --add-opens java.base/java.lang=ALL-UNNAMED");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertEquals("--add-opens java.base/java.lang=ALL-UNNAMED", project.getProperties().getProperty("codiqo.frozen.argLine"), "the project's JaCoCo agent would abort the test JVM beside codiqo's, while its other options stay");
+    }
+    @Test
+    void removesAJacocoAgentFromACreatedArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", "/opt/agent/codiqo.jar", "'-javaagent:/a b/jacoco-agent.jar=destfile=target/it.exec' -Xmx1g");
+
+        String result = argLine(surefire);
+        assertTrue(result.startsWith("-Xmx1g "), "a created argLine carries the property's options without its JaCoCo agent");
+        assertFalse(result.contains("jacoco-agent.jar"), "the project's JaCoCo agent must not reach the test JVM");
+    }
+    @Test
+    void removesAJacocoAgentWrittenIntoTheArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-javaagent:/opt/jacocoagent.jar=destfile=x.exec -Xmx1g"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("-Xmx1g "), "a JaCoCo agent written straight into the argLine must not reach the test JVM either");
+    }
+    @Test
+    void keepsOtherAgentsAndOptionsThatMentionJacoco() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        String written = "-javaagent:/home/runner/work/jacoco-tools/target/aspectjweaver.jar -Dit.agent=-javaagent:/x/jacocoagent.jar -javaagent:/x/profiler.jar=output=file,port=6300";
+        surefire.setConfiguration(configurationWithArgLine(written));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith(written + StringUtils.SPACE), "only an argument whose agent jar is JaCoCo's is removed, and the argLine is otherwise left as written");
+    }
+    @Test
+    void removesAJacocoAgentFromATabIndentedArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-javaagent:/r/org.jacoco.agent-0.8.12-runtime.jar=destfile=x\n\t\t--add-opens java.base/java.lang=ALL-UNNAMED\n\t\t-Xmx1g"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        String result = argLine(surefire);
+        assertTrue(result.startsWith("--add-opens java.base/java.lang=ALL-UNNAMED"), "surefire turns every whitespace character into a space before it splits, so the agent ends at the line break");
+        assertTrue(result.contains(" -Xmx1g "), "the options on the following lines stay");
+        assertFalse(result.contains("org.jacoco.agent-0.8.12"), "the project's JaCoCo agent must not reach the test JVM");
+    }
+    @Test
+    void keepsTheQuotesOfTheArgumentsLeft() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("\"-javaagent:${org.jacoco:org.jacoco.agent:jar:runtime}=destfile=x\" \"-javaagent:${org.mockito:mockito-core:jar}\" '-Dmsg=\"hi\"'"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("\"-javaagent:${org.mockito:mockito-core:jar}\" '-Dmsg=\"hi\"' "), "the quotes keep a path Maven fills in later in one piece, so each argument left keeps them as written");
+    }
+    @Test
+    void leavesAnArgLineWithAnUnclosedQuoteAsItIs() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-javaagent:/x/jacocoagent.jar \"-Xmx1g"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("-javaagent:/x/jacocoagent.jar \"-Xmx1g "), "an argLine whose quote never closes is left for surefire to meet as in the project's own build");
+    }
+    @Test
+    void removesAJacocoAgentWhoseOptionsHoldEscapedQuotes() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("\"-javaagent:/x/jacocoagent.jar=destfile=\\\"t a\\\"\" -Xmx1g"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        String result = argLine(surefire);
+        assertTrue(result.startsWith("-Xmx1g "), "a backslash before a quote does not close the quote, so the agent is one argument and nothing of it is left behind");
+        assertFalse(result.contains("jacocoagent.jar"), "the project's JaCoCo agent must not reach the test JVM");
+    }
+    @Test
+    void readsABackslashBeforeAQuoteAsSurefireDoes() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Dmsg=\\\"hi -Dq=\\' -javaagent:/x/jacocoagent.jar -Dr=\\'"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        String result = argLine(surefire);
+        assertTrue(result.startsWith("-Dmsg=\\\"hi -Dq=\\'  -Dr=\\' "), "each escaped quote is part of its own argument, so the agent between them is an argument of its own");
+        assertFalse(result.contains("jacocoagent.jar"), "the project's JaCoCo agent must not reach the test JVM");
+    }
+    @Test
+    void endsTheEscapeOfABackslashBeforeARemovedAgent() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Djava.io.tmpdir=C:\\temp\\ -javaagent:/x/jacocoagent.jar \"-Dfoo=a b\""));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        String result = argLine(surefire);
+        assertTrue(result.startsWith("-Djava.io.tmpdir=C:\\temp\\ -Dcodiqo.removedJacocoAgent=true \"-Dfoo=a b\" "), "the agent's place ends the backslash's escape, so the quote after it still opens an argument");
+        assertFalse(result.contains("jacocoagent.jar"), "the project's JaCoCo agent must not reach the test JVM");
+    }
+    @Test
+    void appendsTheAgentAfterAnArgumentEndingInABackslash() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Djava.io.tmpdir=C:\\temp\\"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/build agent/org.jacoco.agent-runtime.jar");
+
+        assertTrue(argLine(surefire).startsWith("-Djava.io.tmpdir=C:\\temp\\ -javaagent:\"/opt/build agent/"), "the quote of a spaced agent path comes after the dash, which ends the escape of the backslash before it");
+    }
+    @Test
+    void namesTheAgentPropertyAJacocoPropertyNamePropertyGives() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{jacocoArgs} -Xmx1g"));
+        build.addPlugin(surefire);
+        build.addPlugin(plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN));
+        Model model = model(build, "jar");
+        model.addProperty("jacoco.propertyName", "jacocoArgs");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("-Xmx1g "), "prepare-agent reads its propertyName from jacoco.propertyName, so a reference to that property is the agent's, and with nothing defined it is removed");
+    }
+    @Test
+    void leavesTheStandInForAnEmptyReferenceAfterABackslash() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Djava.io.tmpdir=C:\\temp\\ @{argLine} \"-Dfoo=a b\""));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("-Djava.io.tmpdir=C:\\temp\\ -Dcodiqo.removedJacocoAgent=true \"-Dfoo=a b\" "), "the project's own build fills the reference with prepare-agent's agent, whose dash ends the backslash's escape, so the stand-in ends it here");
+    }
+    @Test
+    void leavesTheStandInForAnAgentAfterALateReference() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} -javaagent:/x/jacocoagent.jar \"-Dfoo=a b\""));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-Djava.io.tmpdir=C:\\temp\\");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("@{codiqo.frozen.argLine} -Dcodiqo.removedJacocoAgent=true \"-Dfoo=a b\" "), "surefire fills the late reference in raw, and its value may end in a backslash whose escape the agent ended");
+    }
+    @Test
+    void keepsAnEarlyReferenceEarly() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("${argLine} -Xmx1g"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "--add-opens java.base/java.lang=ALL-UNNAMED");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("${codiqo.frozen.argLine} -Xmx1g "), "Maven evaluates an early reference as it evaluates the original, and a surefire older than 2.17 fills no late one");
+    }
+    @Test
+    void pointsALateReferenceToAPropertyHoldingAJacocoAgentAtItsCleanedCopy() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{coverageAgent} -Dx=1"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("coverageAgent", "-javaagent:/r/org.jacoco.agent-0.8.12-runtime.jar=destfile=target/ut.exec -Xmx1g");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("@{codiqo.frozen.coverageAgent} -Dx=1 "), "a property holding a JaCoCo agent is an agent property, whatever its name");
+        assertEquals("-Xmx1g", project.getProperties().getProperty("codiqo.frozen.coverageAgent"), "its other options stay");
+    }
+    @Test
+    void carriesTheArgLinePropertyIntoABlankArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine(null));
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", "/opt/agent/jacoco.jar", "-Xmx1g -Dfoo=bar");
+
+        assertTrue(argLine(surefire).startsWith("-Xmx1g -Dfoo=bar "), "Maven fills a blank argLine with the ${argLine} default, as it fills a missing one");
+    }
+    @Test
+    void leavesTheStandInAheadOfAReferenceAfterABackslash() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Djava.io.tmpdir=C:\\temp\\ @{argLine}"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "\"-Dfoo=a b\" -Xmx1g");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("-Djava.io.tmpdir=C:\\temp\\ -Dcodiqo.removedJacocoAgent=true @{codiqo.frozen.argLine} "), "the POM's value opens with a quote where prepare-agent's agent opened the value the project's own build fills in");
+    }
+    @Test
+    void keepsAnArgLineEmptiedWithCombineSelfOverride() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        Xpp3Dom config = configurationWithArgLine(null);
+        config.getChild("argLine").setAttribute("combine.self", "override");
+        surefire.setConfiguration(config);
+        build.addPlugin(surefire);
+
+        runInjector(build, "jar", "/opt/agent/jacoco.jar", "-Xmx1g -Dfoo=bar");
+
+        assertTrue(argLine(surefire).startsWith("-javaagent:"), "Maven fills no default into an argLine combine.self=\"override\" empties, so the project's own build passes none");
+    }
+    @Test
+    void removesAnAgentWhoseJarNamesJacocosPremainClass(@TempDir Path directory) throws IOException {
+        File jar = agentJar(directory.resolve("cov.jar"), "org.jacoco.agent.rt.internal_0d33b58.PreMain");
+        File other = agentJar(directory.resolve("agent.jar"), "net.bytebuddy.agent.Installer");
+
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-javaagent:" + jar + "=append=true -javaagent:" + other + " -Xmx1g"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("-javaagent:" + other + " -Xmx1g "), "a jar whose Premain-Class is JaCoCo's agent is JaCoCo's, whatever its name and options, and any other agent stays");
+    }
+    @Test
+    void carriesAnArgLineGivenToMavenIntoACreatedArgLine() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-Xmx1g");
+        MavenProject project = new MavenProject(model);
+        Properties systemProperties = new Properties();
+        systemProperties.setProperty("argLine", "--add-opens java.base/java.lang=ALL-UNNAMED");
+
+        runInjector(project, "/opt/agent/jacoco.jar", systemProperties);
+
+        assertTrue(argLine(surefire).startsWith("--add-opens java.base/java.lang=ALL-UNNAMED "), "Maven's ${argLine} fallback reads a property given to Maven ahead of the project's");
+    }
+    @Test
+    void namesTheAgentPropertyAJacocoPropertyNameGivenToMavenGives() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{jacocoArgs} -Xmx1g"));
+        build.addPlugin(surefire);
+        MavenProject project = new MavenProject(model(build, "jar"));
+        Properties systemProperties = new Properties();
+        systemProperties.setProperty("jacoco.propertyName", "jacocoArgs");
+
+        runInjector(project, "/opt/agent/codiqo.jar", systemProperties);
+
+        assertTrue(argLine(surefire).startsWith("-Xmx1g "), "prepare-agent's propertyName reads jacoco.propertyName as Maven's parameter evaluator does, a property given to Maven first");
+    }
+    @Test
+    void removesAJacocoAgentCopiedUnderAnotherName() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-javaagent:/repo/target/agents/coverage.jar=append=true,destfile=/repo/target/ut.exec -Xmx1g"));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/codiqo.jar");
+
+        String result = argLine(surefire);
+        assertTrue(result.startsWith("-Xmx1g "), "an agent given an option only JaCoCo reads is JaCoCo's, whatever its jar is called");
+        assertFalse(result.contains("coverage.jar"), "the project's JaCoCo agent must not reach the test JVM");
+    }
+    @Test
     void seedsCreatedArgLineWithStaticArgLineProperty() {
         Build build = build();
         Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
@@ -123,6 +549,181 @@ class JacocoAgentInjectorTest {
         String result = argLine(surefire);
         assertTrue(result.startsWith("-Xmx1g -Dfoo=bar "), "a static argLine POM property must be carried into the created argLine");
         assertTrue(result.contains("-javaagent:"), "the agent must be appended after the property value");
+    }
+    @Test
+    void carriesAnArgLinePropertyWithoutExpressionsAsWritten() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-Dpattern=a$$b -Dfoo=$");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertTrue(evaluated(project, argLine(surefire)).startsWith("-Dpattern=a$$b -Dfoo=$ "), "Maven reads every $$ of text with no expression as $, while surefire's own fallback passes the property on as written");
+    }
+    @Test
+    void pointsALateReferenceInAnArgLineGivenToMavenAtTheCleanedCopy() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-Xmx1g -javaagent:/x/jacocoagent.jar=destfile=/x/ut.exec");
+        MavenProject project = new MavenProject(model);
+        Properties systemProperties = new Properties();
+        systemProperties.setProperty("argLine", "@{argLine} -Xmx2g");
+
+        runInjector(project, "/opt/agent/jacoco.jar", systemProperties);
+
+        assertTrue(argLine(surefire).startsWith("@{codiqo.frozen.argLine} -Xmx2g -javaagent:"), "surefire fills a late reference of an argLine given to Maven from the project's argLine, where a prepare-agent that runs anyway puts its own agent beside codiqo's");
+        assertEquals("-Xmx1g", project.getProperties().getProperty("codiqo.frozen.argLine"));
+    }
+    @Test
+    void removesARenamedAgentAtAPathRelativeToTheModule(@TempDir Path module) throws IOException {
+        Files.createDirectories(module.resolve("tools"));
+        agentJar(module.resolve("tools/cov-agent.jar"), "org.jacoco.agent.rt.internal_0d33b58.PreMain");
+
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} -Dx=1"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-javaagent:tools/cov-agent.jar=append=true,output=file -Xmx1g");
+        MavenProject project = new MavenProject(model);
+        project.setFile(module.resolve("pom.xml").toFile());
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertEquals("-Xmx1g", project.getProperties().getProperty("codiqo.frozen.argLine"), "the test JVM finds a relative agent jar from the module's directory, surefire's default working directory");
+    }
+    @Test
+    void looksForARelativeAgentJarInTheConfiguredWorkingDirectory(@TempDir Path module) throws IOException {
+        Files.createDirectories(module.resolve("work/agents"));
+        agentJar(module.resolve("work/agents/cov.jar"), "org.jacoco.agent.rt.internal_0d33b58.PreMain");
+
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        Xpp3Dom config = configurationWithArgLine("-javaagent:agents/cov.jar=append=true -Xmx1g");
+        Xpp3Dom workingDirectory = new Xpp3Dom("workingDirectory");
+        workingDirectory.setValue("work");
+        config.addChild(workingDirectory);
+        surefire.setConfiguration(config);
+        build.addPlugin(surefire);
+        MavenProject project = new MavenProject(model(build, "jar"));
+        project.setFile(module.resolve("pom.xml").toFile());
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertTrue(argLine(surefire).startsWith("-Xmx1g "), "the test JVM starts in surefire's workingDirectory, a relative one read from the module's directory, and finds a relative agent jar there");
+    }
+    @Test
+    void leavesTheStandInForAnAgentAfterAnEarlyReference() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("${build.tmp} -javaagent:/x/jacocoagent.jar=destfile=/y \"-Dfoo=a b\""));
+        build.addPlugin(surefire);
+
+        runInjector(build, "/opt/agent/jacoco.jar");
+
+        assertTrue(argLine(surefire).startsWith("${build.tmp} -Dcodiqo.removedJacocoAgent=true \"-Dfoo=a b\" "), "Maven fills an early reference in when the test mojo runs, with a value that may end in a backslash whose escape the agent's dash ended");
+    }
+    @Test
+    void keepsTheDollarsOfTextAheadOfARemovedAgentsExpression() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Dp=a$$b -javaagent:${settings.localRepository}/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar=destfile=x"));
+        build.addPlugin(surefire);
+        MavenProject project = new MavenProject(model(build, "jar"));
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertTrue(evaluated(project, argLine(surefire)).startsWith("-Dp=a$$b -javaagent:"), "Maven passes the text ahead of the agent's expression on raw in the project's own build, and the cut leaves text with no expression");
+    }
+    @Test
+    void readsTheDollarsAfterARemovedAgentsExpressionAsMavenDoes() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-javaagent:${settings.localRepository}/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar=destfile=x -Dp=a$$b"));
+        build.addPlugin(surefire);
+        MavenProject project = new MavenProject(model(build, "jar"));
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertTrue(evaluated(project, argLine(surefire)).startsWith("-Dp=a$b -javaagent:"), "Maven reads every $$ after the argLine's last expression as $ in the project's own build");
+    }
+    @Test
+    void readsTheArgLinePropertyAsMavensFallbackDoes() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-javaagent:${settings.localRepository}/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar=destfile=x -Dp=a$$b");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/jacoco.jar");
+
+        assertTrue(evaluated(project, argLine(surefire)).startsWith("-Dp=a$b -javaagent:"), "Maven's ${argLine} fallback reads every $$ after the property's last expression as $ in the project's own build");
+        assertNull(project.getProperties().getProperty("codiqo.frozen.argLine"), "no reference uses codiqo's copy of the property, so none is made");
+    }
+    @Test
+    void logsNoRemovalFromAPropertyNoArgLineReads() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("-Xmx1g"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-javaagent:/x/jacocoagent.jar=destfile=/y -javaagent:/x/other-agent.jar -Xmx2g");
+        MavenProject project = new MavenProject(model);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(JacocoAgentInjector.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            runInjector(project, "/opt/agent/jacoco.jar");
+        } finally {
+            logger.detachAppender(logged);
+        }
+
+        assertTrue(logged.list.stream().map(ILoggingEvent::getFormattedMessage).noneMatch(message -> message.contains("argLine property")), "no test argLine reads the property, so nothing removed from it or kept in it reaches a test JVM");
+        assertNull(project.getProperties().getProperty("codiqo.frozen.argLine"), "and codiqo keeps no copy of it");
+    }
+    @Test
+    void readsAnArgLineGivenToMavenOnlyWhereAnArgLineIsCreated() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine} -Dx=1"));
+        build.addPlugin(surefire);
+        MavenProject project = new MavenProject(model(build, "jar"));
+        Properties systemProperties = new Properties();
+        systemProperties.setProperty("argLine", "-javaagent:/x/jacocoagent.jar=destfile=/y -Xmx1g");
+
+        Logger logger = (Logger) LoggerFactory.getLogger(JacocoAgentInjector.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            runInjector(project, "/opt/agent/jacoco.jar", systemProperties);
+        } finally {
+            logger.detachAppender(logged);
+        }
+
+        assertTrue(logged.list.stream().map(ILoggingEvent::getFormattedMessage).noneMatch(message -> message.contains("given to Maven")), "an explicit argLine never reads the ${argLine} fallback, so codiqo removed nothing from it that a test JVM would have got");
+    }
+    @Test
+    void readsAnArgLineGivenToMavenAsMavensFallbackDoes() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        build.addPlugin(surefire);
+        MavenProject project = new MavenProject(model(build, "jar"));
+        Properties systemProperties = new Properties();
+        systemProperties.setProperty("argLine", "-javaagent:${settings.localRepository}/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar=destfile=x -Dp=a$$b");
+
+        runInjector(project, "/opt/agent/jacoco.jar", systemProperties);
+
+        assertTrue(evaluated(project, argLine(surefire)).startsWith("-Dp=a$b -javaagent:"), "Maven's ${argLine} fallback reads every $$ after the last expression of an argLine given to Maven as $ in the project's own build");
     }
 
     @Test
@@ -352,13 +953,38 @@ class JacocoAgentInjectorTest {
     }
 
     private static void runInjector(MavenProject project, String agentJar) {
+        runInjector(project, agentJar, new Properties());
+    }
+    private static void runInjector(MavenProject project, String agentJar, Properties systemProperties) {
         MavenSession session = mock(MavenSession.class);
         when(session.getAllProjects()).thenReturn(List.of(project));
+        when(session.getSystemProperties()).thenReturn(systemProperties);
+        when(session.getUserProperties()).thenReturn(new Properties());
 
         System.setProperty(CoverageInjectorConfig.PROP_AGENT_JAR, agentJar);
         assertDoesNotThrow(() -> new JacocoAgentInjector().afterProjectsRead(session));
     }
+    /** what Maven's parameter evaluator hands the test mojo for an argLine's text */
+    private static String evaluated(MavenProject project, String text) {
+        MavenSession session = mock(MavenSession.class);
+        when(session.getCurrentProject()).thenReturn(project);
+        when(session.getSystemProperties()).thenReturn(new Properties());
+        when(session.getUserProperties()).thenReturn(new Properties());
 
+        MojoDescriptor mojo = new MojoDescriptor();
+        mojo.setPluginDescriptor(new PluginDescriptor());
+        PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, new MojoExecution(mojo));
+        return (String) assertDoesNotThrow(() -> evaluator.evaluate(text));
+    }
+    private static File agentJar(Path path, String premainClass) throws IOException {
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().putValue("Premain-Class", premainClass);
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(path), manifest)) {
+            jar.flush();
+        }
+        return path.toFile();
+    }
     private static Model model(Build build, String packaging) {
         Model toReturn = new Model();
         toReturn.setArtifactId("module-under-test");
