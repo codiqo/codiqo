@@ -82,6 +82,19 @@ public class Maven {
         request.setRepositorySession(derived);
     }
     /**
+     * A fresh repository cache on a session that keeps its data. The cache holds the models, artifact descriptors and
+     * version answers one build read, which must not reach the next module's build. The data holds the remote checks
+     * the session already made and the prefixes it loaded for each remote repository: renewed per module, every module
+     * fetched each repository's prefix file and each snapshot's metadata again, and retried each one that had failed,
+     * since the isolated session caches no failure.
+     */
+    public static void renewCache(ProjectBuildingRequest request) {
+        DefaultRepositorySystemSession derived = new DefaultRepositorySystemSession(request.getRepositorySession());
+        derived.setCache(new DefaultRepositoryCache());
+
+        request.setRepositorySession(derived);
+    }
+    /**
      * Makes host-side model building resolve the analyzed reactor's own modules from what the fork build compiled, not
      * from the repository. The reader replaces any workspace reader already on the session rather than chaining onto
      * it: the host session's reader is Maven's ReactorReader for the HOST working tree, whose modules share coordinates

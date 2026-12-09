@@ -1265,6 +1265,22 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         Maven.attachReactor(reactorRequest, reactor);
         readReactor(parent, baseDir, reactorRequest, args, reactor);
 
+        /**
+         * One isolated session for the whole walk, each module building on a fresh cache of its own (below). The
+         * session's data records the remote checks the session made (a repository's prefix file, a snapshot's
+         * metadata, the verification of an artifact cached from a repository the module does not name) and holds the
+         * dependency collector's thread pool. Isolated per module, every module made those checks again, and retried
+         * every one that had failed, since the isolated session caches no failure: on spring-ai's 184 modules the host
+         * loaded a prefix file 394 times between the test run and the language server, which took 5.5 to 6.7 minutes
+         * instead of 33 to 47 seconds, and left 183 collector pools (915 threads) behind; on a GitHub runner it fetched
+         * 125 snapshot metadata files 1,672 times, each answered "429 Too Many Requests" by Central's snapshot
+         * repository. Shared, each check is made once per walk, as the fork's own build makes it.
+         */
+        Maven.isolateRepositorySession(buildingRequest);
+        if (Objects.nonNull(args.getLocalRepositoryDir())) {
+            Maven.pinLocalRepository(repositorySystem, buildingRequest, args.getLocalRepositoryDir());
+        }
+        Maven.attachReactor(buildingRequest, reactor);
         return buildAndCollectModules(parent, baseDir, buildingRequest, args, reactor, collected);
     }
     private Optional<BuildOutcome.Skipped> buildAndCollectModules(
@@ -1282,17 +1298,13 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             File modulePom = new File(new File(baseDir, moduleName), "pom.xml");
             if (modulePom.exists()) {
                 /**
-                 * fresh isolated session per module build: resolveDependencies=true on an earlier module reads
-                 * REMOTE sibling POMs (latest snapshot deploys) whose lineage shares GAVs with the local
-                 * checkout — those raw models enter the shared session model cache and a
-                 * later module's parent/import chain then assembles against the anachronistic remote lineage,
-                 * dropping managed versions ('dependencies.dependency.version is missing' broken-POM failures)
+                 * fresh cache per module build: resolveDependencies=true on an earlier module reads REMOTE sibling
+                 * POMs (latest snapshot deploys) whose lineage shares GAVs with the local checkout — those raw models
+                 * enter the session's model cache and a later module's parent/import chain then assembles against the
+                 * anachronistic remote lineage, dropping managed versions ('dependencies.dependency.version is
+                 * missing' broken-POM failures)
                  */
-                Maven.isolateRepositorySession(buildingRequest);
-                if (Objects.nonNull(args.getLocalRepositoryDir())) {
-                    Maven.pinLocalRepository(repositorySystem, buildingRequest, args.getLocalRepositoryDir());
-                }
-                Maven.attachReactor(buildingRequest, reactor);
+                Maven.renewCache(buildingRequest);
 
                 ProjectBuildingResult moduleResult;
                 try {
