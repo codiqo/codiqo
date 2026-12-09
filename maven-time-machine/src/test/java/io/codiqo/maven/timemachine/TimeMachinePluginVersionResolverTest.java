@@ -162,6 +162,19 @@ class TimeMachinePluginVersionResolverTest {
     }
 
     @Test
+    void resolvesAsMavenDoesWhenPickingFails() throws Exception {
+        System.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, COMMIT_TIMESTAMP);
+        when(releaseDates.publishedAt(any(), any(), any())).thenThrow(new IllegalArgumentException("malformed redirect"));
+        PluginVersionRequest request = request();
+        PluginVersionResult expected = mock(PluginVersionResult.class);
+        when(delegate.resolve(request)).thenReturn(expected);
+
+        assertSame(expected, resolver.resolve(request));
+        assertSame(expected, resolver.resolve(request));
+        verify(metadataResolver, times(1)).resolveMetadata(any(), any());
+    }
+
+    @Test
     void decidesOncePerPluginAndTarget() throws Exception {
         System.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, COMMIT_TIMESTAMP);
 

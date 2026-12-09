@@ -47,6 +47,7 @@ import org.eclipse.aether.resolution.MetadataResult;
 import org.eclipse.aether.util.version.GenericVersionScheme;
 import org.eclipse.aether.version.InvalidVersionSpecificationException;
 import org.eclipse.aether.version.Version;
+import org.eclipse.aether.version.VersionScheme;
 import org.eclipse.sisu.Priority;
 
 import com.google.common.collect.Lists;
@@ -71,10 +72,9 @@ import lombok.extern.slf4j.Slf4j;
  * read, or no release before the target qualifies, the plugin resolves as without the time-machine, with a warning:
  * the build then uses what it would have used before this resolver existed, never fails because of it.
  *
- * <p>A version the POM declares, a version range or RELEASE/LATEST of a dependency, and a plugin that only the local
- * repository lists are not affected. Nor is a build on Maven 3.8 or older: Maven asks for this component through
- * Plexus requirements without a hint, and the Sisu those versions ship (0.3.5) answers those with the component bound
- * as "default" whatever the priority of another, so Maven's own resolver keeps answering there.
+ * <p>A version the POM declares, a version range or RELEASE/LATEST of a dependency or plugin, and a plugin that only
+ * the local repository lists are not affected. Verified on Maven 3.9.12, 3.9.16 and 3.10.2. Any failure while picking,
+ * a {@link LinkageError} from an older Maven's classes included, resolves the plugin as Maven resolves it.
  */
 @Slf4j
 @Singleton
@@ -84,7 +84,11 @@ public class TimeMachinePluginVersionResolver implements PluginVersionResolver {
     private static final String MAVEN_METADATA_XML = "maven-metadata.xml";
     private static final String PLUGIN_CONTEXT = "plugin";
     private static final String POM_EXTENSION = "pom";
-    private static final GenericVersionScheme VERSION_SCHEME = new GenericVersionScheme();
+    /**
+     * typed as the interface, as Maven's own resolver holds it: GenericVersionScheme's own parseVersion returning
+     * GenericVersion only exists from maven-resolver-util 1.9.7 on, older Mavens ship the interface method alone
+     */
+    private static final VersionScheme VERSION_SCHEME = new GenericVersionScheme();
 
     private final PluginVersionResolver delegate;
     private final MetadataResolver metadataResolver;
@@ -117,11 +121,27 @@ public class TimeMachinePluginVersionResolver implements PluginVersionResolver {
         Instant target = targetOpt.get().minus(TimeMachineConfig.targetOffset());
 
         CacheKey key = new CacheKey(request.getGroupId(), request.getArtifactId(), request.getRepositories(), target);
-        Optional<PinnedVersion> pick = picks.computeIfAbsent(key, k -> pick(request, target));
+        Optional<PinnedVersion> pick = picks.computeIfAbsent(key, k -> pickOrResolveAsMaven(request, target));
         if (pick.isPresent()) {
             return pick.get();
         }
         return delegate.resolve(request);
+    }
+    /**
+     * never fails the build: whatever goes wrong while picking (a malformed URL or redirect, a resolver lock timeout,
+     * an older Maven missing a method) is a decision to resolve as Maven does, kept like any other
+     */
+    private Optional<PinnedVersion> pickOrResolveAsMaven(PluginVersionRequest request, Instant target) {
+        try {
+            return pick(request, target);
+        } catch (Exception | LinkageError err) {
+            log.warn("time-machine: cannot pick a release of plugin {}:{} published at or before {}, so it resolves as Maven resolves it",
+                    request.getGroupId(),
+                    request.getArtifactId(),
+                    target,
+                    err);
+            return Optional.empty();
+        }
     }
     private Optional<PinnedVersion> pick(PluginVersionRequest request, Instant target) {
         List<String> publishedLater = Lists.newArrayList();
@@ -158,9 +178,10 @@ public class TimeMachinePluginVersionResolver implements PluginVersionResolver {
         return Optional.empty();
     }
     /**
-     * every release the plugin repositories list, highest version first, each with the first repository listing it, as
-     * Maven's own resolver orders and attributes them. the local repository is not read: a version only it lists was
-     * installed there rather than published, so it has no publish date to compare.
+     * every release the plugin repositories list, highest version first, each with the first repository listing it.
+     * unlike Maven's own resolver, it neither tries the metadata's {@code <release>} first, since what that said on the
+     * target day is not known, nor reads the local repository: a version only it lists was installed there rather than
+     * published, so it has no publish date to compare.
      */
     private NavigableMap<Version, RemoteRepository> releasesNewestFirst(PluginVersionRequest request) {
         DefaultMetadata metadata = new DefaultMetadata(request.getGroupId(), request.getArtifactId(), MAVEN_METADATA_XML, DefaultMetadata.Nature.RELEASE_OR_SNAPSHOT);
@@ -180,8 +201,8 @@ public class TimeMachinePluginVersionResolver implements PluginVersionResolver {
     }
     /**
      * the prerequisite check Maven's own resolver applies to each candidate. checkRequiredMavenVersion is deprecated
-     * from Maven 3.9 on, where it runs every prerequisite check (Maven and JDK version); checkPrerequisites does not
-     * exist before 3.9, and a project's wrapper may run an older Maven, where calling it would fail the build.
+     * in recent Mavens, where it runs every prerequisite check (Maven and JDK version); checkPrerequisites is missing
+     * from 3.9.6 and older, and a fork may run an older Maven (codiqo.mavenHome).
      */
     @SuppressWarnings("deprecation")
     private boolean isCompatible(PluginVersionRequest request, String version) {
