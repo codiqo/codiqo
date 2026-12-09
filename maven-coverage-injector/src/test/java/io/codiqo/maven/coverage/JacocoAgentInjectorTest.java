@@ -1,5 +1,6 @@
 package io.codiqo.maven.coverage;
 
+import static java.util.function.Predicate.not;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -19,9 +20,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Random;
+import java.util.Set;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.execution.MavenSession;
@@ -35,6 +39,8 @@ import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
 import org.apache.maven.plugin.descriptor.PluginDescriptor;
 import org.apache.maven.project.MavenProject;
+import org.apache.maven.surefire.shared.utils.cli.CommandLineException;
+import org.apache.maven.surefire.shared.utils.cli.CommandLineUtils;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +48,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
+import com.google.common.collect.Sets;
+
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -52,6 +61,54 @@ class JacocoAgentInjectorTest {
     private static final String JACOCO_GROUP_ID = "org.jacoco";
     private static final String JACOCO_PLUGIN = "jacoco-maven-plugin";
     private static final String MAVEN_PLUGINS = "org.apache.maven.plugins";
+    private static final String AGENT_JAR = "/opt/agent/org.jacoco.agent-runtime.jar";
+    private static final String CODIQO_AGENT = "-javaagent:" + AGENT_JAR + "=destfile=" + new File("/tmp/module/target", "jacoco.exec").getAbsolutePath() + ",append=true";
+    private static final String STAND_IN = "-Dcodiqo.removedJacocoAgent=true";
+    private static final long SEED = 42L;
+    private static final int GENERATED_ARG_LINES = 5_000;
+    private static final int MAX_PIECES = 12;
+    private static final int AGENT_ODDS = 4;
+    /**
+     * what the generated argLines are made of besides agents: separators, both quotes, a backslash, which escapes a quote
+     * after it even across spaces, an argument with a space, Maven's {@code $} and {@code $$}, an expression Maven's
+     * parameter evaluator fills in, which a {@code $} before it escapes, and a closing brace no ${ opened
+     */
+    private static final List<String> ARG_LINE_PIECES = List.of(StringUtils.SPACE, StringUtils.SPACE, "\t", "\"", "'", "\\", "a", "-Dp=b c", "$", "$$", "${project.artifactId}", "}");
+    /**
+     * what may follow a ${ never closed, which ends some generated argLines: the pieces without a brace, so that the ${
+     * stays unclosed and the evaluator reads everything after the last expression, it included, as text. A closing
+     * brace after it would make an expression of everything in between, which the evaluator fills in with the word
+     * null where it ends the text right after another expression, and leaves as text where codiqo's agent follows it
+     */
+    private static final List<String> UNCLOSED_TAIL_PIECES = List.of(StringUtils.SPACE, "\t", "\"", "'", "\\", "a", "-Dp=b c", "$", "$$");
+    private static final String UNCLOSED_EXPRESSION = "${";
+    private static final int UNCLOSED_ODDS = 3;
+    /**
+     * agents as projects write them, each between spaces, so that an argument opens with -javaagent: only where an
+     * agent was written and is then that agent whole (a quote opened before it takes it into an argument that opens
+     * otherwise): JaCoCo's, told by jar name, by an option only JaCoCo reads, and one passing an escape on; and other
+     * agents, which stay, among them two whose options name a JaCoCo option JaCoCo would not read, one without its
+     * {@code =} and one after a space
+     */
+    private static final List<String> WRITTEN_AGENTS = List.of(
+            "-javaagent:/r/org.jacoco.agent-0.8.13-runtime.jar=destfile=target/jacoco.exec",
+            "\"-javaagent:/r/my tools/agent.jar=destfile=target/it.exec\"",
+            "-javaagent:/r/jacocoagent.jar=output=file,destfile=C:\\t\\",
+            "-javaagent:/r/other-agent.jar=verbose",
+            "-javaagent:/r/profiler.jar=verbose,dumponexit",
+            "\"-javaagent:/r/profiler.jar=mode=a, destfile=b\"");
+    /**
+     * those agents and a JaCoCo agent whose jar Maven's parameter evaluator fills in: cut out, it takes an expression
+     * with it, which moves where the evaluator starts reading {@code $$} as {@code $}. It never follows a ${ never
+     * closed, whose brace it would close.
+     */
+    private static final List<String> WRITTEN_AGENTS_AND_ONE_WITH_AN_EXPRESSION = Stream.concat(WRITTEN_AGENTS.stream(), Stream.of("-javaagent:${project.build.directory}/jacocoagent.jar=destfile=t.exec")).toList();
+    /** the arguments the JaCoCo ones are once Maven has filled them in and surefire has split them */
+    private static final Set<String> JACOCO_AGENT_ARGUMENTS = Set.of(
+            "-javaagent:/r/org.jacoco.agent-0.8.13-runtime.jar=destfile=target/jacoco.exec",
+            "-javaagent:/r/my tools/agent.jar=destfile=target/it.exec",
+            "-javaagent:/r/jacocoagent.jar=output=file,destfile=C:\\t\\",
+            "-javaagent:/tmp/module/target/jacocoagent.jar=destfile=t.exec");
 
     /**
      * surefire copies the outer build's user properties into this JVM, so a run of codiqo over this repository hands the
@@ -468,6 +525,35 @@ class JacocoAgentInjectorTest {
         runInjector(project, "/opt/agent/codiqo.jar");
 
         assertTrue(argLine(surefire).startsWith("-Djava.io.tmpdir=C:\\temp\\ -Dcodiqo.removedJacocoAgent=true @{codiqo.frozen.argLine} "), "the POM's value opens with a quote where prepare-agent's agent opened the value the project's own build fills in");
+    }
+    @Test
+    void leavesNoStandInInsideQuotes() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("\"-Dchild.args=@{extra} @{argLine} -Xmx1g\" \"-Dchild.dir=C:\\temp\\ @{argLine}\""));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "-Xmx2g");
+        model.addProperty("extra", "-Dq=1");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("\"-Dchild.args=@{extra} @{codiqo.frozen.argLine} -Xmx1g\" \"-Dchild.dir=C:\\temp\\ @{codiqo.frozen.argLine}\" "), "a reference inside quotes is part of the quoted value, which the stand-in would change");
+    }
+    @Test
+    void leavesTheStandInWhereAValueFilledInLaterClosesAQuote() {
+        Build build = build();
+        Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+        surefire.setConfiguration(configurationWithArgLine("@{argLine}  @{argLine} '"));
+        build.addPlugin(surefire);
+        Model model = model(build, "jar");
+        model.addProperty("argLine", "\"x y\"\\");
+        MavenProject project = new MavenProject(model);
+
+        runInjector(project, "/opt/agent/codiqo.jar");
+
+        assertTrue(argLine(surefire).startsWith("@{codiqo.frozen.argLine}  -Dcodiqo.removedJacocoAgent=true @{codiqo.frozen.argLine} ' "), "the first value's backslash escapes the second value's opening quote unless the stand-in ends that escape, and the lone ' would then leave surefire a quote never closed");
     }
     @Test
     void keepsAnArgLineEmptiedWithCombineSelfOverride() {
@@ -935,6 +1021,76 @@ class JacocoAgentInjectorTest {
         assertTrue(result.startsWith("-Xmx1g "), "existing argLine must be preserved");
         assertTrue(result.contains("-javaagent:"), "agent must be appended to the existing argLine");
     }
+    /**
+     * Whatever an argLine that refers to no agent property holds, the test JVM gets the project's own arguments less its
+     * JaCoCo agents, then codiqo's: the argLine as the POM writes it and as the injector leaves it are each read the way
+     * the test JVM gets them, by
+     * Maven's parameter evaluator and then by surefire's own split ({@link #testJvmArguments}). The injector splits the
+     * argLine itself, since its arguments' spans are what it cuts, and reads Maven's {@code $$} itself, since the
+     * evaluator offers no reading that leaves an expression in place; this holds both, and the stand-ins it leaves
+     * where a backslash's escape would run on, to the libraries that decide what the test JVM gets. An argLine surefire
+     * refuses, a quote in it never closed, stays refused. References to the agent properties are left to the tests
+     * above: what the project's own build fills in for them is a plugin's doing, which no library reads. Each argLine
+     * is a module of its own, so the injector's
+     * once-per-module log lines, the warning about a quote never closed included, would repeat for thousands of them;
+     * the run logs errors alone.
+     */
+    @Test
+    void leavesTheTestJvmTheProjectsOwnArgumentsLessItsJacocoAgents() {
+        Logger logger = (Logger) LoggerFactory.getLogger(JacocoAgentInjector.class);
+        Level level = logger.getLevel();
+        logger.setLevel(Level.ERROR);
+        try {
+            assertTheTestJvmGetsTheProjectsOwnArgumentsLessItsJacocoAgents();
+        } finally {
+            logger.setLevel(level);
+        }
+    }
+    private static void assertTheTestJvmGetsTheProjectsOwnArgumentsLessItsJacocoAgents() {
+        Random random = new Random(SEED);
+        for (int n = 0; n < GENERATED_ARG_LINES; n++) {
+            StringBuilder written = new StringBuilder();
+            appendPieces(random, written, ARG_LINE_PIECES, WRITTEN_AGENTS_AND_ONE_WITH_AN_EXPRESSION);
+            if (random.nextInt(UNCLOSED_ODDS) == 0) {
+                written.append(UNCLOSED_EXPRESSION);
+                appendPieces(random, written, UNCLOSED_TAIL_PIECES, WRITTEN_AGENTS);
+            }
+
+            Build build = build();
+            Plugin surefire = plugin(MAVEN_PLUGINS, SUREFIRE);
+            surefire.setConfiguration(configurationWithArgLine(written.toString()));
+            build.addPlugin(surefire);
+            MavenProject project = new MavenProject(model(build, "jar"));
+
+            Set<String> definedBefore = project.getProperties().stringPropertyNames();
+            runInjector(project, AGENT_JAR);
+            String cleaned = argLine(surefire);
+
+            /**
+             * the one property the injector may define: a reference the argLine is alone once the JaCoCo agents are
+             * cut out, which Maven would drop as an argLine of its own and codiqo's agent would leave as text, so it is
+             * defined as empty (definesAnUndefinedLonePropertyReferenceAsEmpty), and the project's own argLine is read
+             * with it
+             */
+            for (String name : Sets.difference(project.getProperties().stringPropertyNames(), definedBefore)) {
+                assertEquals("${" + name + "} " + CODIQO_AGENT, cleaned, "written [" + written + "]: only a lone reference is defined");
+                assertEquals(StringUtils.EMPTY, project.getProperties().getProperty(name), "written [" + written + "]: and as empty");
+            }
+
+            Optional<List<String>> expected = testJvmArguments(project, written.toString()).map(arguments -> Stream.concat(arguments.stream().filter(not(JACOCO_AGENT_ARGUMENTS::contains)), Stream.of(CODIQO_AGENT)).toList());
+            assertEquals(expected, testJvmArguments(project, cleaned).map(arguments -> arguments.stream().filter(argument -> !argument.startsWith(STAND_IN)).toList()), "written [" + written + "] cleaned [" + cleaned + "]");
+        }
+    }
+    /** a random run of pieces, each one of the agents between spaces at {@link #AGENT_ODDS}, appended to a generated argLine */
+    private static void appendPieces(Random random, StringBuilder argLine, List<String> pieces, List<String> agents) {
+        for (int piece = random.nextInt(MAX_PIECES); piece >= 0; piece--) {
+            if (random.nextInt(AGENT_ODDS) == 0) {
+                argLine.append(StringUtils.SPACE).append(agents.get(random.nextInt(agents.size()))).append(StringUtils.SPACE);
+            } else {
+                argLine.append(pieces.get(random.nextInt(pieces.size())));
+            }
+        }
+    }
 
     private static void runInjector(Build build, String agentJar) {
         runInjector(build, "jar", agentJar, null);
@@ -975,6 +1131,20 @@ class JacocoAgentInjectorTest {
         mojo.setPluginDescriptor(new PluginDescriptor());
         PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, new MojoExecution(mojo));
         return (String) assertDoesNotThrow(() -> evaluator.evaluate(text));
+    }
+    /**
+     * the arguments a test JVM gets for an argLine's text: Maven's parameter evaluator reads the text when the test mojo
+     * runs, and surefire 3 makes each whitespace character of the result a space (its stripWhitespace) and splits it
+     * with the translateCommandline of the maven-shared-utils it shades, the copy this calls; empty where surefire
+     * refuses it with a quote never closed
+     */
+    private static Optional<List<String>> testJvmArguments(MavenProject project, String argLine) {
+        String evaluated = StringUtils.defaultString(evaluated(project, argLine)).replaceAll("\\s", StringUtils.SPACE);
+        try {
+            return Optional.of(List.of(CommandLineUtils.translateCommandline(evaluated)));
+        } catch (CommandLineException err) {
+            return Optional.empty();
+        }
     }
     private static File agentJar(Path path, String premainClass) throws IOException {
         Manifest manifest = new Manifest();

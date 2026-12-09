@@ -2,6 +2,7 @@ package io.codiqo.maven.surefire;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import javax.inject.Named;
 import javax.inject.Singleton;
@@ -65,6 +66,11 @@ public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
     private static final String CONFIGURATION = "configuration";
     private static final String ARG_LINE = "argLine";
     private static final String POM_PACKAGING = "pom";
+    /**
+     * an expression as Maven's parameter evaluator pairs one in a text: a ${ and the first closing brace after it; a ${
+     * with no closing brace after it is no expression
+     */
+    private static final Pattern MAVEN_EXPRESSION = Pattern.compile("\\$\\{[^}]*}");
     /** what Maven's parameter evaluator reads as one {@code $} in configuration text that holds no expression */
     private static final String MAVEN_DOLLAR_ESCAPE = "$$";
     private static final String MAVEN_DOLLAR = "$";
@@ -156,12 +162,8 @@ public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
              */
             defineLonePropertyReference(argLineProperty, project, bound);
 
-            int first = argLineProperty.indexOf(StringSubstitutor.DEFAULT_VAR_START);
-            String asText = argLineProperty;
-            if (BooleanUtils.or(new boolean[] { first < 0, argLineProperty.indexOf(StringSubstitutor.DEFAULT_VAR_END, Math.max(first, 0)) < 0 })) {
-                int raw = first < 0 ? argLineProperty.length() : first;
-                asText = StringUtils.replace(argLineProperty.substring(0, raw), MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE) + argLineProperty.substring(raw);
-            }
+            String raw = StringUtils.substringBefore(argLineProperty, StringSubstitutor.DEFAULT_VAR_START);
+            String asText = MAVEN_EXPRESSION.matcher(argLineProperty).find() ? argLineProperty : StringUtils.replace(raw, MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE) + argLineProperty.substring(raw.length());
             argLine.setValue(StringUtils.isBlank(asText) ? timeoutArgs : asText + StringUtils.SPACE + timeoutArgs);
             return;
         }

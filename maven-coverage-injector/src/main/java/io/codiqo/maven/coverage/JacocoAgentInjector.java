@@ -4,10 +4,7 @@ import static java.util.function.Predicate.not;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -17,6 +14,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.jar.JarFile;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -32,6 +30,7 @@ import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
@@ -39,9 +38,15 @@ import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Plugin;
 import org.apache.maven.model.PluginExecution;
 import org.apache.maven.model.PluginManagement;
+import org.apache.maven.model.path.DefaultPathTranslator;
+import org.apache.maven.model.path.PathTranslator;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.eclipse.sisu.Priority;
+
+import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
+import com.google.common.collect.Sets;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -90,6 +95,13 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      * test argLine to refer to (resolveAgentPropertyTokens): codiqo's own names, which no plugin of the build writes
      */
     private static final String FROZEN_PROPERTY_PREFIX = "codiqo.frozen.";
+    /**
+     * an expression as Maven's parameter evaluator pairs one in a text: a ${ and the first closing brace after it, an
+     * escaped {@code $${x}} included. A ${ with no closing brace after it is no expression: the text after the last
+     * expression is plain text to the evaluator, whatever it holds, a ${ never closed included, and so is the whole text
+     * where it has none ({@link #dollarTailStart})
+     */
+    private static final Pattern MAVEN_EXPRESSION = Pattern.compile("\\$\\{[^}]*}");
     /** what Maven's parameter evaluator reads as one {@code $} after the last expression of a text ({@link #readText}) */
     private static final String MAVEN_DOLLAR_ESCAPE = "$$";
     private static final String MAVEN_DOLLAR = "$";
@@ -112,10 +124,26 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
     private static final String AGENT_OPTIONS_SEPARATOR = "=";
     private static final String JACOCO = "jacoco";
     /**
-     * an option only JaCoCo's agent reads, among the options of a {@code -javaagent:<jar>=<options>} argument: the agent
-     * options JaCoCo documents, less those another agent may read as well (includes, output, port and the like)
+     * the options only JaCoCo's agent reads, among the comma-separated {@code key=value} options of a
+     * {@code -javaagent:<jar>=<options>} argument: the agent options JaCoCo documents, less those another agent may read
+     * as well (includes, output, port and the like)
      */
-    private static final Pattern JACOCO_AGENT_OPTION = Pattern.compile("(?:^|,)(?:destfile|exclclassloader|inclbootstrapclasses|inclnolocationclasses|sessionid|dumponexit|classdumpdir)=");
+    private static final Set<String> JACOCO_ONLY_OPTIONS = Set.of("destfile", "exclclassloader", "inclbootstrapclasses", "inclnolocationclasses", "sessionid", "dumponexit", "classdumpdir");
+    /**
+     * where isJacocoAgent splits agent options, at every comma, keeping every part untrimmed, of which it reads only
+     * those written as {@code key=}: JaCoCo's agent splits its options only at a comma followed by such a key
+     * ({@code ,(?=[a-zA-Z0-9_\-]+=)}), so {@code includes=a,b} is one option to it and a {@code  destfile=} after a
+     * space stays in the option before, while a JaCoCo-only key right after a comma starts an option of its own to both.
+     * Trimmed, or with a bare {@code dumponexit} counted, another agent's options would read as JaCoCo's and that agent
+     * would be cut out of the test JVM's arguments.
+     */
+    private static final char AGENT_OPTIONS_DELIMITER = ',';
+    /**
+     * Maven's own rule for aligning a path the POM gives to the module's directory, the one its parameter evaluator
+     * also applies to a File parameter such as surefire's workingDirectory: whole where it is absolute, from the drive's
+     * root where it is drive-relative on Windows, and from the module's directory otherwise, {@code ..} taken out
+     */
+    private static final PathTranslator PATHS = new DefaultPathTranslator();
     private static final String MAVEN_PLUGINS_GROUP_ID = "org.apache.maven.plugins";
     private static final String SUREFIRE_ARTIFACT_ID = "maven-surefire-plugin";
     private static final String FAILSAFE_ARTIFACT_ID = "maven-failsafe-plugin";
@@ -168,12 +196,12 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         }
     }
     private static List<String> inProcessTests(MavenProject project) {
-        List<String> toReturn = new ArrayList<>();
-        List<Plugin> plugins = new ArrayList<>();
+        List<String> toReturn = Lists.newArrayList();
+        List<Plugin> plugins = Lists.newArrayList();
         findDeclaredPlugin(project, SUREFIRE_ARTIFACT_ID).ifPresent(plugins::add);
         findDeclaredPlugin(project, FAILSAFE_ARTIFACT_ID).ifPresent(plugins::add);
         for (Plugin plugin : plugins) {
-            List<Object> configurations = new ArrayList<>();
+            List<Object> configurations = Lists.newArrayList();
             configurations.add(plugin.getConfiguration());
             plugin.getExecutions().forEach(execution -> configurations.add(execution.getConfiguration()));
             boolean inProcess = configurations.stream()
@@ -219,7 +247,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
          * logged where the first reference to it is resolved, so that what codiqo logs it removed from a property is
          * what a test JVM would otherwise have got
          */
-        Map<String, String> frozen = new HashMap<>();
+        Map<String, String> frozen = Maps.newHashMap();
         UnaryOperator<String> agentProperties = name -> frozen.computeIfAbsent(name, key -> {
             String value = agentPropertyValue(key, agentPropertyReferences, project, UnaryOperator.identity());
             project.getProperties().setProperty(FROZEN_PROPERTY_PREFIX + key, value);
@@ -402,21 +430,46 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      * reads a {@code $$} of it as the original only where a removed agent took no expression with it
      * ({@link #readPropertyValue}); an early reference left in the configuration names a property the POM does not
      * define, which holds nothing, unless an extension defined it after Maven read the POM. An empty value's reference is removed, which leaves a lone reference
-     * after it for defineLonePropertyReference. A reference that is an argument of its own and that a backslash's escape
-     * may run into ({@link #escapeMayRunOn}) gets {@link #STAND_IN} ahead of it, or in its place where it is removed: in
-     * the project's own build prepare-agent's agent opens the value filled in there and ends that escape, while the
-     * value codiqo refers to opens with the POM's own text, which may open with a quote. A reference inside an argument
-     * ({@code @{argLine}${jacocoArgs}}) takes no stand-in, which would join the text around it. What a plugin
+     * after it for defineLonePropertyReference. A reference that is an argument of its own as surefire splits the
+     * argLine ({@link #arguments}), unquoted with nothing glued to it, and that the escape of a backslash ending the
+     * argument before it may run into ({@link #escapeMayRunOn}) gets {@link #STAND_IN} ahead of it, or in its place
+     * where it is removed: in the project's own build prepare-agent's agent opens the value filled in there and ends
+     * that escape, while the value codiqo refers to opens with the POM's own text, which may open with a quote. A
+     * reference inside an argument takes no stand-in, which would join the text around it: glued to other text
+     * ({@code @{argLine}${jacocoArgs}}), or in quotes, where it was once read off the spaces around it and
+     * {@code "-Dchild.args=@{extra} @{argLine}"} handed the test JVM a property holding the stand-in. What a plugin
      * writes into the agent property during the build is not carried.
      */
     private static String resolveAgentPropertyTokens(String argLine, Pattern references, UnaryOperator<String> agentProperties) {
+        /**
+         * the text of the argument before each argument, keyed by the argument's exact span: a reference whose own span
+         * is one of these is an argument of its own as surefire splits it, while one glued to other text or inside
+         * quotes matches none, and so takes no stand-in. The whitespace is made spaces first, as surefire does, which
+         * keeps every offset where it was in argLine.
+         */
+        Optional<List<Argument>> split = arguments(WHITESPACE.matcher(argLine).replaceAll(StringUtils.SPACE));
+        Map<Pair<Integer, Integer>, String> textBefore = Maps.newHashMap();
+        String previous = StringUtils.EMPTY;
+        for (Argument argument : split.orElseGet(List::of)) {
+            textBefore.put(Pair.of(argument.getStart(), argument.getEnd()), previous);
+            previous = argument.getText();
+        }
+
         return references.matcher(argLine).replaceAll(match -> {
             String name = match.group(2);
             String toReturn = StringUtils.isEmpty(agentProperties.apply(name)) ? StringUtils.EMPTY : match.group(1) + FROZEN_PROPERTY_PREFIX + name + StringSubstitutor.DEFAULT_VAR_END;
 
-            String before = argLine.substring(0, match.start());
-            boolean alone = BooleanUtils.and(new boolean[] { StringUtils.isWhitespace(StringUtils.right(before, 1)), StringUtils.isWhitespace(StringUtils.left(argLine.substring(match.end()), 1)) });
-            if (BooleanUtils.and(new boolean[] { alone, escapeMayRunOn(StringUtils.stripEnd(before, null)) })) {
+            /**
+             * where the text does not split, a quote in it unclosed, the spaces around the reference are all there is to
+             * go by: a value filled in later may end in a backslash that escapes that quote, so surefire splits what
+             * codiqo cannot, and a reference after such a value is an argument of its own there and needs the stand-in
+             */
+            Optional<String> before = split.isPresent()
+                    ? Optional.ofNullable(textBefore.get(Pair.of(match.start(), match.end())))
+                    : Optional.of(argLine.substring(0, match.start()))
+                            .filter(text -> BooleanUtils.and(new boolean[] { StringUtils.isWhitespace(StringUtils.right(text, 1)), StringUtils.isWhitespace(StringUtils.left(argLine.substring(match.end()), 1)) }))
+                            .map(text -> StringUtils.stripEnd(text, null));
+            if (before.filter(JacocoAgentInjector::escapeMayRunOn).isPresent()) {
                 toReturn = StringUtils.trim(STAND_IN + StringUtils.SPACE + toReturn);
             }
             return Matcher.quoteReplacement(toReturn);
@@ -549,21 +602,9 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         int tail = dollarTailStart(argLine);
         return argLine.substring(0, tail) + StringUtils.replace(argLine.substring(tail), MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE);
     }
-    /**
-     * where the text Maven's parameter evaluator reads {@code $$} in begins: after the closing brace of the last ${ it
-     * pairs with one, scanning from the start as it does, or at the start; an escaped {@code $${x}} counts, and a ${ it
-     * finds no closing brace for ends the scan, as the evaluator then reads the rest as text
-     */
+    /** where the text Maven's parameter evaluator reads {@code $$} in begins: after its last expression, or at the start */
     private static int dollarTailStart(String text) {
-        int toReturn = 0;
-        int start = text.indexOf(StringSubstitutor.DEFAULT_VAR_START);
-        int end = start < 0 ? start : text.indexOf(StringSubstitutor.DEFAULT_VAR_END, start);
-        while (end >= 0) {
-            toReturn = end + StringSubstitutor.DEFAULT_VAR_END.length();
-            start = text.indexOf(StringSubstitutor.DEFAULT_VAR_START, toReturn);
-            end = start < 0 ? start : text.indexOf(StringSubstitutor.DEFAULT_VAR_END, start);
-        }
-        return toReturn;
+        return MAVEN_EXPRESSION.matcher(text).results().mapToInt(MatchResult::end).max().orElse(0);
     }
     /**
      * Logs a message once for the module. The same argLine is cleaned for the plugin and again for each of its
@@ -580,7 +621,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
     }
     /**
      * whether an argument is {@code -javaagent:} with a jar whose file name holds {@code jacoco}, with an option only
-     * JaCoCo reads ({@link #JACOCO_AGENT_OPTION}), or with a jar that names JaCoCo's agent as its Premain-Class
+     * JaCoCo reads ({@link #JACOCO_ONLY_OPTIONS}), or with a jar that names JaCoCo's agent as its Premain-Class
      * ({@link #hasJacocoPremain}); the jar ends at the first {@code =}, as the JVM reads
      * {@code -javaagent:<jar>[=<options>]}
      */
@@ -589,13 +630,23 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
             String agent = StringUtils.removeStart(argument, JAVA_AGENT);
             String jar = StringUtils.substringBefore(agent, AGENT_OPTIONS_SEPARATOR);
             boolean jacocoJar = StringUtils.containsIgnoreCase(FilenameUtils.getName(jar), JACOCO);
-            boolean jacocoOptions = JACOCO_AGENT_OPTION.matcher(StringUtils.substringAfter(agent, AGENT_OPTIONS_SEPARATOR)).find();
+            boolean jacocoOptions = Arrays.stream(StringUtils.splitPreserveAllTokens(StringUtils.substringAfter(agent, AGENT_OPTIONS_SEPARATOR), AGENT_OPTIONS_DELIMITER))
+                    .filter(option -> StringUtils.contains(option, AGENT_OPTIONS_SEPARATOR))
+                    .map(option -> StringUtils.substringBefore(option, AGENT_OPTIONS_SEPARATOR))
+                    .anyMatch(JACOCO_ONLY_OPTIONS::contains);
             if (BooleanUtils.or(new boolean[] { jacocoJar, jacocoOptions })) {
                 return true;
             }
 
-            /** the test JVM resolves a relative jar against the directory it starts in ({@link #workingDirectories}) */
-            return workingDirectories(project).stream().map(directory -> resolved(directory, jar)).distinct().anyMatch(file -> hasJacocoPremain(file, project));
+            /**
+             * the test JVM opens a relative jar from the directory it starts in ({@link #workingDirectories}), so the
+             * path is joined to each, not normalised the way Maven aligns a POM path: a {@code ..} after a linked
+             * directory leads where the link points. A jar that opens with a separator without being absolute (Windows)
+             * is opened from the root of the current drive or share instead, which this join does not find, so a
+             * renamed JaCoCo copy named that way is kept.
+             */
+            File path = new File(jar);
+            return workingDirectories(project).stream().map(directory -> path.isAbsolute() ? path : new File(directory, jar)).distinct().anyMatch(file -> hasJacocoPremain(file, project));
         }
         return false;
     }
@@ -615,13 +666,13 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
     }
     /**
      * The directories the module's test JVMs start in: each surefire or failsafe configuration's workingDirectory, the
-     * plugin's and every execution's, read from the effective POM, a relative one from the module's directory, as Maven
-     * reads a File parameter; and the module's directory, the parameter's default, where a configuration sets none or
-     * the lifecycle adds surefire itself. A relative agent jar is looked for in each, since one argLine reaches every
-     * execution that reads the same agent property.
+     * plugin's and every execution's, read from the effective POM and aligned to the module's directory as Maven aligns
+     * a File parameter ({@link #PATHS}); and the module's directory, the parameter's default, where a configuration sets
+     * none or the lifecycle adds surefire itself. A relative agent jar is looked for in each, since one argLine reaches
+     * every execution that reads the same agent property.
      */
     private static Set<File> workingDirectories(MavenProject project) {
-        Set<File> toReturn = new LinkedHashSet<>();
+        Set<File> toReturn = Sets.newLinkedHashSet();
         Optional<Plugin> surefire = findDeclaredPlugin(project, SUREFIRE_ARTIFACT_ID);
         if (surefire.isEmpty()) {
             toReturn.add(project.getBasedir());
@@ -630,16 +681,11 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         Stream.concat(surefire.stream(), findDeclaredPlugin(project, FAILSAFE_ARTIFACT_ID).stream())
                 .flatMap(plugin -> Stream.concat(Stream.of(plugin.getConfiguration()), plugin.getExecutions().stream().map(PluginExecution::getConfiguration)))
                 .map(config -> Optional.ofNullable((Xpp3Dom) config).flatMap(dom -> value(project, dom, WORKING_DIRECTORY)).filter(StringUtils::isNotBlank))
-                .forEach(configured -> toReturn.add(configured.map(directory -> resolved(project.getBasedir(), directory)).orElseGet(project::getBasedir)));
+                .forEach(configured -> toReturn.add(configured.map(directory -> new File(PATHS.alignToBaseDirectory(directory, project.getBasedir()))).orElseGet(project::getBasedir)));
         return toReturn;
     }
-    /** a path as Maven and the JVM read one: whole where it is absolute, and from {@code base} where it is relative */
-    private static File resolved(File base, String path) {
-        File toReturn = new File(path);
-        return toReturn.isAbsolute() ? toReturn : new File(base, path);
-    }
     private static Set<String> jacocoAgentPropertyNames(MavenSession session, MavenProject project) {
-        Set<String> toReturn = new HashSet<>();
+        Set<String> toReturn = Sets.newHashSet();
         toReturn.add(ARG_LINE);
 
         /**
@@ -650,7 +696,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
          */
         sessionProperty(session, JACOCO_PROPERTY_NAME).or(() -> Optional.ofNullable(project.getProperties().getProperty(JACOCO_PROPERTY_NAME))).filter(StringUtils::isNotBlank).map(String::trim).ifPresent(toReturn::add);
 
-        List<Plugin> declared = new ArrayList<>(project.getBuild().getPlugins());
+        List<Plugin> declared = Lists.newArrayList(project.getBuild().getPlugins());
         PluginManagement pluginManagement = project.getBuild().getPluginManagement();
         if (Objects.nonNull(pluginManagement)) {
             declared.addAll(pluginManagement.getPlugins());
@@ -733,10 +779,14 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      * "unbalanced quotes", failing every test fork of a build that passes on its own. codiqo's own agent is written with
      * such escapes (plexus' quoteAndEscape). Each argument comes with its span, which translateCommandline does not give:
      * removing an agent cuts that span out of the text, and an argument written back from its unquoted text would lose
-     * the quotes that keep it together. Empty when a quote is never closed.
+     * the quotes that keep it together. Where only the texts are needed (jacocoAgentPropertyNames) this split is used as
+     * well, since a library's beside it would be a second split that has to agree with this one; and the
+     * translateCommandline Maven itself carries, plexus-utils', reads no backslash escape at all, so it does not split as
+     * surefire does. JacocoAgentInjectorTest holds this split to surefire's own translateCommandline
+     * (surefire-shared-utils) on argLines it generates. Empty when a quote is never closed.
      */
     private static Optional<List<Argument>> arguments(String spaced) {
-        List<Argument> toReturn = new ArrayList<>();
+        List<Argument> toReturn = Lists.newArrayList();
         StringBuilder text = new StringBuilder();
         int start = -1;
         char quote = CharUtils.NUL;

@@ -432,6 +432,11 @@
                 <version>${maven.version}</version>
             </dependency>
             <dependency>
+                <groupId>org.apache.maven.surefire</groupId>
+                <artifactId>surefire-shared-utils</artifactId>
+                <version>${version.surefire.plugin}</version>
+            </dependency>
+            <dependency>
                 <groupId>org.apache.maven.plugin-tools</groupId>
                 <artifactId>maven-plugin-annotations</artifactId>
                 <version>${maven.plugin-annotations.version}</version>
