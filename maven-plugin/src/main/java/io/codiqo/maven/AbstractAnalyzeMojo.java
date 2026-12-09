@@ -752,9 +752,10 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             long surefireTimeout = forkTimeoutSeconds(args.getTestTimeout(), deadline);
             /**
              * jacoco.skip=true is deliberate: codiqo owns coverage in the fork. the injector extension attaches its
-             * own agent to every module (uniform per-module destfile) and strips dangling agent-property tokens, so
-             * the project's jacoco — whatever its shape: per-module, aggregated destFile, or misconfigured argLine —
-             * never runs and never interferes.
+             * own agent to every module (uniform per-module destfile), points the test argLine's agent-property
+             * references at the values the POM gives those properties and removes the JaCoCo agents it names, so the
+             * project's jacoco — whatever its shape: per-module, aggregated destFile, or misconfigured argLine — puts
+             * no agent of its own on a test JVM through them.
              */
             request.addArgs(List.of(
                     "verify",

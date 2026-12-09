@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Properties;
 
 import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
@@ -110,6 +111,8 @@ class UninstrumentedModuleGuardTest {
 
         MavenSession session = mock(MavenSession.class);
         when(session.getAllProjects()).thenReturn(List.of(project));
+        when(session.getSystemProperties()).thenReturn(new Properties());
+        when(session.getUserProperties()).thenReturn(new Properties());
 
         MavenExecutionException err = assertThrows(MavenExecutionException.class, () -> new JacocoAgentInjector().afterProjectsRead(session));
 
@@ -131,6 +134,8 @@ class UninstrumentedModuleGuardTest {
 
         MavenSession session = mock(MavenSession.class);
         when(session.getAllProjects()).thenReturn(List.of(project));
+        when(session.getSystemProperties()).thenReturn(new Properties());
+        when(session.getUserProperties()).thenReturn(new Properties());
 
         assertDoesNotThrow(() -> new JacocoAgentInjector().afterProjectsRead(session));
     }

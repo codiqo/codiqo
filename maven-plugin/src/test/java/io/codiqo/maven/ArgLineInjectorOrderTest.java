@@ -3,17 +3,18 @@ package io.codiqo.maven;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
-import org.apache.maven.execution.DefaultMavenExecutionRequest;
-import org.apache.maven.execution.DefaultMavenExecutionResult;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Build;
 import org.apache.maven.model.Model;
@@ -38,7 +39,7 @@ import io.codiqo.maven.surefire.SurefireInjectorConfig;
 
 /**
  * The coverage and per-test timeout injectors both append to a module's test argLine in the same fork, and only the
- * coverage injector strips the project's JaCoCo agent tokens, so it has to see each argLine first. The order is the one
+ * coverage injector resolves the project's JaCoCo agent tokens, so it has to see each argLine first. The order is the one
  * a Plexus container, set up as Maven sets up its own, gives the two participants.
  */
 class ArgLineInjectorOrderTest {
@@ -82,8 +83,8 @@ class ArgLineInjectorOrderTest {
         runInContainerOrder(project);
 
         String result = ((Xpp3Dom) surefire.getConfiguration()).getChild("argLine").getValue();
-        assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("extraArgs"), "with the agent token stripped the argLine is one lone reference, which Maven would drop");
-        assertFalse(result.contains("@{argLine}"), "the skipped agent's token must be stripped");
+        assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("extraArgs"), "with the undefined agent token resolved to nothing the argLine is one lone reference, which Maven would drop");
+        assertFalse(result.contains("@{argLine}"), "the agent's token must be resolved");
         assertTrue(result.contains("-javaagent:"), "the coverage agent must be on the argLine");
         assertTrue(result.contains("-Djunit.jupiter.execution.timeout.default=" + TIMEOUT_SECONDS), "the per-test timeout must be on the argLine");
     }
@@ -96,8 +97,10 @@ class ArgLineInjectorOrderTest {
         assertEquals(StringUtils.EMPTY, project.getProperties().getProperty("surefireArgLine"), "Maven drops a lone reference nothing defines, so it must evaluate to nothing beside the appended flags");
     }
     private static void runInContainerOrder(MavenProject project) throws MavenExecutionException, PlexusContainerException, ComponentLookupException {
-        MavenSession session = new MavenSession(null, new DefaultMavenExecutionRequest(), new DefaultMavenExecutionResult(), List.of(project));
-        session.setAllProjects(List.of(project));
+        MavenSession session = mock(MavenSession.class);
+        when(session.getAllProjects()).thenReturn(List.of(project));
+        when(session.getSystemProperties()).thenReturn(new Properties());
+        when(session.getUserProperties()).thenReturn(new Properties());
 
         System.setProperty(CoverageInjectorConfig.PROP_AGENT_JAR, "/opt/agent/jacoco.jar");
         System.setProperty(SurefireInjectorConfig.PROP_PER_TEST_TIMEOUT_SECONDS, TIMEOUT_SECONDS);
