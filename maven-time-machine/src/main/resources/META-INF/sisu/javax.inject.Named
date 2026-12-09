@@ -1,4 +1,6 @@
 io.codiqo.maven.timemachine.TimeMachineVersionResolver
+io.codiqo.maven.timemachine.TimeMachinePluginVersionResolver
 io.codiqo.maven.timemachine.repo.DefaultRepoClient
 io.codiqo.maven.timemachine.repo.GoogleArtifactRegistryConnector
 io.codiqo.maven.timemachine.repo.AetherSnapshotConnector
+io.codiqo.maven.timemachine.repo.ReleaseDateClient
