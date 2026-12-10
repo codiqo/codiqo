@@ -5,6 +5,7 @@ import static java.util.function.Predicate.not;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,11 +28,13 @@ import org.gradle.api.Plugin;
 import org.gradle.api.Project;
 import org.gradle.api.Task;
 import org.gradle.api.execution.TaskExecutionGraph;
+import org.gradle.api.logging.Logger;
 import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.testing.Test;
 import org.gradle.build.event.BuildEventsListenerRegistry;
 import org.gradle.testing.jacoco.plugins.JacocoPluginExtension;
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension;
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification;
 import org.jacoco.core.JaCoCo;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -102,6 +105,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                     graph.getAllTasks().stream().filter(Test.class::isInstance).forEach(test -> test.onlyIf("codiqo: a classpath did not resolve, so no test result is read", skipped -> false));
                 }
                 skipWhenNothingToAnalyse(project, request, graph, task);
+                skipCoverageVerification(graph.getAllTasks(), project.getLogger());
             }
         });
 
@@ -160,6 +164,32 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                     });
             service.get().expect(tasksByProject, ids);
         });
+    }
+    /**
+     * Skips the project's JaCoCo coverage verification tasks in the analysis build. ownJacoco points every Test task's
+     * agent at codiqo's data file, and a verification reads its Test task's data by default, so it held codiqo's coverage
+     * to the project's thresholds: codiqo caps each test run and each test (ownTestExecution), and a test it cut short or
+     * a run it stopped before every test ran leaves lines uncovered that the project's own build covers, so a
+     * verification the project's own build passes failed the analysis build, and the commit went down as the author's
+     * broken build. A project reaches it whenever its
+     * verification is in the graph: wired into check, finalizing a Test task, or named in the action's gradle-tasks.
+     *
+     * <p>Only verification is skipped, unlike the Maven fork, which keeps the project's whole jacoco-maven-plugin skipped:
+     * there skip applies to a whole execution, so pinning check alone also skipped a report bound with it, and offline
+     * instrumentation hid classes from codiqo's agent. Gradle skips per task and its jacoco plugin has no offline
+     * instrumentation. Skipping a report would break any task of the project that reads it (a badge, an upload, a gate of
+     * its own type), which would find it missing or left from an earlier commit and fail the build in the author's name.
+     * Still run, and so still able to fail on codiqo's data: a gate in a report task's own doLast, a gate of another type,
+     * and a report reading data a test JVM killed by codiqo's timeout left cut short. A build without the analysis runs
+     * its verification as scheduled, on the data ownJacoco points it at.
+     */
+    @VisibleForTesting
+    public static void skipCoverageVerification(Collection<Task> scheduled, Logger log) {
+        List<Task> verifications = scheduled.stream().filter(JacocoCoverageVerification.class::isInstance).toList();
+        if (CollectionUtils.isNotEmpty(verifications)) {
+            verifications.forEach(verification -> verification.onlyIf("codiqo: in the analysis build it would verify codiqo's coverage", skipped -> false));
+            log.lifecycle("codiqo: the analysis build skips the project's coverage verification {}", verifications.stream().map(Task::getPath).toList());
+        }
     }
     /**
      * Skips every scheduled task but the analysis when the commit changes nothing analysable, as Maven never builds such
