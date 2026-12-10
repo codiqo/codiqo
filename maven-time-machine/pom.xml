@@ -11,7 +11,7 @@
     <artifactId>codiqo-maven-time-machine</artifactId>
     <packaging>jar</packaging>
     <name>Codiqo Maven Time-Machine Extension</name>
-    <description>Maven core extension that intercepts -SNAPSHOT resolution and pins to the closest timestamped snapshot deployed before a configured commit timestamp.</description>
+    <description>Maven core extension that intercepts -SNAPSHOT resolution and pins to the closest timestamped snapshot deployed before a configured commit timestamp, and resolves a build plugin declared without a version to the newest release published before it.</description>
     <dependencies>
         <dependency>
             <groupId>org.apache.commons</groupId>
@@ -37,8 +37,28 @@
             <scope>provided</scope>
         </dependency>
         <dependency>
+            <groupId>org.apache.maven.resolver</groupId>
+            <artifactId>maven-resolver-util</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-core</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-model</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-artifact</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-plugin-api</artifactId>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -143,6 +163,21 @@
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven.resolver</groupId>
+            <artifactId>maven-resolver-supplier-mvn3</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-codec-http</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-common</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
