@@ -10,6 +10,7 @@ import javax.inject.Singleton;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
@@ -163,14 +164,14 @@ public class JUnitTimeoutInjector extends AbstractMavenLifecycleParticipant {
             defineLonePropertyReference(argLineProperty, project, bound);
 
             String raw = StringUtils.substringBefore(argLineProperty, StringSubstitutor.DEFAULT_VAR_START);
-            String asText = MAVEN_EXPRESSION.matcher(argLineProperty).find() ? argLineProperty : StringUtils.replace(raw, MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE) + argLineProperty.substring(raw.length());
+            String asText = MAVEN_EXPRESSION.matcher(argLineProperty).find() ? argLineProperty : Strings.CS.replace(raw, MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE) + argLineProperty.substring(raw.length());
             argLine.setValue(StringUtils.isBlank(asText) ? timeoutArgs : asText + StringUtils.SPACE + timeoutArgs);
             return;
         }
 
         String base = StringUtils.defaultString(argLine.getValue());
         defineLonePropertyReference(base, project, bound);
-        argLine.setValue(StringUtils.isBlank(base) ? timeoutArgs : base + " " + timeoutArgs);
+        argLine.setValue(StringUtils.isBlank(base) ? timeoutArgs : base + StringUtils.SPACE + timeoutArgs);
     }
     /**
      * Defines, as empty, the property named by the value the timeout flags are appended to (an argLine, or the

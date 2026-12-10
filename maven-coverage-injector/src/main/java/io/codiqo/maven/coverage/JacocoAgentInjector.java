@@ -29,6 +29,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.text.StringSubstitutor;
@@ -332,7 +333,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
     private static String withTestAgent(String jacocoAgent) {
         String testAgent = StringUtils.trimToEmpty(System.getProperty(CoverageInjectorConfig.PROP_TEST_AGENT));
         if (StringUtils.isNotEmpty(testAgent)) {
-            return javaAgentArgument(StringUtils.removeStart(testAgent, JAVA_AGENT)) + StringUtils.SPACE + jacocoAgent;
+            return javaAgentArgument(Strings.CS.removeStart(testAgent, JAVA_AGENT)) + StringUtils.SPACE + jacocoAgent;
         }
         return jacocoAgent;
     }
@@ -550,7 +551,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      * take with it the escape it passed on.
      */
     private static String withoutJacocoAgents(String argLine, String where, MavenProject project) {
-        if (StringUtils.contains(argLine, JAVA_AGENT)) {
+        if (Strings.CS.contains(argLine, JAVA_AGENT)) {
             String spaced = WHITESPACE.matcher(argLine).replaceAll(StringUtils.SPACE);
             Optional<List<Argument>> arguments = arguments(spaced);
             if (arguments.isPresent()) {
@@ -571,7 +572,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
                         if (agents.contains(argument)) {
                             toReturn.append(spaced, from, argument.getStart());
 
-                            boolean escapeOut = StringUtils.endsWith(argument.getText(), CharUtils.toString(ESCAPE));
+                            boolean escapeOut = Strings.CS.endsWith(argument.getText(), CharUtils.toString(ESCAPE));
                             if (BooleanUtils.or(new boolean[] { escapeMayRunOn(before), escapeOut })) {
                                 toReturn.append(STAND_IN);
                                 if (escapeOut) {
@@ -612,7 +613,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      * the text as surefire reads it, so a space it ends with came from its quotes and ends no escape run.
      */
     private static boolean escapeMayRunOn(String argument) {
-        return BooleanUtils.or(new boolean[] { StringUtils.endsWith(argument, CharUtils.toString(ESCAPE)), TRAILING_REFERENCE.matcher(argument).find() });
+        return BooleanUtils.or(new boolean[] { Strings.CS.endsWith(argument, CharUtils.toString(ESCAPE)), TRAILING_REFERENCE.matcher(argument).find() });
     }
     /**
      * An argLine as Maven's parameter evaluator hands it to the test JVM, where it differs from the text: the evaluator
@@ -626,7 +627,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      */
     private static String readText(String text) {
         int tail = dollarTailStart(text);
-        return text.substring(0, tail) + StringUtils.replace(text.substring(tail), MAVEN_DOLLAR_ESCAPE, MAVEN_DOLLAR);
+        return text.substring(0, tail) + Strings.CS.replace(text.substring(tail), MAVEN_DOLLAR_ESCAPE, MAVEN_DOLLAR);
     }
     /**
      * A property's value as Maven's parameter evaluator hands it on for {@code ${name}}: whole when it holds no
@@ -645,7 +646,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      */
     private static String writeText(String argLine) {
         int tail = dollarTailStart(argLine);
-        return argLine.substring(0, tail) + StringUtils.replace(argLine.substring(tail), MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE);
+        return argLine.substring(0, tail) + Strings.CS.replace(argLine.substring(tail), MAVEN_DOLLAR, MAVEN_DOLLAR_ESCAPE);
     }
     /** where the text Maven's parameter evaluator reads {@code $$} in begins: after its last expression, or at the start */
     private static int dollarTailStart(String text) {
@@ -672,11 +673,11 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
      */
     private static boolean isJacocoAgent(String argument, MavenProject project) {
         if (argument.startsWith(JAVA_AGENT)) {
-            String agent = StringUtils.removeStart(argument, JAVA_AGENT);
+            String agent = Strings.CS.removeStart(argument, JAVA_AGENT);
             String jar = StringUtils.substringBefore(agent, AGENT_OPTIONS_SEPARATOR);
-            boolean jacocoJar = StringUtils.containsIgnoreCase(FilenameUtils.getName(jar), JACOCO);
+            boolean jacocoJar = Strings.CI.contains(FilenameUtils.getName(jar), JACOCO);
             boolean jacocoOptions = Arrays.stream(StringUtils.splitPreserveAllTokens(StringUtils.substringAfter(agent, AGENT_OPTIONS_SEPARATOR), AGENT_OPTIONS_DELIMITER))
-                    .filter(option -> StringUtils.contains(option, AGENT_OPTIONS_SEPARATOR))
+                    .filter(option -> Strings.CS.contains(option, AGENT_OPTIONS_SEPARATOR))
                     .map(option -> StringUtils.substringBefore(option, AGENT_OPTIONS_SEPARATOR))
                     .anyMatch(JACOCO_ONLY_OPTIONS::contains);
             if (BooleanUtils.or(new boolean[] { jacocoJar, jacocoOptions })) {
@@ -759,7 +760,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
          */
         for (String name : project.getProperties().stringPropertyNames()) {
             String value = project.getProperties().getProperty(name);
-            if (StringUtils.contains(value, JAVA_AGENT)) {
+            if (Strings.CS.contains(value, JAVA_AGENT)) {
                 arguments(WHITESPACE.matcher(value).replaceAll(StringUtils.SPACE))
                         .filter(found -> found.stream().map(Argument::getText).anyMatch(text -> isJacocoAgent(text, project)))
                         .ifPresent(found -> toReturn.add(name));
