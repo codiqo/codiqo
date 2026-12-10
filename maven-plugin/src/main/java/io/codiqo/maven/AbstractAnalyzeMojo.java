@@ -557,7 +557,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                     getLog().warn("coverage auto-injection artifact resolution failed", err);
                 }
                 if (Objects.isNull(jacocoAgentJar)) {
-                    getLog().warn(String.format("could not resolve %s:%s:%s; coverage auto-injection disabled for projects without jacoco-maven-plugin", JACOCO_GROUP_ID, JACOCO_AGENT_ARTIFACT_ID, JACOCO_AGENT_CLASSIFIER));
+                    getLog().warn(String.format("could not resolve %s:%s:%s; coverage auto-injection disabled", JACOCO_GROUP_ID, JACOCO_AGENT_ARTIFACT_ID, JACOCO_AGENT_CLASSIFIER));
                 }
 
                 /**
@@ -755,7 +755,8 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
              * own agent to every module (uniform per-module destfile), points the test argLine's agent-property
              * references at the values the POM gives those properties and removes the JaCoCo agents it names, so the
              * project's jacoco — whatever its shape: per-module, aggregated destFile, or misconfigured argLine — puts
-             * no agent of its own on a test JVM through them.
+             * no agent of its own on a test JVM through them. It also pins skip on the project's own jacoco-maven-plugin,
+             * since a POM's own skip setting ({@code <skip>${skipTests}</skip>}) overrides this property.
              */
             request.addArgs(List.of(
                     "verify",
@@ -880,7 +881,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             extensionClasspath.addAll(extensionJarPaths(coverageInjectorJars));
 
             props.setProperty(CoverageInjectorConfig.PROP_AGENT_JAR, jacocoAgentJar.getAbsolutePath());
-            getLog().info("JaCoCo agent injection enabled for modules without jacoco-maven-plugin: " + jacocoAgentJar.getAbsolutePath());
+            getLog().info("JaCoCo agent injection enabled: " + jacocoAgentJar.getAbsolutePath());
 
             if (args.isFailOnUninstrumentedModule()) {
                 FileUtils.deleteQuietly(uninstrumentedReportFile);

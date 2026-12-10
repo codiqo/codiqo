@@ -11,7 +11,7 @@
     <artifactId>codiqo-maven-coverage-injector</artifactId>
     <packaging>jar</packaging>
     <name>Codiqo Maven Coverage Injector Extension</name>
-    <description>Maven core extension that attaches the JaCoCo coverage agent to the surefire/failsafe fork of reactor modules that do not already declare the jacoco-maven-plugin.</description>
+    <description>Maven core extension that attaches the JaCoCo coverage agent to the surefire/failsafe fork of every non-pom reactor module and keeps the project's own jacoco-maven-plugin skipped.</description>
     <dependencies>
         <dependency>
             <groupId>com.google.guava</groupId>

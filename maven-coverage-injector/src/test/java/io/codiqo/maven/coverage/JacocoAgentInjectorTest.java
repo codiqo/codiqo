@@ -170,6 +170,97 @@ class JacocoAgentInjectorTest {
 
         assertTrue(argLine(surefire).contains("-javaagent:"), "pluginManagement-only jacoco must not suppress injection");
     }
+    @Test
+    void skipsEveryGoalOfTheProjectsOwnJacocoWhateverItsSkipSays() {
+        Plugin jacoco = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        Xpp3Dom pluginSkip = new Xpp3Dom("skip");
+        pluginSkip.setValue("${skipTests}");
+        Xpp3Dom pluginConfig = new Xpp3Dom("configuration");
+        pluginConfig.addChild(pluginSkip);
+        jacoco.setConfiguration(pluginConfig);
+        jacoco.addExecution(execution("prepare", "prepare-agent", "${skipTests}"));
+        jacoco.addExecution(execution("check", "check", "${skipTests}"));
+        jacoco.addExecution(execution("instrument", "instrument", null));
+        PluginExecution reportAndCheck = execution("report-and-check", "report", "false");
+        reportAndCheck.addGoal("check");
+        jacoco.addExecution(reportAndCheck);
+
+        Build build = build();
+        build.addPlugin(plugin(MAVEN_PLUGINS, SUREFIRE));
+        build.addPlugin(jacoco);
+
+        runInjector(build, "/opt/agent/jacoco.jar");
+
+        assertEquals("true", ((Xpp3Dom) jacoco.getConfiguration()).getChild("skip").getValue(), "a goal invoked by name reads the plugin's configuration");
+        assertEquals("true", skip(jacoco, "prepare"));
+        assertEquals("true", skip(jacoco, "check"), "a check that runs anyway would hold codiqo's coverage to the project's thresholds");
+        assertEquals("true", skip(jacoco, "instrument"), "an execution with no configuration of its own gets one");
+        assertEquals("true", skip(jacoco, "report-and-check"), "a skip the execution itself turns off is pinned too");
+    }
+    @Test
+    void keepsTheRestOfAJacocoExecutionsConfiguration() {
+        Plugin jacoco = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        PluginExecution check = execution("check", "check", null);
+        Xpp3Dom haltOnFailure = new Xpp3Dom("haltOnFailure");
+        haltOnFailure.setValue("true");
+        Xpp3Dom config = new Xpp3Dom("configuration");
+        config.addChild(haltOnFailure);
+        check.setConfiguration(config);
+        jacoco.addExecution(check);
+
+        Build build = build();
+        build.addPlugin(plugin(MAVEN_PLUGINS, SUREFIRE));
+        build.addPlugin(jacoco);
+
+        runInjector(build, "/opt/agent/jacoco.jar");
+
+        assertEquals("true", skip(jacoco, "check"));
+        assertEquals("true", ((Xpp3Dom) jacoco.getExecutionsAsMap().get("check").getConfiguration()).getChild("haltOnFailure").getValue(), "the skip is added beside what the execution configures");
+    }
+    @Test
+    void leavesTheProjectsJacocoAloneWithoutAnAgent() {
+        Plugin jacoco = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        jacoco.addExecution(execution("check", "check", "${skipTests}"));
+
+        Build build = build();
+        build.addPlugin(plugin(MAVEN_PLUGINS, SUREFIRE));
+        build.addPlugin(jacoco);
+
+        runInjector(build, StringUtils.EMPTY);
+
+        assertEquals("${skipTests}", skip(jacoco, "check"), "with no agent of codiqo's the project's jacoco records the coverage");
+        assertNull(jacoco.getConfiguration());
+    }
+    @Test
+    void skipsTheJacocoOfAnAggregator() {
+        Plugin jacoco = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        PluginExecution mergeAndCheck = execution("merge-and-check", "merge", "${skipTests}");
+        mergeAndCheck.addGoal("check");
+        jacoco.addExecution(mergeAndCheck);
+
+        Build build = build();
+        build.addPlugin(jacoco);
+
+        runInjector(build, "pom", "/opt/agent/jacoco.jar");
+
+        assertEquals("true", skip(jacoco, "merge-and-check"), "a root POM's check of the merged modules' data would check codiqo's coverage");
+    }
+    @Test
+    void leavesAJacocoTheModuleOnlyManagesAlone() {
+        Plugin managed = plugin(JACOCO_GROUP_ID, JACOCO_PLUGIN);
+        managed.addExecution(execution("check", "check", "${skipTests}"));
+        PluginManagement management = new PluginManagement();
+        management.addPlugin(managed);
+
+        Build build = build();
+        build.addPlugin(plugin(MAVEN_PLUGINS, SUREFIRE));
+        build.setPluginManagement(management);
+
+        runInjector(build, "/opt/agent/jacoco.jar");
+
+        assertEquals("${skipTests}", skip(managed, "check"), "a plugin the module never declares runs nowhere");
+        assertNull(managed.getConfiguration(), "nor is its configuration created");
+    }
 
     @Test
     void injectsEvenWhenModuleDeclaresJacoco() {
@@ -1195,6 +1286,24 @@ class JacocoAgentInjectorTest {
         execution.setId(id);
         execution.setConfiguration(config);
         return execution;
+    }
+    private static PluginExecution execution(String id, String goal, String skip) {
+        PluginExecution toReturn = new PluginExecution();
+        toReturn.setId(id);
+        toReturn.addGoal(goal);
+        Optional.ofNullable(skip).ifPresent(value -> {
+            Xpp3Dom skipChild = new Xpp3Dom("skip");
+            skipChild.setValue(value);
+            Xpp3Dom config = new Xpp3Dom("configuration");
+            config.addChild(skipChild);
+            toReturn.setConfiguration(config);
+        });
+        return toReturn;
+    }
+    private static String skip(Plugin plugin, String id) {
+        Xpp3Dom config = (Xpp3Dom) plugin.getExecutionsAsMap().get(id).getConfiguration();
+        assertNotNull(config, "expected a configuration on the execution " + id);
+        return config.getChild("skip").getValue();
     }
 
     private static String argLine(Plugin plugin) {
