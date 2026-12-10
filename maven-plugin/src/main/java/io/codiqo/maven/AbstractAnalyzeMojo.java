@@ -1266,12 +1266,30 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         Maven.attachReactor(reactorRequest, reactor);
         readReactor(parent, baseDir, reactorRequest, args, reactor);
 
-        return buildAndCollectModules(parent, baseDir, buildingRequest, args, reactor, collected);
+        /**
+         * One isolated session for the whole walk, each module building on a fresh cache of its own (below). The
+         * session's data records the remote checks the session made (a repository's prefix file, a snapshot's
+         * metadata, the verification of an artifact cached from a repository the module does not name) and holds the
+         * dependency collector's thread pool. Isolated per module, every module made those checks again, and retried
+         * every one that had failed, since the isolated session caches no failure: on spring-ai's 184 modules the host
+         * loaded a prefix file 394 times between the test run and the language server, which took 5.5 to 6.7 minutes
+         * instead of 33 to 47 seconds, and left 183 collector pools (915 threads) behind; on a GitHub runner it fetched
+         * 125 snapshot metadata files 1,672 times, each answered "429 Too Many Requests" by Central's snapshot
+         * repository. Shared, each check is made once per walk, as the fork's own build makes it. The walk works on a
+         * copy of the caller's request, so the caller's session is left as it was.
+         */
+        ProjectBuildingRequest walkRequest = new DefaultProjectBuildingRequest(buildingRequest);
+        Maven.isolateRepositorySession(walkRequest);
+        if (Objects.nonNull(args.getLocalRepositoryDir())) {
+            Maven.pinLocalRepository(repositorySystem, walkRequest, args.getLocalRepositoryDir());
+        }
+        Maven.attachReactor(walkRequest, reactor);
+        return buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, collected);
     }
     private Optional<BuildOutcome.Skipped> buildAndCollectModules(
             MavenProject parent,
             File baseDir,
-            ProjectBuildingRequest buildingRequest,
+            ProjectBuildingRequest walkRequest,
             RunArgs args,
             ReactorWorkspaceReader reactor,
             Collection<MavenProject> collected) throws Exception {
@@ -1282,22 +1300,9 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         for (String moduleName : parent.getModules()) {
             File modulePom = new File(new File(baseDir, moduleName), "pom.xml");
             if (modulePom.exists()) {
-                /**
-                 * fresh isolated session per module build: resolveDependencies=true on an earlier module reads
-                 * REMOTE sibling POMs (latest snapshot deploys) whose lineage shares GAVs with the local
-                 * checkout — those raw models enter the shared session model cache and a
-                 * later module's parent/import chain then assembles against the anachronistic remote lineage,
-                 * dropping managed versions ('dependencies.dependency.version is missing' broken-POM failures)
-                 */
-                Maven.isolateRepositorySession(buildingRequest);
-                if (Objects.nonNull(args.getLocalRepositoryDir())) {
-                    Maven.pinLocalRepository(repositorySystem, buildingRequest, args.getLocalRepositoryDir());
-                }
-                Maven.attachReactor(buildingRequest, reactor);
-
                 ProjectBuildingResult moduleResult;
                 try {
-                    moduleResult = TimeMachineSupport.withHostPinning(args, getLog(), () -> projectBuilder.build(modulePom, buildingRequest));
+                    moduleResult = TimeMachineSupport.withHostPinning(args, getLog(), () -> buildModule(modulePom, walkRequest));
                 } catch (ProjectBuildingException pbe) {
                     return Optional.of(classifyProjectBuildingException(pbe));
                 }
@@ -1309,7 +1314,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                     Optional<BuildOutcome.Skipped> nested = buildAndCollectModules(
                             moduleProject,
                             new File(baseDir, moduleName),
-                            buildingRequest,
+                            walkRequest,
                             args,
                             reactor,
                             collected);
@@ -1320,6 +1325,24 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             }
         }
         return Optional.empty();
+    }
+    /**
+     * One module's build, on a fresh cache over the walk's session: resolveDependencies=true on an earlier module reads
+     * REMOTE sibling POMs (latest snapshot deploys) whose lineage shares GAVs with the local checkout — those raw models
+     * would enter a shared model cache and a later module's parent/import chain then assembles against the anachronistic
+     * remote lineage, dropping managed versions ('dependencies.dependency.version is missing' broken-POM failures). An
+     * unpinned retry after a pinned attempt failed builds on a fresh cache too, so it reads none of the pinned attempt's
+     * models. The module's session is derived from the walk's session itself, never from the previous module's, so the
+     * sessions do not chain.
+     *
+     * <p>A built module's cache still stays reachable for as long as the walk's session data: Resolver 2.0's remote
+     * repository filter manager keeps, in the session data, the filters of every session asking for one (keyed by the
+     * session's identity), each holding its session, and with it the cache it had when Maven copied it. On spring-ai,
+     * 187 caches were live when the language server started, whether or not the module's own session let go of its
+     * cache. Renewing the session data per module would release them, at the cost this walk shares the data to avoid.
+     */
+    private ProjectBuildingResult buildModule(File modulePom, ProjectBuildingRequest walkRequest) throws ProjectBuildingException {
+        return projectBuilder.build(modulePom, new DefaultProjectBuildingRequest(walkRequest).setRepositorySession(Maven.withFreshCache(walkRequest.getRepositorySession())));
     }
     /**
      * Registers the effective model of every module, so the jar lookups of the real per-module builds know each sibling's
