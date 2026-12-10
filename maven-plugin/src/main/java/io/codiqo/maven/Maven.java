@@ -33,6 +33,7 @@ import org.eclipse.aether.DefaultRepositoryCache;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.eclipse.aether.DefaultSessionData;
 import org.eclipse.aether.RepositorySystem;
+import org.eclipse.aether.RepositorySystemSession;
 import org.eclipse.aether.repository.LocalRepository;
 import org.eclipse.aether.repository.WorkspaceReader;
 import org.eclipse.aether.util.repository.SimpleResolutionErrorPolicy;
@@ -82,17 +83,16 @@ public class Maven {
         request.setRepositorySession(derived);
     }
     /**
-     * A fresh repository cache on a session that keeps its data. The cache holds the models, artifact descriptors and
-     * version answers one build read, which must not reach the next module's build. The data holds the remote checks
-     * the session already made and the prefixes it loaded for each remote repository: renewed per module, every module
-     * fetched each repository's prefix file and each snapshot's metadata again, and retried each one that had failed,
-     * since the isolated session caches no failure.
+     * A session over the given one with a fresh repository cache, keeping its data. The cache holds the models, artifact
+     * descriptors and version answers one build read, which must not reach the next module's build. The data holds the
+     * remote checks the session already made and the prefixes it loaded for each remote repository: renewed per module,
+     * every module fetched each repository's prefix file and each snapshot's metadata again, and retried each one that
+     * had failed, since the isolated session caches no failure.
      */
-    public static void renewCache(ProjectBuildingRequest request) {
-        DefaultRepositorySystemSession derived = new DefaultRepositorySystemSession(request.getRepositorySession());
-        derived.setCache(new DefaultRepositoryCache());
-
-        request.setRepositorySession(derived);
+    public static DefaultRepositorySystemSession withFreshCache(RepositorySystemSession session) {
+        DefaultRepositorySystemSession toReturn = new DefaultRepositorySystemSession(session);
+        toReturn.setCache(new DefaultRepositoryCache());
+        return toReturn;
     }
     /**
      * Makes host-side model building resolve the analyzed reactor's own modules from what the fork build compiled, not

@@ -1,6 +1,7 @@
 package io.codiqo.maven;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,6 +21,7 @@ import org.apache.maven.project.ProjectBuilder;
 import org.apache.maven.project.ProjectBuildingRequest;
 import org.apache.maven.project.ProjectBuildingResult;
 import org.eclipse.aether.DefaultRepositorySystemSession;
+import org.eclipse.aether.RepositoryCache;
 import org.eclipse.aether.RepositorySystemSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -45,12 +47,14 @@ class ModuleWalkSessionTest {
         pom(dir.resolve("b"), "b", "");
 
         List<RepositorySystemSession> moduleSessions = Lists.newArrayList();
+        List<RepositoryCache> moduleCaches = Lists.newArrayList();
         SubmitCommitAnalysisMojo mojo = new SubmitCommitAnalysisMojo();
         mojo.projectBuilder = mock(ProjectBuilder.class);
         when(mojo.projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
             ProjectBuildingRequest request = call.getArgument(1);
             if (request.isResolveDependencies()) {
                 moduleSessions.add(request.getRepositorySession());
+                moduleCaches.add(request.getRepositorySession().getCache());
             }
             ProjectBuildingResult result = mock(ProjectBuildingResult.class);
             when(result.getProject()).thenReturn(project(call.getArgument(0), List.of()));
@@ -68,9 +72,12 @@ class ModuleWalkSessionTest {
         assertEquals(2, collected.size());
         assertEquals(2, moduleSessions.size());
         assertSame(moduleSessions.get(0).getData(), moduleSessions.get(1).getData(), "a remote check one module made is not made again for the next");
-        assertNotSame(moduleSessions.get(0).getCache(), moduleSessions.get(1).getCache(), "no module's models reach the next module's build");
+        assertNotNull(moduleCaches.get(0));
+        assertNotNull(moduleCaches.get(1));
+        assertNotSame(moduleCaches.get(0), moduleCaches.get(1), "no module's models reach the next module's build");
         assertNotSame(testRun.getData(), moduleSessions.get(0).getData(), "the walk records nothing in the test run's session");
-        assertNotSame(testRun.getCache(), moduleSessions.get(0).getCache(), "the walk reads no model the test run's session cached");
+        assertNotSame(testRun.getCache(), moduleCaches.get(0), "the walk reads no model the test run's session cached");
+        assertSame(testRun, request.getRepositorySession(), "the walk leaves the caller's session as it was");
     }
     private static File pom(Path moduleDir, String artifactId, String modules) throws Exception {
         Files.createDirectories(moduleDir);
