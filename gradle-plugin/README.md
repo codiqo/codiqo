@@ -51,6 +51,8 @@ stops before `codiqoSubmitAnalysis` and you get no submission.
 
 No `jacocoTestReport` is needed. Codiqo owns coverage: each `Test` task writes
 `build/jacoco/codiqo-<task>.exec` and the analysis merges those parts into the module's `codiqo.exec`.
+In a build that runs `codiqoSubmitAnalysis`, the project's `JacocoCoverageVerification` tasks are skipped,
+since they would check codiqo's coverage against the project's thresholds; its JaCoCo reports still run.
 
 Pick the test task(s) of the module that **owns the changed files** — changed-line coverage is
 attributed per module, so running an unrelated module's tests yields a correct but useless
