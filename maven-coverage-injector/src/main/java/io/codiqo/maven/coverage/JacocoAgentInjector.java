@@ -53,7 +53,8 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * core extension that makes codiqo the sole owner of coverage in the analysis fork: the fork runs with
  * -Djacoco.skip=true (the project's own jacoco is skipped, whatever its shape — per-module, aggregated destFile, or
- * misconfigured — unless the POM's own skip setting overrides the property), and this participant attaches the JaCoCo agent to the surefire/failsafe fork of EVERY non-pom
+ * misconfigured — and pinned skipped on every module, since a POM's own skip setting overrides the property,
+ * skipProjectJacoco), and this participant attaches the JaCoCo agent to the surefire/failsafe fork of EVERY non-pom
  * reactor module with a uniform per-module destfile. an argLine reference to the project's agent property
  * (@{argLine}, ${argLine}, or a configured propertyName) is pointed, before the agent is appended, at codiqo's copy of
  * the property's value as the POM defines it, and a JaCoCo agent the argLine holds is removed
@@ -150,6 +151,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
 
     private static final String JACOCO_GROUP_ID = "org.jacoco";
     private static final String JACOCO_MAVEN_PLUGIN_ARTIFACT_ID = "jacoco-maven-plugin";
+    private static final String SKIP = "skip";
 
     private static final String CONFIGURATION = "configuration";
     private static final String ARG_LINE = "argLine";
@@ -170,6 +172,7 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         if (StringUtils.isNotBlank(agentJar)) {
             for (MavenProject project : session.getAllProjects()) {
                 inject(session, project, agentJar.trim());
+                skipProjectJacoco(project);
             }
             requireAttachable(session);
         }
@@ -270,6 +273,48 @@ public class JacocoAgentInjector extends AbstractMavenLifecycleParticipant {
         findDeclaredPlugin(project, FAILSAFE_ARTIFACT_ID).ifPresent(failsafe -> injectAgent(failsafe, javaAgent, resolved, fallbackArgLine, project));
 
         log.info("[codiqo] injected JaCoCo agent into {} test argLine (destfile: {})", project.getArtifactId(), destFile);
+    }
+    /**
+     * Pins {@code skip} to true on the module's own jacoco-maven-plugin, on the plugin and on each of its executions, so
+     * that no goal of it runs in the fork, as -Djacoco.skip=true intends. A POM that skips coverage along with the tests,
+     * {@code <skip>${skipTests}</skip>}, overrides that property, and the test run passes -DskipTests=false, so every
+     * goal of it ran anyway. check reads {@code ${project.build.directory}/jacoco.exec} unless told otherwise, which is
+     * where codiqo's agent writes ({@link #destFile}), and held codiqo's coverage to the project's thresholds: codiqo's
+     * agent records with none of the project's agent options, and a run codiqo holds may stop before every test ran, so a
+     * check the project's own build passes failed the fork with "Coverage checks have not been met" and the commit went
+     * down as a build failure. instrument instrumented the classes offline, and where the project's JaCoCo is not the
+     * version of codiqo's agent their probes went to the project's own data file, so codiqo's held no coverage for the
+     * module's production classes (seen with a project on 0.8.13, older than codiqo's agent; on one version the offline
+     * runtime hands its probes to codiqo's agent). Pinning check alone fell short: an execution that runs check beside
+     * report skips both, so the project's jacoco ran in such a fork only in part, where every other project's runs not at
+     * all. What the project's jacoco gave the rest of its build is gone with it, as in every other project's fork: its
+     * report, for a step that reads one, and the agent prepare-agent puts in its property for a JVM other than
+     * surefire's and failsafe's (spring-boot:start, Tycho's test runner), which codiqo's agent does not reach. A declared execution
+     * carries its own merged copy of the plugin's configuration, which is the one an execution-bound goal reads, while a
+     * goal invoked by name reads the plugin's, so both are set, each set back once changed. An aggregator is pinned as
+     * well: a root POM may merge every module's jacoco.exec, codiqo's data, and check the merged file. A plugin the module
+     * only manages runs nowhere and is left alone.
+     */
+    private static void skipProjectJacoco(MavenProject project) {
+        for (Plugin plugin : project.getBuild().getPlugins()) {
+            if (isJacoco(plugin)) {
+                plugin.setConfiguration(withSkip(plugin.getConfiguration()));
+                plugin.getExecutions().forEach(execution -> execution.setConfiguration(withSkip(execution.getConfiguration())));
+
+                log.info("[codiqo] skipped the jacoco-maven-plugin of {} (executions {})", project.getArtifactId(), plugin.getExecutions().stream().map(PluginExecution::getId).toList());
+            }
+        }
+    }
+    private static Xpp3Dom withSkip(Object configuration) {
+        Xpp3Dom toReturn = Optional.ofNullable((Xpp3Dom) configuration).orElseGet(() -> new Xpp3Dom(CONFIGURATION));
+
+        Xpp3Dom skip = toReturn.getChild(SKIP);
+        if (Objects.isNull(skip)) {
+            skip = new Xpp3Dom(SKIP);
+            toReturn.addChild(skip);
+        }
+        skip.setValue(Boolean.TRUE.toString());
+        return toReturn;
     }
     /** where the injected agent writes the module's coverage, which {@link UninstrumentedModuleGuard} checks for */
     public static File destFile(MavenProject project) {
