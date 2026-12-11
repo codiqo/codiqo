@@ -934,7 +934,7 @@ components:
       properties:
         path:
           type: string
-          description: The file the error is in, relative to the repository root with unix separators (hashed in a source-hidden submission)
+          description: The file the error is in, relative to the repository root with unix separators (in a source-hidden submission each segment a keyed hash in lowercase hexadecimal, the file's extension kept)
         line:
           type: integer
           minimum: 0
@@ -944,7 +944,7 @@ components:
           nullable: true
         message:
           type: string
-          description: The error's text, with the lines the compiler prints below it (symbol, location, required, found) joined by line feeds, each stripped (a keyed hash in a source-hidden submission)
+          description: The error's text, with the lines the compiler prints below it (symbol, location, required, found) joined by line feeds, each stripped (in a source-hidden submission a keyed hash in lowercase hexadecimal; the server clears a list holding an error in any other form)
 
     CoverageExclusionReason:
       type: string
