@@ -1,10 +1,15 @@
 package io.codiqo.maven;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
@@ -16,6 +21,7 @@ import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.SystemUtils;
 import org.apache.maven.artifact.DependencyResolutionRequiredException;
 import org.apache.maven.artifact.resolver.ArtifactNotFoundException;
 import org.apache.maven.artifact.resolver.ArtifactResolutionException;
@@ -38,8 +44,12 @@ import org.eclipse.aether.repository.LocalRepository;
 import org.eclipse.aether.repository.WorkspaceReader;
 import org.eclipse.aether.util.repository.SimpleResolutionErrorPolicy;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.Maps;
+
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.submit.outcome.BuildFailureClassifier;
+import io.codiqo.util.Jdks;
 import kr.motd.maven.os.Detector;
 import lombok.experimental.UtilityClass;
 
@@ -61,6 +71,19 @@ public class Maven {
             ArtifactNotFoundException.class.getSimpleName(),
             PluginResolutionException.class.getSimpleName());
     private static final EnumSet<ModelProblem.Severity> SEVERE_MODEL_PROBLEM_SEVERITIES = EnumSet.of(ModelProblem.Severity.FATAL, ModelProblem.Severity.ERROR);
+    private static final String JAVA_HOME_SETTING = "codiqo.javaHome";
+    private static final String JAVA_VERSION_PROPERTY = "java.version";
+    private static final String JAVA_SPECIFICATION_VERSION_PROPERTY = "java.specification.version";
+    private static final String JAVA_HOME_PROPERTY = "java.home";
+    private static final String ENV_JAVA_HOME_PROPERTY = "env.JAVA_HOME";
+
+    /**
+     * The oldest Java the fork builds a commit on: codiqo's Maven extensions and test agent run inside that build and
+     * are compiled for it. MavenBuildingRequestTest pins this to the class file version of each of them, so a new
+     * release of one cannot leave the check accepting a JDK it no longer loads on.
+     */
+    @VisibleForTesting
+    public static final int FORK_MIN_JAVA = 21;
 
     public static ProjectBuildingRequest buildingRequest(MavenSession session) {
         ProjectBuildingRequest toReturn = new DefaultProjectBuildingRequest(session.getProjectBuildingRequest());
@@ -133,6 +156,66 @@ public class Maven {
         systemProperties.setProperty("maven.multiModuleProjectDirectory", analyzedRoot.getAbsolutePath());
 
         request.setSystemProperties(systemProperties);
+    }
+    /**
+     * The JDK the fork builds each commit on, codiqo.javaHome, refused when it is no JDK or older than FORK_MIN_JAVA. A
+     * fork on an older JDK does not load codiqo's extensions, and its failure would be scored as the author's broken build.
+     * Called before the commit's run (SubmitCommitAnalysisMojo.doExecute), where a refusal halts nothing: it is the
+     * machine's to fix, as a JDK the language server cannot start on is.
+     */
+    public static void requireForkJdk(File javaHome) throws IOException {
+        Jdks.Jdk jdk = Jdks.probe(JAVA_HOME_SETTING, javaHome);
+        if (jdk.getFeature() < FORK_MIN_JAVA) {
+            throw new IOException(String.format(Locale.ROOT,
+                    "%s is Java %d (%s), but codiqo's Maven extensions and test agent run inside the build started on it and need Java %d or newer: point it at a Java %d+ JDK",
+                    JAVA_HOME_SETTING, jdk.getFeature(), jdk.getHome(), FORK_MIN_JAVA, FORK_MIN_JAVA));
+        }
+        /**
+         * A runtime image without the compiler (a -jre build, a headless JRE package) runs the fork, which then fails with
+         * "No compiler is provided in this environment", a failure no rule reads as the environment's, so the commit would
+         * be scored as its author's broken build.
+         */
+        Path javac = jdk.getHome().toPath().resolve("bin").resolve(SystemUtils.IS_OS_WINDOWS ? "javac.exe" : "javac");
+        if (Files.isExecutable(javac)) {
+            return;
+        }
+        throw new IOException(String.format(Locale.ROOT, "%s %s is a Java runtime without a compiler: it has no executable %s; point it at a JDK",
+                JAVA_HOME_SETTING, javaHome.getAbsolutePath(), javac));
+    }
+    /**
+     * Host-side model building activates {@code <jdk>} profiles and interpolates ${java.home} from the request's system
+     * properties, and the dependencies it resolves build their own POMs from the repository session's: both carry the
+     * HOST JVM's. With codiqo.javaHome naming another JDK, the fork compiles and tests the commit on that one, so a
+     * profile activated on one Java and not on the other (a dependency added from some release on, a module built only
+     * below it) gave the host a model, and so a classpath, other than the one the fork built. codiqo-action runs Maven
+     * on Java 25 while each commit builds on the project's own, older JDK, so the two differ by default there. The
+     * values are the ones that JDK reports (Jdks), which requireForkJdk already accepted before the run, and
+     * ${env.JAVA_HOME} is the home the fork is started with. The session gets a cache of its own: the host's holds the
+     * dependency descriptors and imported BOMs it already resolved for the mojo under its own JDK, keyed by artifact
+     * alone, and a single-module walk without the time machine reads them from there.
+     */
+    @SuppressWarnings("deprecation")
+    public static void pinJdk(ProjectBuildingRequest request, File javaHome) throws IOException {
+        Jdks.Jdk jdk = Jdks.probe(JAVA_HOME_SETTING, javaHome);
+        Map<String, String> pinned = Map.of(
+                JAVA_VERSION_PROPERTY, jdk.getVersion(),
+                JAVA_SPECIFICATION_VERSION_PROPERTY, String.valueOf(jdk.getFeature()),
+                JAVA_HOME_PROPERTY, jdk.getHome().getAbsolutePath(),
+                ENV_JAVA_HOME_PROPERTY, javaHome.getAbsolutePath());
+
+        Properties systemProperties = new Properties();
+        if (Objects.nonNull(request.getSystemProperties())) {
+            systemProperties.putAll(request.getSystemProperties());
+        }
+        systemProperties.putAll(pinned);
+        request.setSystemProperties(systemProperties);
+
+        DefaultRepositorySystemSession derived = new DefaultRepositorySystemSession(request.getRepositorySession());
+        Map<String, String> repositorySystemProperties = Maps.newHashMap(derived.getSystemProperties());
+        repositorySystemProperties.putAll(pinned);
+        derived.setSystemProperties(repositorySystemProperties);
+        derived.setCache(new DefaultRepositoryCache());
+        request.setRepositorySession(derived);
     }
     public static Optional<String> severeProblem(Stream<ModelProblem> problems) {
         return problems
