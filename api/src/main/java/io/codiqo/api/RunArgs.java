@@ -829,6 +829,10 @@ public class RunArgs {
     @Nullable
     private transient File buildFailureReportFile;
 
+    /** File the compile-report EventSpy writes the compile run's module results to, read for the compile errors a failed build sends. */
+    @Nullable
+    private transient File compileReportFile;
+
     /** File module and analysis-stage progress is appended to, for a watcher outside the build; unset writes nothing. */
     @Nullable
     @Setting

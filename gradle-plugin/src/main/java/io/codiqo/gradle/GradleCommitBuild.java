@@ -34,6 +34,7 @@ import io.codiqo.gradle.model.ModuleData;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
+import io.codiqo.submit.outcome.CompileFailure;
 import io.github.classgraph.ClassGraph;
 import io.github.classgraph.ScanResult;
 
@@ -75,7 +76,8 @@ public final class GradleCommitBuild implements CommitBuild {
             if (StringUtils.isNotBlank(request.getCompilerCrash())) {
                 throw new IllegalStateException("the compiler crashed in the analysis build, which is not the commit's doing: " + request.getCompilerCrash());
             }
-            return new BuildVerdict.Failed(BUILD_FAILED, Objects.requireNonNull(request.getBuildFailureCategory(), "a failed build's category"), request.getBuildFailureDetail(), false);
+            return new BuildVerdict.Failed(BUILD_FAILED, Objects.requireNonNull(request.getBuildFailureCategory(), "a failed build's category"), request.getBuildFailureDetail(), false,
+                    CompileFailure.none());
         }
 
         if (StringUtils.isNotBlank(request.getLombokAgentError())) {

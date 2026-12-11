@@ -231,6 +231,8 @@ public final class LocalReviewRun implements AutoCloseable {
                     .reason(buildFailure.getReason())
                     .category(buildFailure.getCategory())
                     .detail(buildFailure.getDetail())
+                    .compileErrors(buildFailure.getCompileErrors())
+                    .changesCompiled(buildFailure.getChangesCompiled())
                     .files(ctx.getSubmissionModel().getFiles())
                     .projectMetrics(ctx.getSubmissionModel().getProjectMetrics());
         }

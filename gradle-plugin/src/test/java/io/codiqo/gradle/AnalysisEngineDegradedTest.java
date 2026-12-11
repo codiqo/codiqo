@@ -43,6 +43,7 @@ import io.codiqo.submit.SubmissionAssembly;
 import io.codiqo.submit.auth.CredentialStore;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitOutcome;
+import io.codiqo.submit.outcome.CompileFailure;
 
 /** a build-failed commit is routed as on Maven */
 class AnalysisEngineDegradedTest {
@@ -88,7 +89,7 @@ class AnalysisEngineDegradedTest {
             assumeFalse(Files.isReadable(unreadable), "a user who can read any directory cannot make the index fail");
 
             AnalysisSubmissionModel submission = AnalysisEngine.commitRun(request, AnalysisEngine.server(request, args, LOG), args, LOGS)
-                    .degradedSubmission(new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, BUILD_FAILURE_DETAIL, false))
+                    .degradedSubmission(new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, BUILD_FAILURE_DETAIL, false, CompileFailure.none()))
                     .getSubmissionModel();
 
             AnalysisBuildFailureModel buildFailure = submission.getBuildFailure();

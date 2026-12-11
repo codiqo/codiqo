@@ -246,7 +246,7 @@ public final class CommitRun {
 
                 CommitOutcome toReturn;
                 if (analysis.isRevertCommit()) {
-                    toReturn = excludedRevert(ctx);
+                    toReturn = excludedRevert(ctx, CompileFailure.none());
                 } else {
                     toReturn = judged(review, ctx);
                 }
@@ -272,7 +272,7 @@ public final class CommitRun {
         List<FileChangeModel> files = ctx.getSubmissionModel().getFiles();
         if (BooleanUtils.and(new boolean[] { review.isPresent(), failed.isAuthors(), CollectionUtils.isNotEmpty(files) })) {
             if (ctx.getAnalysis().isRevertCommit()) {
-                return excludedRevert(ctx);
+                return excludedRevert(ctx, failed.getCompileFailure());
             }
             log.warn("commit %s: build failed — running degraded analysis", args.getCommitId());
             output.accept(ctx);
@@ -284,7 +284,9 @@ public final class CommitRun {
                 .category(failed.getCategory())
                 .detail(failed.getDetail())
                 .files(files)
-                .projectMetrics(ctx.getSubmissionModel().getProjectMetrics()));
+                .projectMetrics(ctx.getSubmissionModel().getProjectMetrics())
+                .compileErrors(failed.getCompileFailure().getErrors())
+                .changesCompiled(failed.getCompileFailure().isChangesCompiled()));
     }
     /** the review joined into the submission, and the commit submitted unless the review failed */
     private CommitOutcome judged(Optional<LocalReviewRun> review, SubmissionContext ctx) throws Exception {
@@ -334,13 +336,16 @@ public final class CommitRun {
     /**
      * The revert itself is excluded unconditionally, and with excludeRevertedCommits the original is retroactively
      * excluded too, so reverted work stops counting. A 404 means the original predates the indexing window; it is logged
-     * rather than thrown, so an old revert target does not fail the run.
+     * rather than thrown, so an old revert target does not fail the run. A revert whose build failed keeps its compile
+     * errors, which the server compares a child's with.
      */
-    private CommitOutcome excludedRevert(SubmissionContext ctx) throws Exception {
+    private CommitOutcome excludedRevert(SubmissionContext ctx, CompileFailure compileFailure) throws Exception {
         CommitOutcome toReturn = excluded(new AnalysisExcludeModel()
                 .reason("revert commit (no LLM scoring performed)")
                 .category(AnalysisExcludeCategory.REVERT_COMMIT)
-                .files(ctx.getSubmissionModel().getFiles()));
+                .files(ctx.getSubmissionModel().getFiles())
+                .compileErrors(compileFailure.getErrors())
+                .changesCompiled(compileFailure.isChangesCompiled()));
 
         if (args.isExcludeRevertedCommits()) {
             String revertedSha = ctx.getAnalysis().getRevertedCommitId();
@@ -463,7 +468,7 @@ public final class CommitRun {
             SubmissionAssembly.degraded(ctx);
             return ctx;
         });
-        toReturn.getSubmissionModel().setBuildFailure(SubmissionAssembly.buildFailure(failed.getReason(), failed.getCategory(), failed.getDetail()));
+        toReturn.getSubmissionModel().setBuildFailure(SubmissionAssembly.buildFailure(failed.getReason(), failed.getCategory(), failed.getDetail(), failed.getCompileFailure()));
         return toReturn;
     }
     /**
@@ -477,7 +482,7 @@ public final class CommitRun {
         build.populateProjectModel(toReturn);
         SubmissionAssembly.diffOnly(toReturn);
         toReturn.getSubmissionModel().setBuildFailure(SubmissionAssembly.buildFailure(
-                failed.getReason(), failed.getCategory(), SubmissionAssembly.diffOnlyFallbackDetail(failed.getDetail(), fallbackCause)));
+                failed.getReason(), failed.getCategory(), SubmissionAssembly.diffOnlyFallbackDetail(failed.getDetail(), fallbackCause), failed.getCompileFailure()));
         return toReturn;
     }
     private SubmissionContext context(IndexingSummary index, CommitAnalysis analysis) {

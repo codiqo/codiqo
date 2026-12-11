@@ -117,12 +117,14 @@ import io.codiqo.core.ClassGraphWrapper;
 import io.codiqo.maven.coverage.CoverageInjectorConfig;
 import io.codiqo.maven.eventspy.BuildFailureConfig;
 import io.codiqo.maven.eventspy.BuildProgressConfig;
+import io.codiqo.maven.eventspy.CompileReport;
 import io.codiqo.maven.logging.MavenLogFactory;
 import io.codiqo.maven.surefire.SurefireInjectorConfig;
 import io.codiqo.maven.timemachine.TimeMachineConfig;
 import io.codiqo.submit.CommitBuildFailedException;
 import io.codiqo.submit.SourceHiding;
 import io.codiqo.submit.outcome.BuildFailureClassifier;
+import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 import io.codiqo.util.ProgressStage;
@@ -804,6 +806,15 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             reportFile.deleteOnExit();
             args.setBuildFailureReportFile(reportFile);
             props.setProperty(BuildFailureConfig.PROP_REPORT_FILE, reportFile.getAbsolutePath());
+            if (BuildPhase.COMPILE == phase) {
+                if (Objects.nonNull(args.getCompileReportFile())) {
+                    Files.deleteIfExists(args.getCompileReportFile().toPath());
+                }
+                File compileReport = File.createTempFile("codiqo-compile-", ".properties");
+                compileReport.deleteOnExit();
+                args.setCompileReportFile(compileReport);
+                props.setProperty(CompileReport.PROP_REPORT_FILE, compileReport.getAbsolutePath());
+            }
             if (Objects.nonNull(args.getBuildProgressFile())) {
                 props.setProperty(BuildProgressConfig.PROP_PROGRESS_FILE, args.getBuildProgressFile().getAbsolutePath());
             }
@@ -1148,7 +1159,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                 }
                 if (args.isSkipOnBuildFailure()) {
                     getLog().warn(reason + ", skipping with category " + AnalysisExcludeCategory.BUILD_FAILURE);
-                    return new ForkRun(skipped(args, reason, AnalysisExcludeCategory.BUILD_FAILURE, true, sysout, syserr), took.getDuration());
+                    return new ForkRun(skipped(args, reason, AnalysisExcludeCategory.BUILD_FAILURE, true, CompileFailure.none(), sysout, syserr), took.getDuration());
                 }
                 /**
                  * proceeding here would score a reactor whose `clean` already wiped target/ for every module the
@@ -1165,7 +1176,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                 helpLines.addAll(syserr.helpUrlLines());
                 AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, buildFailureDetail(args, sysout, syserr).orElse(reason));
                 getLog().warn(String.format(Locale.ROOT, "fork build failed (exit code %d), skipping with category %s: %s", result.getExitCode(), category, reason));
-                return new ForkRun(skipped(args, reason, category, false, sysout, syserr), took.getDuration());
+                return new ForkRun(skipped(args, reason, category, false, compileFailure(args, phase), sysout, syserr), took.getDuration());
             } else {
                 throw new CommitBuildFailedException("maven build failed in fork, and codiqo.skipOnBuildFailure is false", result.getExecutionException());
             }
@@ -1200,13 +1211,14 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
      * except qualified ctor calls", so none of the build's PMD rules checked it.
      */
     private BuildOutcome.Skipped skipped(RunArgs args, String reason, AnalysisExcludeCategory category, boolean timedOut,
-            CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
+            CompileFailure compileFailure, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
         return buildFailureDetail(args, sysout, syserr)
                 .map(detail -> BuildOutcome.Skipped.builder().detail(detail))
                 .orElseGet(BuildOutcome.Skipped::builder)
                 .reason(reason)
                 .category(category)
                 .timedOut(timedOut)
+                .compileFailure(compileFailure)
                 .build();
     }
     private Optional<String> readBuildFailureReport(RunArgs args) {
@@ -1584,6 +1596,20 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         }
     }
     /**
+     * The compile failure a failed build sends, which {@link CompilerErrors#checked} reads from the fork's
+     * {@link ReactorBuild} report, or none. Only the compile run is read: it is the run that compiles, while a test run fails
+     * on a test or on a plugin bound after it, whose output can quote another build's compile errors.
+     */
+    private static CompileFailure compileFailure(RunArgs args, BuildPhase phase) throws IOException {
+        if (BuildPhase.COMPILE == phase) {
+            File report = args.getCompileReportFile();
+            if (Objects.nonNull(report) && report.length() > 0L) {
+                return CompilerErrors.checked(ReactorBuild.read(report.toPath()), args.getGit(), args.getCommitId());
+            }
+        }
+        return CompileFailure.none();
+    }
+    /**
      * The forked build runs twice. The compile run proves the commit compiles and lets the coverage injector check its
      * preconditions before any test runs; only then does the commit's paid local review start, so a build that cannot
      * resolve its dependencies or cannot be measured costs no review. The test run reuses the compiled classes.
@@ -1616,8 +1642,11 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             String detail;
             boolean timedOut;
 
+            @Builder.Default
+            CompileFailure compileFailure = CompileFailure.none();
+
             public Skipped(String reason, AnalysisExcludeCategory category, String detail) {
-                this(reason, category, detail, false);
+                this(reason, category, detail, false, CompileFailure.none());
             }
         }
         @Value

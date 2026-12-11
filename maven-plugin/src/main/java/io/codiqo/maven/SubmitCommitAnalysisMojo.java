@@ -433,7 +433,7 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
                 if (skipped.isTimedOut()) {
                     log.warn(String.format("commit %s: time-machine build timed out at offset %s, not retrying", args.getCommitId(), offset));
                     return new BuildOutcome.Skipped(
-                            firstSkipped.getReason(), firstSkipped.getCategory(), attemptHistoryDetail(attemptFailures), true);
+                            firstSkipped.getReason(), firstSkipped.getCategory(), attemptHistoryDetail(attemptFailures), true, firstSkipped.getCompileFailure());
                 }
 
                 Optional<Duration> next;
@@ -456,7 +456,8 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
                          * other rung does: without it the timeout read as the author's broken build, whose commit is
                          * reviewed and scored as degraded, where a build that ran out of time is the environment's.
                          */
-                        return new BuildOutcome.Skipped(firstSkipped.getReason(), firstSkipped.getCategory(), attemptHistoryDetail(attemptFailures), lastSkipped.isTimedOut());
+                        return new BuildOutcome.Skipped(firstSkipped.getReason(), firstSkipped.getCategory(), attemptHistoryDetail(attemptFailures), lastSkipped.isTimedOut(),
+                                firstSkipped.getCompileFailure());
                     }
                     return latest;
                 }
@@ -471,7 +472,7 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
             return toReturn.getOutcome();
         }
         private static BuildVerdict failed(BuildOutcome.Skipped skipped) {
-            return new BuildVerdict.Failed(skipped.getReason(), skipped.getCategory(), skipped.getDetail(), skipped.isTimedOut());
+            return new BuildVerdict.Failed(skipped.getReason(), skipped.getCategory(), skipped.getDetail(), skipped.isTimedOut(), skipped.getCompileFailure());
         }
         private static String attemptEntry(String label, BuildOutcome.Skipped skipped) {
             String toReturn = label + ": " + skipped.getReason();

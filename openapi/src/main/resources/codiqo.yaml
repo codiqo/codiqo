@@ -796,6 +796,15 @@ components:
           type: string
           nullable: true
           description: Full (bounded) build/analysis error output captured for diagnostics, e.g. the compiler error block for a build failure
+        compileErrors:
+          description: The compile errors of a build failure, as AnalysisBuildFailureModel.compileErrors describes
+          type: array
+          items:
+            $ref: '#/components/schemas/CompileErrorModel'
+        changesCompiled:
+          description: As AnalysisBuildFailureModel.changesCompiled describes
+          type: boolean
+          default: false
         files:
           type: array
           description: Per-file git diffs captured for build-failure exclusions, where the diff is available even though coverage/PMD/SpotBugs analysis could not run. Empty for exclusions with no analyzable diff.
@@ -826,6 +835,7 @@ components:
         - LOCAL_REVIEW_FAILURE
         - SYSTEM_FAILURE
         - UNHEALTHY_TEST_RUN
+        - INHERITED_BUILD_FAILURE
 
     TestRunModel:
       type: object
@@ -896,6 +906,44 @@ components:
           type: string
           nullable: true
           description: Full (bounded) build error output / time-machine attempt history captured for diagnostics
+        compileErrors:
+          description: |
+            The errors the compiler reported in the commit's own build attempt, for the modules that failed to compile.
+            Empty unless the build failed on nothing but compile errors whose list the client could read in full. That
+            list is not every error the code holds: the build skips the modules after a failure and the compiler stops
+            short in a compilation with errors, so only changesCompiled makes a comparison sound. They are what the
+            server compares a later commit's errors with, so a commit that broke the build sends them too.
+          type: array
+          items:
+            $ref: '#/components/schemas/CompileErrorModel'
+        changesCompiled:
+          description: |
+            Whether every module that can see a file the commit changed built: then the commit's changes compiled
+            wherever they are visible, and its compile errors come from code it did not change. A failed build leaves
+            code unchecked (a module that failed, one the build skipped, a failed module's tests), where an error of the
+            commit's own would not show. The server holds a commit whose every compile error its nearest built ancestor
+            already had, in the same file with the same message, as INHERITED_BUILD_FAILURE until someone who may
+            include it accepts the score, and only when this is true.
+          type: boolean
+          default: false
+
+    CompileErrorModel:
+      type: object
+      required: [path, line, message]
+      properties:
+        path:
+          type: string
+          description: The file the error is in, relative to the repository root with unix separators (hashed in a source-hidden submission)
+        line:
+          type: integer
+          minimum: 0
+        column:
+          type: integer
+          minimum: 0
+          nullable: true
+        message:
+          type: string
+          description: The error's text, with the lines the compiler prints below it (symbol, location, required, found) joined by line feeds, each stripped (a keyed hash in a source-hidden submission)
 
     CoverageExclusionReason:
       type: string

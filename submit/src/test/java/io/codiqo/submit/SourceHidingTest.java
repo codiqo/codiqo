@@ -34,6 +34,8 @@ import io.codiqo.api.diff.CommentSyntax;
 import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.ApiClient;
+import io.codiqo.client.model.AnalysisBuildFailureModel;
+import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.BugModel;
@@ -43,6 +45,7 @@ import io.codiqo.client.model.CloneLocationModel;
 import io.codiqo.client.model.CloneModel;
 import io.codiqo.client.model.CodeUnitModel;
 import io.codiqo.client.model.CommitModel;
+import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.client.model.CoverageModel;
 import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.DimensionScoreModel;
@@ -325,6 +328,32 @@ class SourceHidingTest {
         assertNull(snapshot.getClasses().get(0).getFindings().get(0).getMessage());
         assertEquals("AvoidLiteralsInIfCondition", snapshot.getClasses().get(0).getFindings().get(0).getRule());
         assertFalse(json.writeValueAsString(snapshot).contains("acme"));
+    }
+    /**
+     * The server holds a commit whose every compile error its parent's build already had, comparing them by file and
+     * message, so both must hash alike in the degraded submission and in an exclusion, and give nothing away.
+     */
+    @Test
+    void aCompileErrorHashesAlikeInASubmissionAndAnExclusion() {
+        SourceHiding hiding = SourceHiding.of(true, Optional.of(KEY));
+        String message = "cannot find symbol\nsymbol:   variable maxAttempts\nlocation: class com.acme.billing.RetryPolicy";
+
+        AnalysisSubmissionModel submission = new AnalysisSubmissionModel().buildFailure(new AnalysisBuildFailureModel().reason("build failed")
+                .category(AnalysisExcludeCategory.BUILD_FAILURE)
+                .compileErrors(Lists.newArrayList(List.of(new CompileErrorModel().path(RETRY).line(10).column(5).message(message)))));
+        hiding.hide(submission);
+        AnalysisExcludeModel exclusion = new AnalysisExcludeModel().reason("build failed")
+                .compileErrors(Lists.newArrayList(List.of(new CompileErrorModel().path(RETRY).line(12).column(5).message(message))));
+        hiding.hide(exclusion);
+
+        CompileErrorModel submitted = submission.getBuildFailure().getCompileErrors().iterator().next();
+        CompileErrorModel excluded = exclusion.getCompileErrors().iterator().next();
+        assertEquals(hiding.path(RETRY), submitted.getPath());
+        assertEquals(submitted.getPath(), excluded.getPath());
+        assertEquals(submitted.getMessage(), excluded.getMessage());
+        assertEquals(10, submitted.getLine(), "a location stays, as every other one does");
+        assertFalse(json.writeValueAsString(submission).contains("maxAttempts"));
+        assertFalse(json.writeValueAsString(exclusion).contains("acme"));
     }
     @Test
     void aReasonKeepsItsDescriptionWithoutNames() {

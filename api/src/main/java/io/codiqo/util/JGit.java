@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,6 +61,10 @@ public class JGit {
 
     /** an octopus merge has no single side branch to read, so merge-side attribution only applies to two parents */
     private static final int MERGE_PARENT_COUNT = 2;
+    /** the changes that take a file from a path: a deletion, and a rename's old place */
+    private static final EnumSet<DiffEntry.ChangeType> OLD_PATH_CHANGES = EnumSet.of(DiffEntry.ChangeType.DELETE, DiffEntry.ChangeType.RENAME);
+    private static final EnumSet<DiffEntry.ChangeType> NEW_PATH_CHANGES = EnumSet.of(
+            DiffEntry.ChangeType.ADD, DiffEntry.ChangeType.MODIFY, DiffEntry.ChangeType.RENAME, DiffEntry.ChangeType.COPY);
 
     public static String shortSha(String commitSha) {
         return ObjectId.fromString(commitSha).abbreviate(Constants.OBJECT_ID_ABBREV_STRING_LENGTH).name();
@@ -370,27 +375,44 @@ public class JGit {
      */
     public static List<String> changedFileNames(Repository repo, String commitId) throws IOException {
         List<String> toReturn = Lists.newArrayList();
+        for (DiffEntry entry : changes(repo, commitId)) {
+            String path = entry.getChangeType() == DiffEntry.ChangeType.DELETE ? entry.getOldPath() : entry.getNewPath();
+            toReturn.add(FilenameUtils.getName(path));
+        }
+        return toReturn;
+    }
+    /**
+     * the paths, relative to the work tree, of the files a commit changed against its first parent, or against the empty
+     * tree for a root commit, a deleted file by the path it had and a renamed one by both (the repository's
+     * {@code diff.renames} turns rename detection on); empty on a shallow-clone boundary, whose parent is not present
+     */
+    public static List<String> changedPaths(Repository repo, String commitId) throws IOException {
+        List<String> toReturn = Lists.newArrayList();
+        for (DiffEntry entry : changes(repo, commitId)) {
+            if (OLD_PATH_CHANGES.contains(entry.getChangeType())) {
+                toReturn.add(entry.getOldPath());
+            }
+            if (NEW_PATH_CHANGES.contains(entry.getChangeType())) {
+                toReturn.add(entry.getNewPath());
+            }
+        }
+        return toReturn;
+    }
+    private static List<DiffEntry> changes(Repository repo, String commitId) throws IOException {
         try (RevWalk walk = new RevWalk(repo);
                 ObjectReader reader = repo.newObjectReader();
                 DiffFormatter formatter = new DiffFormatter(DisabledOutputStream.INSTANCE)) {
             formatter.setRepository(repo);
 
             RevCommit commit = walk.parseCommit(repo.resolve(commitId));
-            List<DiffEntry> entries;
             if (commit.getParentCount() > 0) {
-                entries = formatter.scan(commit.getParent(0), commit);
-            } else if (reader.getShallowCommits().contains(commit.getId())) {
-                entries = Collections.emptyList();
-            } else {
-                entries = formatter.scan(new EmptyTreeIterator(), new CanonicalTreeParser(null, reader, commit.getTree()));
+                return formatter.scan(commit.getParent(0), commit);
             }
-
-            for (DiffEntry entry : entries) {
-                String path = entry.getChangeType() == DiffEntry.ChangeType.DELETE ? entry.getOldPath() : entry.getNewPath();
-                toReturn.add(FilenameUtils.getName(path));
+            if (reader.getShallowCommits().contains(commit.getId())) {
+                return Collections.emptyList();
             }
+            return formatter.scan(new EmptyTreeIterator(), new CanonicalTreeParser(null, reader, commit.getTree()));
         }
-        return toReturn;
     }
     /**
      * whether {@code Repository.getBranch()} answered with a raw SHA rather than a branch name, which is what a

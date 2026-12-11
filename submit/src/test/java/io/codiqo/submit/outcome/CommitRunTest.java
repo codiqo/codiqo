@@ -35,6 +35,7 @@ import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.ClientInfoModel;
+import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.llm.review.LocalReview;
 import io.codiqo.llm.review.LocalReviewer;
@@ -134,13 +135,15 @@ class CommitRunTest {
 
         assertEquals(AnalysisExcludeCategory.BUILD_FAILURE, excluded.getExclusion().getCategory());
         assertEquals(BUILD_DETAIL, excluded.getExclusion().getDetail());
+        assertEquals(List.of(compileError()), excluded.getExclusion().getCompileErrors(), "a later commit's build is compared with these");
+        assertTrue(excluded.getExclusion().getChangesCompiled());
         assertEquals(List.of("src/main/java/a/A.java"), paths(excluded.getExclusion()));
     }
     /** a build that cannot run on the environment costs no review, and is analysed again once the environment is fixed */
     @Test
     void anEnvironmentsFailureStartsNoReview() throws Exception {
         RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
-        build.compile = () -> new BuildVerdict.Failed("dependency resolution failed", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve a:b:1", false);
+        build.compile = () -> new BuildVerdict.Failed("dependency resolution failed", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve a:b:1", false, CompileFailure.none());
 
         CommitOutcome.Excluded excluded = assertInstanceOf(CommitOutcome.Excluded.class, run(args, this::noReview).run());
 
@@ -188,6 +191,8 @@ class CommitRunTest {
         assertEquals(1, server.submissions.size());
         AnalysisSubmissionModel submitted = server.submissions.iterator().next();
         assertEquals(AnalysisExcludeCategory.BUILD_FAILURE, submitted.getBuildFailure().getCategory());
+        assertEquals(List.of(compileError()), submitted.getBuildFailure().getCompileErrors(), "the server compares them with an earlier commit's");
+        assertTrue(submitted.getBuildFailure().getChangesCompiled(), "and may hold the commit, whose changes compiled");
         assertTrue(Objects.nonNull(submitted.getLocalReview()), "scored from the review's judgment");
         assertTrue(server.traces.iterator().next().isPresent(), "with the review's trace");
         assertTrue(server.exclusions.isEmpty());
@@ -214,7 +219,7 @@ class CommitRunTest {
     @Test
     void aBuildThatTimedOutStartsNoReview() throws Exception {
         RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
-        build.compile = () -> new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true);
+        build.compile = () -> new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true, CompileFailure.none());
 
         CommitOutcome.Excluded excluded = assertInstanceOf(CommitOutcome.Excluded.class, run(args, this::noReview).run());
 
@@ -344,7 +349,10 @@ class CommitRunTest {
         return git.commit().setMessage("change " + path).setAuthor(AUTHOR).setCommitter(AUTHOR).setSign(false).call();
     }
     private static BuildVerdict authorsFailure() {
-        return new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, BUILD_DETAIL, false);
+        return new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, BUILD_DETAIL, false, new CompileFailure(List.of(compileError()), true));
+    }
+    private static CompileErrorModel compileError() {
+        return new CompileErrorModel().path("src/main/java/a/A.java").line(1).column(10).message("cannot find symbol");
     }
     private static List<String> paths(AnalysisExcludeModel exclusion) {
         return exclusion.getFiles().stream().map(FileChangeModel::getPath).toList();
