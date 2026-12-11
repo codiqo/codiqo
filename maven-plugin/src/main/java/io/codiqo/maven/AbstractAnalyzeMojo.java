@@ -128,8 +128,6 @@ import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 import io.codiqo.util.ProgressStage;
-import io.github.classgraph.ClassGraph;
-import io.github.classgraph.ScanResult;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -689,12 +687,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                 });
 
         StopWatch stopWatch = StopWatch.createStarted();
-        ClassGraph classGraph = new ClassGraph().enableAllInfo();
-        jars.forEach(classGraph::overrideClasspath);
-        classGraph.enableSystemJarsAndModules();
-        ScanResult scan = classGraph.scan();
-
-        ClassGraphSpec graphSpec = new ClassGraphWrapper(scan);
+        ClassGraphSpec graphSpec = ClassGraphWrapper.scan(jars);
         args.getProjects().forEach(spec -> {
             if (spec instanceof MavenProjectWrapper wrapper) {
                 wrapper.setScan(graphSpec);
@@ -1244,6 +1237,9 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         systemProperties.putAll(Maven.detectOsProperties());
         request.setSystemProperties(systemProperties);
         Maven.pinMultiModuleProjectDirectory(request, args.getGit().getWorkTree());
+        if (Objects.nonNull(args.getJavaHome())) {
+            Maven.pinJdk(request, args.getJavaHome());
+        }
 
         if (StringUtils.isNotBlank(args.getCommitId())) {
             request.setResolveDependencies(false);

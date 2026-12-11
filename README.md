@@ -401,15 +401,13 @@ measured.
 <details>
 <summary><b>Requirements</b></summary>
 
-- JDK 25 or newer for the analysis. The plugins themselves start on JDK 21, but the Eclipse JDT language server they
-  run (1.62.0 and later, the default) needs Java 25; `codiqo.javaHome` names that JDK when Maven or Gradle runs on
-  an older one. On Maven it is also the JDK the analysed commit is built with; on Gradle it runs only the analysis.
-  A Maven project that must build on an older JDK keeps that JDK in `codiqo.javaHome` and names a Java 25 JDK for
-  the language server alone in `codiqo.jdtlsJavaHome`. On Gradle, the language server imports the build by running
-  its Gradle on the JDK the build ran it on, so a Gradle too old for Java 25 can run on an older JDK while the
-  analysis runs on 25. Give that Gradle the JDK 25 toolchain with `-Porg.gradle.java.installations.paths`; the
-  import receives the same `-Porg.gradle.java.installations.*` properties.
-- Maven 3.10 or newer, or Gradle.
+- JDK 25 or newer to run Maven or Gradle with the plugin. On Maven, `codiqo.javaHome` names the JDK the analysed
+  commit is built with, which may be older (Java 21 or newer, since codiqo's test agent and Maven extensions run
+  inside that build); the Eclipse JDT language server (1.62.0 and later, the default) needs Java 25, so such a project
+  names a Java 25 JDK for the language server alone in `codiqo.jdtlsJavaHome`. On Gradle, `codiqo.javaHome` runs only
+  the analysis, so it is Java 25 or newer too, and the project's toolchains still compile and test the code on the Java
+  they ask for, Java 21 or newer, since codiqo's test agent runs in its test JVMs.
+- Maven 3.10 or newer, or Gradle 9.1 or newer (the first Gradle release that runs on Java 25).
 - The `opencode` executable on the `PATH` for the AI review (`npm install -g @opencode/cli`; the GitHub Action
   installs it for you).
 - A Codiqo account: [codiqo.io](https://codiqo.io).
