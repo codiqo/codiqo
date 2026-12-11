@@ -88,7 +88,11 @@ class CompilerErrorsTest {
         assertEquals(Optional.empty(), CompilerErrors.parse(StringUtils.EMPTY, workTree.toRealPath()), "a module that failed on anything else");
         assertEquals(Optional.empty(), CompilerErrors.parse("/w/A\u0000.java:[1,1] " + TYPES, workTree.toRealPath()), "no path on this file system");
         assertEquals(Optional.empty(), CompilerErrors.parse(workTree.resolve(API) + ":[9999999999,1] " + TYPES, workTree.toRealPath()), "no line javac reports");
-        assertEquals(Optional.empty(), CompilerErrors.parse(workTree.resolve(API) + ":[1,9999999999] " + TYPES, workTree.toRealPath()), "no column javac reports");
+    }
+    @Test
+    void aColumnJavacNeverReportsIsLeftOut() throws IOException {
+        assertEquals(Optional.of(List.of(new CompileErrorModel().path(API).line(1).message(TYPES))),
+                CompilerErrors.parse(workTree.resolve(API) + ":[1,9999999999] " + TYPES, workTree.toRealPath()));
     }
     @Test
     void aCommitNoFailedOrUnbuiltModuleCanSeeCompiled() throws IOException, GitAPIException {

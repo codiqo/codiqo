@@ -34,6 +34,7 @@ import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.Queues;
 import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Sets;
+import com.google.common.primitives.Ints;
 
 import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.submit.outcome.CompileFailure;
@@ -51,12 +52,8 @@ import lombok.experimental.UtilityClass;
 public class CompilerErrors {
     /** the packagings whose module is a POM other modules inherit or import (Maven 4 names a BOM's {@code bom}) */
     private static final Set<String> POM_PACKAGINGS = Set.of("pom", "bom");
-    /**
-     * An error maven-compiler-plugin could place in a file: {@code file:[line,column] message}, the column optional. A
-     * line or column of ten digits or more is no position javac reports, so the entry cannot be placed and the list is
-     * not sent, rather than failing the run on a number {@link Integer#parseInt} cannot hold.
-     */
-    private static final Pattern PLACED = Pattern.compile("^(.+?):\\[(\\d{1,9})(?:,(\\d{1,9}))?\\] (.*)$");
+    /** an error maven-compiler-plugin could place in a file: {@code file:[line,column] message}, the column optional */
+    private static final Pattern PLACED = Pattern.compile("(?<file>.+?):\\[(?<line>\\d+)(?:,(?<column>\\d+))?\\] (?<message>.*)");
 
     /**
      * The compile errors of a build that failed on nothing else, and whether the commit's changes compiled wherever they
@@ -95,7 +92,7 @@ public class CompilerErrors {
         for (String line : compilerMessages.lines().filter(StringUtils::isNotBlank).toList()) {
             Matcher placed = PLACED.matcher(line);
             if (placed.matches()) {
-                entries.add(Pair.of(placed, Lists.newArrayList(placed.group(4))));
+                entries.add(Pair.of(placed, Lists.newArrayList(placed.group("message"))));
             } else if (BooleanUtils.and(new boolean[] { CollectionUtils.isNotEmpty(entries), Character.isWhitespace(line.charAt(0)) })) {
                 Iterables.getLast(entries).getValue().add(line);
             } else {
@@ -193,10 +190,15 @@ public class CompilerErrors {
         }
         return modules;
     }
+    /**
+     * The error, or none when it cannot be placed: a file outside the work tree, or a line that does not fit an
+     * {@code int}, which is no position javac reports. An error cannot be sent without its line, which the API requires,
+     * while its column is optional, so such a column is left out instead.
+     */
     private Optional<CompileErrorModel> error(Matcher placed, List<String> message, Path root) throws IOException {
         Path file;
         try {
-            file = Paths.get(placed.group(1));
+            file = Paths.get(placed.group("file"));
         } catch (InvalidPathException err) {
             /**
              * plexus-compiler-javac names a file by its URI's path, which on Windows is {@code /C:/w/A.java} and no path
@@ -204,12 +206,13 @@ public class CompilerErrors {
              */
             return Optional.empty();
         }
-        if (Files.isRegularFile(file) && file.toRealPath().startsWith(root)) {
+        Integer line = Ints.tryParse(placed.group("line"));
+        if (Objects.nonNull(line) && Files.isRegularFile(file) && file.toRealPath().startsWith(root)) {
             CompileErrorModel toReturn = new CompileErrorModel()
                     .path(FilenameUtils.separatorsToUnix(root.relativize(file.toRealPath()).toString()))
-                    .line(Integer.parseInt(placed.group(2)))
+                    .line(line)
                     .message(message.stream().map(String::strip).filter(StringUtils::isNotEmpty).collect(Collectors.joining(StringUtils.LF)));
-            Optional.ofNullable(placed.group(3)).map(Integer::valueOf).ifPresent(toReturn::setColumn);
+            Optional.ofNullable(placed.group("column")).map(Ints::tryParse).ifPresent(toReturn::setColumn);
             return Optional.of(toReturn);
         }
         return Optional.empty();

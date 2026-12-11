@@ -28,6 +28,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.math.NumberUtils;
+import org.apache.maven.artifact.ArtifactUtils;
 import org.apache.maven.eventspy.AbstractEventSpy;
 import org.apache.maven.execution.ExecutionEvent;
 import org.apache.maven.execution.MavenSession;
@@ -41,6 +42,7 @@ import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.AbstractMojoExecutionException;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
+import org.apache.maven.plugin.descriptor.PluginDescriptor;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.toolchain.ToolchainManager;
 import org.codehaus.plexus.component.configurator.expression.ExpressionEvaluationException;
@@ -98,8 +100,7 @@ import lombok.extern.slf4j.Slf4j;
 public class CompileReportEventSpy extends AbstractEventSpy {
     /** maven-compiler-plugin's failure, named by its class: the plugin is not on this extension's class path */
     private static final String COMPILATION_FAILURE = "org.apache.maven.plugin.compiler.CompilationFailureException";
-    private static final String MAVEN_PLUGINS_GROUP_ID = "org.apache.maven.plugins";
-    private static final String COMPILER_ARTIFACT_ID = "maven-compiler-plugin";
+    private static final String COMPILER = Plugin.constructKey(PluginDescriptor.getDefaultPluginGroupId(), "maven-compiler-plugin");
     /**
      * The maven-compiler-plugin major version whose {@code CompilationFailureException} carries javac's own list as this
      * reads it: 2 parsed javac's text, and 4 throws an exception of another type with another message.
@@ -112,14 +113,11 @@ public class CompileReportEventSpy extends AbstractEventSpy {
     private static final String GROUP_ID = "groupId";
     private static final String ARTIFACT_ID = "artifactId";
     private static final String DEFAULT_VALUE = "default-value";
-    private static final String TRUE = Boolean.TRUE.toString();
-    private static final String FALSE = Boolean.FALSE.toString();
-    /** what separates the words of a configured value: whitespace, list separators, an argument's {@code =}, quotes, brackets */
-    private static final String VALUE_SEPARATORS = " \t\r\n,;=\"'()[]" + File.pathSeparator;
-    /** what separates coordinates written as one string ({@code groupId:artifactId:version:type:classifier}) */
-    private static final String COORDINATE_LIST_SEPARATORS = " \t\r\n,;";
-    private static final char COORDINATE_SEPARATOR = ':';
-    private static final int GROUP_AND_ARTIFACT = 2;
+    private static final String LIST_SEPARATORS = " \t\r\n,;";
+    /** what separates the words of a configured value: a list's separators, an argument's {@code =}, quotes, brackets */
+    private static final String VALUE_SEPARATORS = LIST_SEPARATORS + "=\"'()[]" + File.pathSeparator;
+    /** what separates the parts of coordinates written as one string ({@code groupId:artifactId:version:type:classifier}) */
+    private static final String COORDINATE_SEPARATOR = ":";
     /** javac reads its arguments from the file an {@code @} names */
     private static final String ARGUMENT_FILE = "@";
     private static final String EXPRESSION_START = "${";
@@ -223,11 +221,11 @@ public class CompileReportEventSpy extends AbstractEventSpy {
         try {
             return BooleanUtils.and(new boolean[] {
                     JAVAC.equals(parameter(evaluator, mojo, "compilerId", JAVAC)),
-                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "fork", FALSE))),
-                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "failOnWarning", FALSE))),
+                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "fork", BooleanUtils.FALSE))),
+                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "failOnWarning", BooleanUtils.FALSE))),
                     NumberUtils.toInt(StringUtils.substringBefore(mojo.getVersion(), "."), 0) == COMPILER_API_MAJOR_VERSION,
-                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "forceLegacyJavacApi", FALSE))),
-                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "forceJavacCompilerUse", FALSE))),
+                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "forceLegacyJavacApi", BooleanUtils.FALSE))),
+                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "forceJavacCompilerUse", BooleanUtils.FALSE))),
                     BooleanUtils.isFalse(configured(mojo, "jdkToolchain")),
                     Objects.isNull(toolchains.getToolchainFromBuildContext(JDK_TOOLCHAIN, session)) });
         } catch (ExpressionEvaluationException err) {
@@ -316,16 +314,17 @@ public class CompileReportEventSpy extends AbstractEventSpy {
      * make most modules read the whole build or a sibling they only name.
      */
     private void namedPath(String filled, Path basedir, Set<Path> target) {
-        int expression = filled.indexOf(EXPRESSION_START);
-        if (expression < 0) {
+        if (StringUtils.startsWith(filled, EXPRESSION_START)) {
+            if (hasDirectory(filled)) {
+                target.add(root);
+            }
+        } else if (StringUtils.contains(filled, EXPRESSION_START)) {
+            outside(basedir, basedir, StringUtils.substringBefore(filled, EXPRESSION_START)).ifPresent(target::add);
+        } else {
             outside(basedir, basedir, filled).ifPresent(target::add);
-            if (StringUtils.containsAny(filled, '/', '\\')) {
+            if (hasDirectory(filled)) {
                 outside(root, basedir, filled).filter(not(root::equals)).filter(Files::exists).ifPresent(target::add);
             }
-        } else if (expression > 0) {
-            outside(basedir, basedir, filled.substring(0, expression)).ifPresent(target::add);
-        } else if (StringUtils.containsAny(filled, '/', '\\')) {
-            target.add(root);
         }
     }
     /** the value with every known expression replaced by the path it names */
@@ -356,10 +355,10 @@ public class CompileReportEventSpy extends AbstractEventSpy {
         Map<String, Set<MavenProject>> toReturn = new LinkedHashMap<>();
         for (MavenProject project : projects) {
             Set<String> named = new LinkedHashSet<>();
-            project.getDependencies().forEach(dependency -> named.add(dependency.getGroupId() + ":" + dependency.getArtifactId()));
+            project.getDependencies().forEach(dependency -> addNamed(dependency.getGroupId(), dependency.getArtifactId(), named));
             for (Plugin plugin : project.getBuildPlugins()) {
-                named.add(plugin.getGroupId() + ":" + plugin.getArtifactId());
-                plugin.getDependencies().forEach(dependency -> named.add(dependency.getGroupId() + ":" + dependency.getArtifactId()));
+                named.add(plugin.getKey());
+                plugin.getDependencies().forEach(dependency -> addNamed(dependency.getGroupId(), dependency.getArtifactId(), named));
                 named(plugin.getConfiguration(), named);
                 for (PluginExecution execution : plugin.getExecutions()) {
                     named(execution.getConfiguration(), named);
@@ -371,17 +370,11 @@ public class CompileReportEventSpy extends AbstractEventSpy {
     }
     private static void named(Object configuration, Set<String> target) {
         if (configuration instanceof Xpp3Dom node) {
-            Xpp3Dom groupId = node.getChild(GROUP_ID);
-            Xpp3Dom artifactId = node.getChild(ARTIFACT_ID);
-            if (BooleanUtils.and(new boolean[] { Objects.nonNull(groupId), Objects.nonNull(artifactId) })) {
-                target.add(StringUtils.trim(groupId.getValue()) + ":" + StringUtils.trim(artifactId.getValue()));
-            }
+            addNamed(childValue(node, GROUP_ID), childValue(node, ARTIFACT_ID), target);
             if (BooleanUtils.and(new boolean[] { node.getChildCount() == 0, StringUtils.isNotBlank(node.getValue()) })) {
-                for (String word : StringUtils.split(node.getValue(), COORDINATE_LIST_SEPARATORS)) {
-                    String[] parts = StringUtils.split(word, COORDINATE_SEPARATOR);
-                    if (parts.length >= GROUP_AND_ARTIFACT) {
-                        target.add(parts[0] + COORDINATE_SEPARATOR + parts[1]);
-                    }
+                for (String word : StringUtils.split(node.getValue(), LIST_SEPARATORS)) {
+                    String afterGroupId = StringUtils.substringAfter(word, COORDINATE_SEPARATOR);
+                    addNamed(StringUtils.substringBefore(word, COORDINATE_SEPARATOR), StringUtils.substringBefore(afterGroupId, COORDINATE_SEPARATOR), target);
                 }
             }
             for (Xpp3Dom child : node.getChildren()) {
@@ -412,8 +405,12 @@ public class CompileReportEventSpy extends AbstractEventSpy {
             return Optional.empty();
         }
     }
+    /** whether the word goes on as a path below a directory, written with either separator ({@code ../spec}, {@code ..\spec}) */
+    private static boolean hasDirectory(String word) {
+        return StringUtils.containsAny(word, '/', '\\');
+    }
     private static boolean isCompiler(MojoExecution mojo) {
-        return BooleanUtils.and(new boolean[] { MAVEN_PLUGINS_GROUP_ID.equals(mojo.getGroupId()), COMPILER_ARTIFACT_ID.equals(mojo.getArtifactId()) });
+        return COMPILER.equals(Plugin.constructKey(mojo.getGroupId(), mojo.getArtifactId()));
     }
     /**
      * Whether the module compiles code in a phase after {@code package} (an integration-test source set compiled at
@@ -421,7 +418,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
      * unchecked.
      */
     private static boolean compilesAfterPackage(MavenProject project) {
-        return Optional.ofNullable(project.getPlugin(MAVEN_PLUGINS_GROUP_ID + COORDINATE_SEPARATOR + COMPILER_ARTIFACT_ID))
+        return Optional.ofNullable(project.getPlugin(COMPILER))
                 .map(Plugin::getExecutions)
                 .orElseGet(List::of)
                 .stream()
@@ -438,9 +435,9 @@ public class CompileReportEventSpy extends AbstractEventSpy {
         PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, mojo);
         try {
             return BooleanUtils.or(new boolean[] {
-                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "failOnError", TRUE))),
-                    Boolean.parseBoolean(parameter(evaluator, mojo, "skipMain", FALSE)),
-                    Boolean.parseBoolean(parameter(evaluator, mojo, "skip", FALSE)) });
+                    BooleanUtils.isFalse(Boolean.parseBoolean(parameter(evaluator, mojo, "failOnError", BooleanUtils.TRUE))),
+                    Boolean.parseBoolean(parameter(evaluator, mojo, "skipMain", BooleanUtils.FALSE)),
+                    Boolean.parseBoolean(parameter(evaluator, mojo, "skip", BooleanUtils.FALSE)) });
         } catch (ExpressionEvaluationException err) {
             log.warn("[codiqo] could not read maven-compiler-plugin's configuration in {}, so its module counts as unchecked", mojo, err);
             return true;
@@ -464,6 +461,9 @@ public class CompileReportEventSpy extends AbstractEventSpy {
         }
         return fallback;
     }
+    private static String childValue(Xpp3Dom node, String name) {
+        return Optional.ofNullable(node.getChild(name)).map(Xpp3Dom::getValue).map(StringUtils::trim).orElse(StringUtils.EMPTY);
+    }
     /** whether the execution's configuration sets the parameter at all, as a map parameter such as jdkToolchain is set */
     private static boolean configured(MojoExecution mojo, String name) {
         return Optional.ofNullable(mojo.getConfiguration()).map(configuration -> configuration.getChild(name)).isPresent();
@@ -478,10 +478,15 @@ public class CompileReportEventSpy extends AbstractEventSpy {
                 .findFirst()
                 .orElse(StringUtils.EMPTY);
     }
+    private static void addNamed(String groupId, String artifactId, Set<String> target) {
+        if (StringUtils.isNoneBlank(groupId, artifactId)) {
+            target.add(ArtifactUtils.versionlessKey(groupId, artifactId));
+        }
+    }
     private static String key(MavenProject project) {
-        return coordinates(project) + ":" + project.getVersion();
+        return ArtifactUtils.key(project.getGroupId(), project.getArtifactId(), project.getVersion());
     }
     private static String coordinates(MavenProject project) {
-        return project.getGroupId() + ":" + project.getArtifactId();
+        return ArtifactUtils.versionlessKey(project.getGroupId(), project.getArtifactId());
     }
 }

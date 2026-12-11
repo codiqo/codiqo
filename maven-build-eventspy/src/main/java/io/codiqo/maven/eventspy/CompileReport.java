@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Properties;
 
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import lombok.Value;
@@ -44,9 +45,7 @@ public class CompileReport {
     public static final String RESULT = "result";
     public static final String COMPILER_MESSAGES = "compilerMessages";
     /** NUL, which no module id or path holds */
-    public static final char LIST_SEPARATOR = '\u0000';
-
-    private static final String PARTIAL_SUFFIX = ".partial";
+    public static final char LIST_SEPARATOR = CharUtils.NUL;
 
     /**
      * Written beside the file and moved over it, so the plugin reads a whole report or the empty file it created: a
@@ -68,7 +67,7 @@ public class CompileReport {
             index++;
         }
 
-        Path partial = file.resolveSibling(file.getFileName() + PARTIAL_SUFFIX);
+        Path partial = Files.createTempFile(file.toAbsolutePath().getParent(), file.getFileName().toString(), null);
         try {
             try (Writer writer = Files.newBufferedWriter(partial, StandardCharsets.UTF_8)) {
                 properties.store(writer, null);

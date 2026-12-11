@@ -93,6 +93,25 @@ class CompileReportEventSpyTest {
                 module("tool", List.of("demo:web:1"), CompileReport.Result.FAILED, StringUtils.EMPTY)),
                 read(report));
     }
+    /** a rebuild may add a fourth part to the version, which Maven's own version parser reads as major version 0 */
+    @Test
+    void keepsTheListOfACompilerRebuiltWithAFourPartVersion() throws IOException {
+        Path report = tempDir.resolve("compile-report.properties");
+        System.setProperty(CompileReport.PROP_REPORT_FILE, report.toString());
+        MavenProject api = project("api");
+        MavenSession session = session(mock(ProjectDependencyGraph.class), api);
+        CompilationFailureException failure = new CompilationFailureException(ERRORS);
+        MojoExecution rebuilt = compiler(StringUtils.EMPTY);
+        when(rebuilt.getVersion()).thenReturn("3.13.0.2");
+
+        CompileReportEventSpy spy = new CompileReportEventSpy(mock(ToolchainManager.class));
+        spy.onEvent(event(ExecutionEvent.Type.SessionStarted, session, null, null, null));
+        spy.onEvent(event(ExecutionEvent.Type.MojoFailed, session, api, rebuilt, failure));
+        spy.onEvent(event(ExecutionEvent.Type.ProjectFailed, session, api, null, failure));
+        spy.onEvent(event(ExecutionEvent.Type.SessionEnded, session, null, null, null));
+
+        assertEquals(ERRORS, read(report).iterator().next().getCompilerMessages());
+    }
     /** a forked javac whose output the plugin could not read, or failOnWarning, throws the same failure with the warnings */
     @Test
     void keepsNoListFromAFailureThatCanHoldWarnings() throws IOException {
