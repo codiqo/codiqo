@@ -38,6 +38,7 @@ import io.codiqo.client.model.BugsModel;
 import io.codiqo.client.model.CloneLocationModel;
 import io.codiqo.client.model.CloneModel;
 import io.codiqo.client.model.CodeUnitModel;
+import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.DuplicationReportModel;
 import io.codiqo.client.model.FileChangeModel;
@@ -197,6 +198,7 @@ public final class SourceHiding {
             if (Objects.nonNull(submission.getBuildFailure())) {
                 submission.getBuildFailure().setDetail(null);
                 replace(submission.getBuildFailure()::getReason, submission.getBuildFailure()::setReason, SourceHiding::reason);
+                CollectionUtils.emptyIfNull(submission.getBuildFailure().getCompileErrors()).forEach(this::hideCompileError);
             }
             if (Objects.nonNull(submission.getLocalReview())) {
                 hideReview(submission.getLocalReview());
@@ -208,6 +210,7 @@ public final class SourceHiding {
             exclusion.setSourceHidden(true);
             exclusion.setDetail(null);
             replace(exclusion::getReason, exclusion::setReason, SourceHiding::reason);
+            CollectionUtils.emptyIfNull(exclusion.getCompileErrors()).forEach(this::hideCompileError);
             CollectionUtils.emptyIfNull(exclusion.getFiles()).forEach(this::hideFile);
         }
     }
@@ -347,6 +350,14 @@ public final class SourceHiding {
         if (Objects.nonNull(diagnostic.getSpotbugsInfo())) {
             replace(diagnostic.getSpotbugsInfo()::getMethodSignature, diagnostic.getSpotbugsInfo()::setMethodSignature, this::id);
         }
+    }
+    /**
+     * The server holds a commit whose every compile error its parent already had, matching them by file and message, so
+     * the message becomes a keyed hash rather than being dropped as a diagnostic's is: equal messages keep equal hashes.
+     */
+    private void hideCompileError(CompileErrorModel error) {
+        replace(error::getPath, error::setPath, this::path);
+        replace(error::getMessage, error::setMessage, this::id);
     }
     private void hideDuplication(DuplicationReportModel duplication) {
         for (CloneModel clone : CollectionUtils.emptyIfNull(duplication.getClones())) {

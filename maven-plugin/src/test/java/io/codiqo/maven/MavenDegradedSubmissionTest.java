@@ -9,6 +9,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -38,6 +39,7 @@ import io.codiqo.submit.SourceHiding;
 import io.codiqo.submit.outcome.AnalysedProject;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitRun;
+import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.submit.outcome.ReviewStarter;
 
 /**
@@ -122,7 +124,7 @@ class MavenDegradedSubmissionTest {
         RunArgs args = argsFor(second);
 
         AnalysisSubmissionModel submission = commitRun(args)
-                .degradedSubmission(new BuildVerdict.Failed("[ERROR] COMPILATION ERROR", AnalysisExcludeCategory.BUILD_FAILURE, "cannot find symbol", false))
+                .degradedSubmission(new BuildVerdict.Failed("[ERROR] COMPILATION ERROR", AnalysisExcludeCategory.BUILD_FAILURE, "cannot find symbol", false, CompileFailure.none()))
                 .getSubmissionModel();
 
         assertEquals("[ERROR] COMPILATION ERROR", submission.getBuildFailure().getReason());

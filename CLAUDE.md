@@ -1601,6 +1601,53 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   the Eclipse formatter from download.eclipse.org's outage page, or Gradle's words for a fetch that failed). A review that fails on such a commit excludes it under its build failure when it failed on the commit, files and
   metrics included, not as `LOCAL_REVIEW_FAILURE`: the server keeps an operator's re-inclusion of a build failure only
   under that category. A review that failed on the provider or on Codiqo's side halts the project, as on any commit.
+  A failed compile run carries its compile errors (`compileErrors`: the file relative to the repository, line, column
+  and javac's text with the lines it prints below it), from the first, commit-faithful attempt; a later rung's timeout
+  keeps them, and a fork that timed out, the test run and Gradle send none. `CompileReportEventSpy` (in the
+  always-injected eventspy jar) writes `CompileReport`: each reactor module by `groupId:artifactId:version`, its base
+  directory and packaging, the paths its build reads, the modules that can see it and its result. The paths are its
+  source roots and resource directories, read when the session starts and again once it built (both kept: a module the
+  build never reached has not added its plugins' roots, and a plugin may swap a root for a copy of its own), a
+  dependency's `systemPath`, a build filter, a profile's activation file, and every path outside its directory,
+  written yet or not, that a plugin's configuration names in an element or an attribute, alone or as a word of a
+  longer value (split at whitespace, list separators, `=`, quotes and brackets, an `@` argument file included),
+  against the module or, for a word with a separator naming an existing path, against the top of the build. A
+  directory the module lies in (the top of the build as a plugin's working directory) is no input. The expressions
+  known when the session starts (`${session.executionRootDirectory}`, `${settings.localRepository}`,
+  `${project.parent.basedir}`) are filled in; a word that starts with another `${…}` and goes on as a path counts as
+  the whole build, an expression alone (`${argLine}`) names none, and the whole value is read only up to its first
+  expression. The modules that can see it are Maven's reactor graph plus every module whose POM names it by
+  `groupId:artifactId` at any version, in a dependency, a plugin, a plugin's dependency or configuration (two elements
+  or one `g:a[:v…]` value), as `annotationProcessorPaths`, `artifactItems` and `<artifact>` do, since the graph links
+  only the version the reactor builds. A module whose compiler could not fail (`failOnError` off, `skipMain`, `skip`,
+  or a compiler execution bound after `package`, which the compile run never reaches) is `UNCHECKED`, never built. A
+  module that failed to compile keeps maven-compiler-plugin's own list, only from plugin 3 (2 parsed javac's text, 4
+  throws another exception) running javac through its compiler API in Maven's JVM, without `failOnWarning`, a JDK
+  toolchain in the build context, or `forceLegacyJavacApi` (`forceJavacCompilerUse` before 3.13) (otherwise the
+  plugin's list can be the warnings). The report is moved into place whole. The plugin reads the report with
+  `ReactorBuild`, its own reader: it may use only the constants of an injected jar (eventspy, coverage, surefire, time
+  machine), which are `provided` and so absent from its class path at run time, and `InjectedJarsTest` reads its
+  bytecode to keep it so (the unit tests see provided jars and pass either way). `CompilerErrors.checked` sends the
+  lists when every failed module failed on errors it can place in the work tree (a file javac names that is no path
+  here, `/C:/…` on Windows, leaves them unsent), the commit that broke the build included, since a later commit's are
+  compared with them, and `changesCompiled` when every module that can see a file the commit changed built, with every
+  module that can see it or reads a path inside its directory (a sibling's `target/generated-sources`); a `pom` or
+  `bom` module the build never reached is taken to compile nothing, so it (a coverage `report-aggregate`) blocks
+  nothing, though the modules after it are still walked; one that failed or could not fail counts as any module, since
+  a pom module can bind a compiler. The modules that see a file are those of the deepest module directory holding it
+  and those reading it from outside their own; every module for a file no nested module holds (`.mvn/`,
+  `lombok.config`, a shared generator input) or one of a `pom` or `bom` module (a BOM, a parent); a rename on both of
+  its paths. An input with no real path (a symbolic link loop) reads the whole work tree, never halts. Three routes
+  stay open by decision: a symbolic link among a module's inputs or inside a source root (a change to the link or to
+  the files behind it may reach a module that does not count as reading them), a pom module the build never reached
+  that binds any compiler, and a third-party compiler that passes despite errors (AspectJ's `proceedOnError`); each
+  only holds a commit that should have been scored as its own broken build, and the hold can be excluded. A failed
+  build leaves code unchecked (Maven skips the modules after the failure, a module whose main code fails never
+  compiles its tests, javac stops short in a compilation with errors), and only then can the list not hide an error of
+  the commit's own. The server compares a commit whose changes compiled with its nearest built first-parent ancestor's
+  errors (past commits with nothing to analyse), by file and message, and scores and holds one whose every error the
+  ancestor already had as `INHERITED_BUILD_FAILURE`, as it holds an unhealthy test run: the break is the ancestor's. A
+  revert whose build failed carries its errors on its exclusion too.
 - **A run that fails on codiqo's side halts the project** (`ProjectHalts`): it submits nothing, so the next scheduled
   run would pick the same commit and pay for its review again every hour. `submit-commit-analysis` and the Gradle
   worker post the failure as the project's halt (`POST /api/v1/projects/{projectId}/halt`, the first halt is kept);
@@ -1911,8 +1958,9 @@ so a halt is recorded even when the key cannot be read.
   quotes is not recognised. The review's tags stay: they are short labels, not code.
 - **Hashed:** every identifier, HMAC-SHA256 under `codiqo.sourceHashKey` (at least 32 characters, from a CI secret;
   both plugins read `env:VAR`), which only the organization holds. The key must stay the same for the whole project: the
-  server joins a unit's file with a clone's, a diagnostic's and a bug's, and a label's signature with its unit's. Nothing
-  is normalised before hashing, so two plain values are equal exactly when their hashes are.
+  server joins a unit's file with a clone's, a diagnostic's and a bug's, and a label's signature with its unit's, and
+  compares a compile error's file and message (a keyed hash, unlike a diagnostic's dropped message) with the parent's.
+  Nothing is normalised before hashing, so two plain values are equal exactly when their hashes are.
 - **Paths** are hashed segment by segment (separators kept); the last segment keeps its extension, or its whole name
   for a config file `ConfigFiles` recognises (`pom.xml`, `*.gradle.kts`, `libs.versions.toml`): the scorer picks the
   language and the line filter from exactly those. `/dev/null` stays. Module directories are hashed segment by segment whole, as a file's directories are; the

@@ -41,13 +41,18 @@ public sealed interface BuildVerdict permits BuildVerdict.Passed, BuildVerdict.F
         }
     }
 
-    /** the reason, category and detail are what the commit's exclusion, or its degraded submission, records */
+    /**
+     * The reason, category, detail and compile failure are what the commit's exclusion, or its degraded submission,
+     * records. The compile failure is the commit's own build attempt's, with no errors when the build tool could not read
+     * them all (Gradle never does).
+     */
     @Value
     final class Failed implements BuildVerdict {
         String reason;
         AnalysisExcludeCategory category;
         String detail;
         boolean timedOut;
+        CompileFailure compileFailure;
 
         /**
          * A build the author broke, which a review scores as a degraded commit. An unresolvable dependency or a build

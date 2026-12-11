@@ -9,6 +9,7 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.submit.outcome.CompileFailure;
 import lombok.experimental.UtilityClass;
 
 /**
@@ -65,11 +66,13 @@ public class SubmissionAssembly {
         finish(ctx);
     }
     /** the failed build a degraded submission carries, built the same way by both build tools */
-    public AnalysisBuildFailureModel buildFailure(String reason, AnalysisExcludeCategory category, String detail) {
+    public AnalysisBuildFailureModel buildFailure(String reason, AnalysisExcludeCategory category, String detail, CompileFailure compileFailure) {
         AnalysisBuildFailureModel toReturn = new AnalysisBuildFailureModel();
         toReturn.setReason(reason);
         toReturn.setCategory(category);
         toReturn.setDetail(detail);
+        toReturn.setCompileErrors(compileFailure.getErrors());
+        toReturn.setChangesCompiled(compileFailure.isChangesCompiled());
         return toReturn;
     }
     /**

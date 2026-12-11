@@ -23,12 +23,16 @@ import com.google.common.collect.Queues;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.client.model.CompileErrorModel;
+import io.codiqo.submit.outcome.CompileFailure;
 
 /**
  * The time-machine ladder answers a timeout with no further attempt, and says that the build timed out: a build that ran
  * out of time is the environment's failure, never the author's broken build that a review scores as degraded.
  */
 class BuildBackoffTimeoutTest {
+    private static final CompileFailure FIRST_FAILURE = new CompileFailure(List.of(new CompileErrorModel().path("A.java").line(1).message("cannot find symbol")), false);
+
     @TempDir
     Path tempDir;
 
@@ -41,13 +45,14 @@ class BuildBackoffTimeoutTest {
     @Test
     void aLastAttemptThatTimedOutSaysSo() throws Exception {
         LadderMojo mojo = new LadderMojo(List.of(
-                new AbstractAnalyzeMojo.BuildOutcome.Skipped("unresolved dependency", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve"),
-                new AbstractAnalyzeMojo.BuildOutcome.Skipped("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true)));
+                new AbstractAnalyzeMojo.BuildOutcome.Skipped("unresolved dependency", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve", false, FIRST_FAILURE),
+                new AbstractAnalyzeMojo.BuildOutcome.Skipped("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true, CompileFailure.none())));
 
         AbstractAnalyzeMojo.BuildOutcome.Skipped skipped = (AbstractAnalyzeMojo.BuildOutcome.Skipped) mojo.new MavenCommitBuild(args()).buildWithBackoff(null);
 
         assertTrue(skipped.isTimedOut(), "the latest-snapshots attempt timed out");
         assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, skipped.getCategory(), "the commit-faithful attempt is still the headline");
+        assertEquals(FIRST_FAILURE, skipped.getCompileFailure(), "the commit-faithful attempt's errors are the ones compared with a later commit's");
         assertEquals(0, mojo.outcomes.size(), "both attempts ran");
     }
     private RunArgs args() throws Exception {

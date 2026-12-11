@@ -20,6 +20,7 @@ import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.ProjectMetricsModel;
 import io.codiqo.llm.review.ReviewVerdict;
@@ -99,7 +100,9 @@ class LocalReviewVerdictTest {
     @Test
     void aBuildFailedCommitWhoseReviewFailedOnItKeepsItsBuildFailureWithItsFilesAndMetrics() {
         SubmissionContext ctx = context();
-        ctx.getSubmissionModel().setBuildFailure(new AnalysisBuildFailureModel().reason("[ERROR] COMPILATION ERROR").category(AnalysisExcludeCategory.BUILD_FAILURE).detail("cannot find symbol"));
+        List<CompileErrorModel> compileErrors = List.of(new CompileErrorModel().path("src/A.java").line(3).message("cannot find symbol"));
+        ctx.getSubmissionModel().setBuildFailure(new AnalysisBuildFailureModel().reason("[ERROR] COMPILATION ERROR").category(AnalysisExcludeCategory.BUILD_FAILURE).detail("cannot find symbol")
+                .compileErrors(compileErrors).changesCompiled(true));
         ctx.getSubmissionModel().setFiles(List.of(new FileChangeModel().path("src/A.java")));
         ctx.getSubmissionModel().setProjectMetrics(new ProjectMetricsModel());
 
@@ -110,6 +113,8 @@ class LocalReviewVerdictTest {
         assertEquals("cannot find symbol", excluded.getDetail());
         assertEquals(ctx.getSubmissionModel().getFiles(), excluded.getFiles());
         assertEquals(ctx.getSubmissionModel().getProjectMetrics(), excluded.getProjectMetrics(), "the degraded submission's driver-score statistics go with it");
+        assertEquals(compileErrors, excluded.getCompileErrors(), "a later commit can still be compared with it");
+        assertEquals(Boolean.TRUE, excluded.getChangesCompiled());
     }
     private static SubmissionContext context() {
         RunArgs args = new RunArgs();
