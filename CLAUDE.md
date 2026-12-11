@@ -1632,20 +1632,22 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   here, `/C:/…` on Windows, leaves them unsent), the commit that broke the build included, since a later commit's are
   compared with them, and `changesCompiled` when every module that can see a file the commit changed built, with every
   module that can see it or reads a path inside its directory (a sibling's `target/generated-sources`); a `pom` or
-  `bom` module compiles nothing, so one never built (a coverage `report-aggregate`) blocks nothing, though the modules
-  after it are still walked. The modules that see a file are those of the deepest module directory holding it and
-  those reading it from outside their own; every module for a file no nested module holds (`.mvn/`, `lombok.config`, a
-  shared generator input) or one of a `pom` or `bom` module (a BOM, a parent); a rename on both of its paths. An input
-  with no real path (a symbolic link loop) reads the whole work tree, never halts. Two routes stay open by decision: a
-  directory symlinked inside a source root to another module's files, and a third-party compiler that passes despite
-  errors (AspectJ's `proceedOnError`); each only holds a commit that should have been scored as its own broken build,
-  and the hold can be excluded. A failed build leaves code unchecked (Maven skips the modules after the failure, a
-  module whose main code fails never compiles its tests, javac stops short in a compilation with errors), and only
-  then can the list not hide an error of the commit's own. The server compares a commit whose changes compiled with
-  its nearest built first-parent ancestor's errors (past commits with nothing to analyse), by file and message, and
-  scores and holds one whose every error the ancestor already had as `INHERITED_BUILD_FAILURE`, as it holds an
-  unhealthy test run: the break is the ancestor's. A revert whose build failed carries its errors on its exclusion
-  too.
+  `bom` module the build never reached is taken to compile nothing, so it (a coverage `report-aggregate`) blocks
+  nothing, though the modules after it are still walked; one that failed or could not fail counts as any module, since
+  a pom module can bind a compiler. The modules that see a file are those of the deepest module directory holding it
+  and those reading it from outside their own; every module for a file no nested module holds (`.mvn/`,
+  `lombok.config`, a shared generator input) or one of a `pom` or `bom` module (a BOM, a parent); a rename on both of
+  its paths. An input with no real path (a symbolic link loop) reads the whole work tree, never halts. Three routes
+  stay open by decision: a symbolic link among a module's inputs or inside a source root (a change to the link or to
+  the files behind it may reach a module that does not count as reading them), a pom module the build never reached
+  that binds any compiler, and a third-party compiler that passes despite errors (AspectJ's `proceedOnError`); each
+  only holds a commit that should have been scored as its own broken build, and the hold can be excluded. A failed
+  build leaves code unchecked (Maven skips the modules after the failure, a module whose main code fails never
+  compiles its tests, javac stops short in a compilation with errors), and only then can the list not hide an error of
+  the commit's own. The server compares a commit whose changes compiled with its nearest built first-parent ancestor's
+  errors (past commits with nothing to analyse), by file and message, and scores and holds one whose every error the
+  ancestor already had as `INHERITED_BUILD_FAILURE`, as it holds an unhealthy test run: the break is the ancestor's. A
+  revert whose build failed carries its errors on its exclusion too.
 - **A run that fails on codiqo's side halts the project** (`ProjectHalts`): it submits nothing, so the next scheduled
   run would pick the same commit and pay for its review again every hour. `submit-commit-analysis` and the Gradle
   worker post the failure as the project's halt (`POST /api/v1/projects/{projectId}/halt`, the first halt is kept);

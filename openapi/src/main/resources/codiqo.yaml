@@ -923,7 +923,8 @@ components:
             code unchecked (a module that failed, one the build skipped, a failed module's tests), where an error of the
             commit's own would not show. The server holds a commit whose every compile error its nearest built ancestor
             already had, in the same file with the same message, as INHERITED_BUILD_FAILURE until someone who may
-            include it accepts the score, and only when this is true.
+            include it accepts the score, and only when this is true. Only an ancestor sent with the same
+            source-hidden setting is compared: a hashed error never equals a plain one.
           type: boolean
           default: false
 

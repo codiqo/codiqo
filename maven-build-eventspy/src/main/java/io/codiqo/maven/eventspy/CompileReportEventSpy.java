@@ -262,7 +262,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
                 project.getDependencies().stream().map(Dependency::getSystemPath),
                 project.getBuild().getFilters().stream())
                 .filter(Objects::nonNull)
-                .forEach(value -> namedPaths(value, basedir, known, toReturn));
+                .forEach(value -> valuePaths(value, basedir, known, toReturn));
         project.getModel().getProfiles().stream()
                 .map(Profile::getActivation)
                 .filter(Objects::nonNull)
@@ -270,7 +270,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
                 .filter(Objects::nonNull)
                 .flatMap(file -> Stream.of(file.getExists(), file.getMissing()))
                 .filter(Objects::nonNull)
-                .forEach(value -> namedPaths(value, basedir, known, toReturn));
+                .forEach(value -> valuePaths(value, basedir, known, toReturn));
 
         for (Plugin plugin : project.getBuildPlugins()) {
             namedPaths(plugin.getConfiguration(), basedir, known, toReturn);
@@ -284,10 +284,10 @@ public class CompileReportEventSpy extends AbstractEventSpy {
     private void namedPaths(Object configuration, Path basedir, Map<String, String> known, Set<Path> target) {
         if (configuration instanceof Xpp3Dom node) {
             if (BooleanUtils.and(new boolean[] { node.getChildCount() == 0, StringUtils.isNotBlank(node.getValue()) })) {
-                namedPaths(node.getValue(), basedir, known, target);
+                valuePaths(node.getValue(), basedir, known, target);
             }
             for (String attribute : node.getAttributeNames()) {
-                namedPaths(StringUtils.defaultString(node.getAttribute(attribute)), basedir, known, target);
+                valuePaths(StringUtils.defaultString(node.getAttribute(attribute)), basedir, known, target);
             }
             for (Xpp3Dom child : node.getChildren()) {
                 namedPaths(child, basedir, known, target);
@@ -299,7 +299,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
      * still left in it, and each of its words. Only a word is read as starting with an expression: in the whole value a
      * separator may belong to a later, unrelated word ({@code ${argLine} --add-opens java.base/java.lang=ALL-UNNAMED}).
      */
-    private void namedPaths(String value, Path basedir, Map<String, String> known, Set<Path> target) {
+    private void valuePaths(String value, Path basedir, Map<String, String> known, Set<Path> target) {
         outside(basedir, basedir, StringUtils.substringBefore(filled(value.trim(), known), EXPRESSION_START)).ifPresent(target::add);
         for (String word : StringUtils.split(value, VALUE_SEPARATORS)) {
             namedPath(filled(StringUtils.removeStart(word, ARGUMENT_FILE), known), basedir, target);

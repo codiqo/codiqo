@@ -1,6 +1,7 @@
 package io.codiqo.maven;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -86,6 +87,8 @@ class CompilerErrorsTest {
         assertEquals(Optional.empty(), CompilerErrors.parse("  symbol:   variable identity\n" + placed, workTree.toRealPath()), "a detail line before any error");
         assertEquals(Optional.empty(), CompilerErrors.parse(StringUtils.EMPTY, workTree.toRealPath()), "a module that failed on anything else");
         assertEquals(Optional.empty(), CompilerErrors.parse("/w/A\u0000.java:[1,1] " + TYPES, workTree.toRealPath()), "no path on this file system");
+        assertEquals(Optional.empty(), CompilerErrors.parse(workTree.resolve(API) + ":[9999999999,1] " + TYPES, workTree.toRealPath()), "no line javac reports");
+        assertEquals(Optional.empty(), CompilerErrors.parse(workTree.resolve(API) + ":[1,9999999999] " + TYPES, workTree.toRealPath()), "no column javac reports");
     }
     @Test
     void aCommitNoFailedOrUnbuiltModuleCanSeeCompiled() throws IOException, GitAPIException {
@@ -178,6 +181,32 @@ class CompilerErrorsTest {
         modules.add(module("demo:coverage:1", "coverage", "pom", List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(new CompileFailure(List.of(error(API, 5, 16, MISSING_SYMBOL)), true), checked(modules, commit()));
+    }
+    /**
+     * A pom module can bind a compiler itself: one that failed, or whose compiler could not fail, hides what it did not
+     * compile, as any module does. Only other's file changes, so other's pom dependent is the one module that decides.
+     */
+    @Test
+    void aPomModuleThatFailedOrCouldNotFailHidesWhatItSees() throws IOException, GitAPIException {
+        write("gen/src/main/java/demo/gen/Gen.java", "class Gen {}");
+        commit();
+        write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
+        RevCommit commit = commit();
+        String failed = workTree.resolve("gen/src/main/java/demo/gen/Gen.java") + ":[1,7] " + TYPES + StringUtils.LF;
+
+        List<ReactorBuild.Module> withFailedPom = modules();
+        withFailedPom.set(2, module("demo:other:1", "other", "jar", List.of("demo:gen:1"), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+        withFailedPom.add(module("demo:gen:1", "gen", "pom", List.of(), ReactorBuild.Result.FAILED, failed));
+        CompileFailure failure = checked(withFailedPom, commit);
+
+        assertEquals(2, failure.getErrors().size());
+        assertFalse(failure.isChangesCompiled(), "a failed pom module");
+
+        List<ReactorBuild.Module> withUncheckedPom = modules();
+        withUncheckedPom.set(2, module("demo:other:1", "other", "jar", List.of("demo:gen:1"), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+        withUncheckedPom.add(module("demo:gen:1", "gen", "pom", List.of(), ReactorBuild.Result.UNCHECKED, StringUtils.EMPTY));
+
+        assertEquals(UNCOMPILED, checked(withUncheckedPom, commit), "a pom module whose compiler could not fail");
     }
     /** a path under a symbolic link loop has no real path, and could hold anything */
     @Test

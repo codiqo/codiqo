@@ -51,8 +51,12 @@ import lombok.experimental.UtilityClass;
 public class CompilerErrors {
     /** the packagings whose module is a POM other modules inherit or import (Maven 4 names a BOM's {@code bom}) */
     private static final Set<String> POM_PACKAGINGS = Set.of("pom", "bom");
-    /** an error maven-compiler-plugin could place in a file: {@code file:[line,column] message}, the column optional */
-    private static final Pattern PLACED = Pattern.compile("^(.+?):\\[(\\d+)(?:,(\\d+))?\\] (.*)$");
+    /**
+     * An error maven-compiler-plugin could place in a file: {@code file:[line,column] message}, the column optional. A
+     * line or column of ten digits or more is no position javac reports, so the entry cannot be placed and the list is
+     * not sent, rather than failing the run on a number {@link Integer#parseInt} cannot hold.
+     */
+    private static final Pattern PLACED = Pattern.compile("^(.+?):\\[(\\d{1,9})(?:,(\\d{1,9}))?\\] (.*)$");
 
     /**
      * The compile errors of a build that failed on nothing else, and whether the commit's changes compiled wherever they
@@ -68,7 +72,7 @@ public class CompilerErrors {
      * error past its hundredth). So the changes count as compiled only when every module that can see a file the commit
      * changed built with a compiler able to fail ({@link ReactorBuild.Result#SUCCEEDED}), and so did every module that
      * can see one of those ({@link ReactorBuild.Module#getDownstream}) or reads a path inside its directory; a pom or
-     * bom module compiles nothing, so one that did not build hides nothing, though the modules after it count. A commit
+     * bom module the build never reached is taken to compile nothing, though the modules after it count. A commit
      * whose changes git cannot list (a shallow-clone boundary) does not count.
      */
     public CompileFailure checked(List<ReactorBuild.Module> modules, Repository git, String commitId) throws IOException {
@@ -212,9 +216,11 @@ public class CompilerErrors {
     }
     /**
      * Whether the module, and every module that can see it or reads a path inside it, built with a compiler able to fail.
-     * A pom or bom module compiles nothing (a parent, a coverage {@code report-aggregate}, a distribution), so whether it
-     * built says nothing of the code, and the modules it leads to are still walked: one that depends on every module is
-     * not built whenever any module fails, and would otherwise leave no commit of the project held.
+     * A pom or bom module the build never reached is taken to compile nothing (a parent, a coverage
+     * {@code report-aggregate}, a distribution), so it hides nothing, and the modules it leads to are still walked: one
+     * that depends on every module is not built whenever any module fails, and would otherwise leave no commit of the
+     * project held. One that failed or could not fail counts as any module does, since a pom module can bind a compiler
+     * itself (maven-compiler-plugin, kotlin-maven-plugin).
      */
     private boolean built(ReactorBuild.Module module, Map<String, ReactorBuild.Module> byId, SetMultimap<String, ReactorBuild.Module> readers) {
         Set<String> consumers = Sets.newLinkedHashSet();
@@ -226,7 +232,8 @@ public class CompilerErrors {
             }
         }
         return consumers.stream().map(byId::get).allMatch(build -> Objects.nonNull(build) && BooleanUtils.or(new boolean[] {
-                ReactorBuild.Result.SUCCEEDED == build.getResult(), POM_PACKAGINGS.contains(build.getPackaging()) }));
+                ReactorBuild.Result.SUCCEEDED == build.getResult(),
+                BooleanUtils.and(new boolean[] { ReactorBuild.Result.NOT_BUILT == build.getResult(), POM_PACKAGINGS.contains(build.getPackaging()) }) }));
     }
     /** the modules of the deepest module directory holding the path */
     private Set<ReactorBuild.Module> owners(Path path, SetMultimap<Path, ReactorBuild.Module> byDirectory) {
