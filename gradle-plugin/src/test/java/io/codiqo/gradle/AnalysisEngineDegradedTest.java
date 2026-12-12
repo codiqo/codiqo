@@ -1,6 +1,7 @@
 package io.codiqo.gradle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,8 +29,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 import com.sun.net.httpserver.HttpServer;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
@@ -38,12 +43,14 @@ import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.core.logging.SlfLogFactory;
 import io.codiqo.gradle.model.AnalysisRequest;
+import io.codiqo.gradle.model.ModuleBuildData;
 import io.codiqo.submit.CommitBuildFailedException;
 import io.codiqo.submit.SubmissionAssembly;
 import io.codiqo.submit.auth.CredentialStore;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitOutcome;
 import io.codiqo.submit.outcome.CompileFailure;
+import io.codiqo.submit.outcome.ModuleBuild;
 
 /** a build-failed commit is routed as on Maven */
 class AnalysisEngineDegradedTest {
@@ -52,6 +59,9 @@ class AnalysisEngineDegradedTest {
     /** a call that should never be made fails here rather than reaching Codiqo's own API */
     private static final String UNREACHABLE_API = "http://127.0.0.1:1";
     private static final String BUILD_FAILURE_DETAIL = "Execution failed for task ':compileJava'.";
+    private static final String SOURCES = "src/main/java";
+    private static final String APP_SOURCE = "app/src/main/java/p/app/App.java";
+    private static final String OTHER_SOURCE = "other/src/main/java/p/other/Other.java";
 
     @TempDir
     Path tempDir;
@@ -201,6 +211,107 @@ class AnalysisEngineDegradedTest {
         assertTrue(Strings.CS.contains(bodies.get(0), "src/main/java/a/A.java"), "with its files: " + bodies.get(0));
         assertTrue(Strings.CS.contains(bodies.get(0), "driverScalers"), "with its source's driver-score statistics: " + bodies.get(0));
     }
+    /**
+     * A failed build sends the compile errors of its failed projects, read from javac's output as Gradle reported it, and
+     * whether the commit's changes compiled wherever they are visible: a commit that changed only a project that built
+     * can be held as one that inherited the break, while one that changed the project that failed cannot.
+     */
+    @Test
+    void aBrokenBuildSendsItsCompileErrorsAndWhetherTheChangesCompiled() throws Exception {
+        commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int run() {\n        return Api.missing();\n    }\n}\n");
+        RevCommit elsewhere = commit(OTHER_SOURCE, "package p.other;\n\nclass Other {\n}\n");
+
+        JsonNode sent = excluded(elsewhere, moduleBuilds());
+        JsonNode error = sent.get("compileErrors").iterator().next();
+        assertEquals(1, sent.get("compileErrors").size(), sent.toString());
+        assertEquals(APP_SOURCE, error.get("path").asString());
+        assertEquals(5, error.get("line").asInt());
+        assertEquals("cannot find symbol\nsymbol:   method missing()\nlocation: class Api", error.get("message").asString());
+        assertTrue(sent.get("changesCompiled").asBoolean(), "only a project that built sees the change: " + sent);
+
+        RevCommit inTheFailedProject = commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int run() {\n        return Api.missing() + 1;\n    }\n}\n");
+        JsonNode own = excluded(inTheFailedProject, moduleBuilds());
+        assertEquals(1, own.get("compileErrors").size(), "the errors still go, for a later commit to be compared with: " + own);
+        assertFalse(own.get("changesCompiled").asBoolean(), "the project that failed sees the change: " + own);
+    }
+    /**
+     * A Gradle script can configure any project of its build wherever it lies ({@code project(':app') {}} in a leaf
+     * project's script), so a change to one is seen by every project, the one that failed included, even when its own
+     * project built and configures no subproject.
+     */
+    @Test
+    void aChangeToAGradleScriptIsSeenByEveryProject() throws Exception {
+        commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int run() {\n        return Api.missing();\n    }\n}\n");
+        RevCommit script = commit("other/build.gradle", "project(':app') { configurations.implementation.dependencies.clear() }\n");
+
+        assertFalse(excluded(script, moduleBuilds()).get("changesCompiled").asBoolean(), "seen by :app too, which failed");
+    }
+    /**
+     * A project with subprojects configures them, so any file of it, its own sources included, is seen by every project,
+     * the one that failed included, even when the project compiles code of its own and built. Seen by that project alone,
+     * the same change counts as compiled.
+     */
+    @Test
+    void aFileOfAProjectWithSubprojectsIsSeenByEveryProject() throws Exception {
+        commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int run() {\n        return Api.missing();\n    }\n}\n");
+        RevCommit file = commit(OTHER_SOURCE, "package p.other;\n\nclass Other {\n}\n");
+
+        assertTrue(excluded(file, moduleBuilds()).get("changesCompiled").asBoolean(), "seen by :other alone, which built");
+
+        List<ModuleBuildData> builds = moduleBuilds();
+        builds.stream().filter(build -> ":other".equals(build.getId())).forEach(build -> build.setParent(true));
+        assertFalse(excluded(file, builds).get("changesCompiled").asBoolean(), "seen by :app too, which failed");
+    }
+    /**
+     * A source directory the build did not compile is a module of its own, and can be any path the project configured:
+     * one whose real path cannot be read, a symbolic link to itself, counts as reading the whole work tree, so the
+     * commit is excluded for its build, never failed on the analysis's side.
+     */
+    @Test
+    void aModuleDirectoryWhoseRealPathCannotBeReadReadsTheWholeWorkTree() throws Exception {
+        commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int run() {\n        return Api.missing();\n    }\n}\n");
+        RevCommit elsewhere = commit(OTHER_SOURCE, "package p.other;\n\nclass Other {\n}\n");
+
+        Path loop = tempDir.resolve("other/bench/link");
+        Files.createDirectories(loop.getParent());
+        Files.createSymbolicLink(loop, loop.getFileName());
+
+        List<ModuleBuildData> builds = moduleBuilds();
+        builds.add(moduleBuild(loop.toString(), loop, false, ModuleBuild.Result.NOT_BUILT, List.of()));
+        JsonNode sent = excluded(elsewhere, builds);
+        assertEquals(1, sent.get("compileErrors").size(), sent.toString());
+        assertFalse(sent.get("changesCompiled").asBoolean(), "the uncompiled directory may hold the change: " + sent);
+    }
+    /**
+     * A run that does not tolerate a broken build fails on it, and reads none of its compile errors, as on Maven: a file
+     * they name that cannot be read would otherwise turn the author's failure into one on codiqo's side.
+     */
+    @Test
+    void aBuildThatIsNotToleratedReadsNoCompileErrors() throws Exception {
+        commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int run() {\n        return Api.missing();\n    }\n}\n");
+        RevCommit elsewhere = commit(OTHER_SOURCE, "package p.other;\n\nclass Other {\n}\n");
+
+        AnalysisRequest request = request();
+        request.setModuleBuilds(moduleBuilds());
+        RunArgs args = args(elsewhere);
+        args.setSkipOnBuildFailure(false);
+        BuildVerdict.Failed failed = assertInstanceOf(BuildVerdict.Failed.class, new GradleCommitBuild(request, args, LOGS).compile());
+        assertTrue(failed.getCompileFailure().getErrors().isEmpty(), failed.getCompileFailure().toString());
+
+        args.setSkipOnBuildFailure(true);
+        BuildVerdict.Failed tolerated = assertInstanceOf(BuildVerdict.Failed.class, new GradleCommitBuild(request, args, LOGS).compile());
+        assertEquals(1, tolerated.getCompileFailure().getErrors().size(), "the same build, tolerated, sends them");
+    }
+    /** a build whose projects were not read, as when a classpath did not resolve, sends no compile errors */
+    @Test
+    void aBrokenBuildWithoutItsProjectsSendsNoCompileErrors() throws Exception {
+        RevCommit broken = commit(APP_SOURCE, "package p.app;\n\nclass App {\n}\n");
+
+        JsonNode sent = excluded(broken, List.of());
+        JsonNode errors = sent.get("compileErrors");
+        assertTrue(Objects.isNull(errors) || errors.isEmpty(), sent.toString());
+        assertFalse(sent.get("changesCompiled").asBoolean(), sent.toString());
+    }
     /** a download the build could not make is the environment's failure, and the commit is excluded for it as such */
     @Test
     void aDownloadTheBuildCouldNotMakeExcludesTheCommitAsTheEnvironments() throws Exception {
@@ -243,6 +354,58 @@ class AnalysisEngineDegradedTest {
         CommitOutcome.Halted halted = assertInstanceOf(CommitOutcome.Halted.class, AnalysisEngine.commitRun(request, AnalysisEngine.server(request, args, LOG), args, LOGS).run());
 
         assertTrue(Strings.CS.contains(halted.getCause().getMessage(), "An unhandled exception was thrown by the Error Prone static analysis plugin"), halted.getCause().getMessage());
+    }
+    /** the body of the exclusion a run without a review sends for the commit's broken build */
+    private JsonNode excluded(RevCommit commit, List<ModuleBuildData> moduleBuilds) throws Exception {
+        AnalysisRequest request = request();
+        request.setApiKey("test-api-key");
+        request.setModuleBuilds(moduleBuilds);
+        RunArgs args = args(commit);
+
+        List<String> bodies = Lists.newCopyOnWriteArrayList();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/analyses", exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            request.setApiUrl(String.format("http://127.0.0.1:%d", server.getAddress().getPort()));
+            assertInstanceOf(CommitOutcome.Excluded.class, AnalysisEngine.commitRun(request, AnalysisEngine.server(request, args, LOG), args, LOGS).run());
+        } finally {
+            server.stop(0);
+        }
+
+        assertEquals(1, bodies.size());
+        return new ObjectMapper().readTree(bodies.iterator().next());
+    }
+    /** the root, which compiles nothing, the app project javac failed in, and another project that built */
+    private List<ModuleBuildData> moduleBuilds() {
+        String output = Joiner.on(StringUtils.LF).join(
+                "Compilation failed; see the compiler output below.",
+                tempDir.resolve(APP_SOURCE) + ":5: error: cannot find symbol",
+                "        return Api.missing();",
+                "                  ^",
+                "  symbol:   method missing()",
+                "  location: class Api",
+                "1 error");
+        return Lists.newArrayList(
+                moduleBuild(":", tempDir, true, ModuleBuild.Result.NOT_BUILT, List.of()),
+                moduleBuild(":app", tempDir.resolve("app"), false, ModuleBuild.Result.FAILED, List.of(output)),
+                moduleBuild(":other", tempDir.resolve("other"), false, ModuleBuild.Result.SUCCEEDED, List.of()));
+    }
+    /** a project that compiles nothing of its own is the root here, whose build script configures the others */
+    private static ModuleBuildData moduleBuild(String id, Path directory, boolean root, ModuleBuild.Result result, List<String> compilerOutputs) {
+        ModuleBuildData toReturn = new ModuleBuildData();
+        toReturn.setId(id);
+        toReturn.setBaseDirectory(directory.toString());
+        toReturn.setAggregator(root);
+        toReturn.setParent(root);
+        toReturn.setResult(result);
+        toReturn.setInputs(List.of(directory.resolve(SOURCES).toString()));
+        toReturn.setCompilerOutputs(compilerOutputs);
+        return toReturn;
     }
     private static AnalysisRequest request() {
         AnalysisRequest toReturn = new AnalysisRequest();

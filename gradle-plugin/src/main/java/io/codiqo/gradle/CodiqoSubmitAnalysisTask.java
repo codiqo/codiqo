@@ -14,6 +14,7 @@ import java.util.Optional;
 
 import javax.inject.Inject;
 
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.gradle.api.DefaultTask;
@@ -47,6 +48,7 @@ public abstract class CodiqoSubmitAnalysisTask extends DefaultTask {
     private AnalysisRequest request;
     private List<Task> scheduledTasks = List.of();
     private Map<String, Throwable> unresolvedClasspaths = Map.of();
+    private Optional<ModuleBuilds> moduleBuilds = Optional.empty();
 
     @Inject
     protected abstract ExecOperations getExecOperations();
@@ -62,6 +64,9 @@ public abstract class CodiqoSubmitAnalysisTask extends DefaultTask {
     }
     public void setUnresolvedClasspaths(Map<String, Throwable> unresolvedClasspaths) {
         this.unresolvedClasspaths = unresolvedClasspaths;
+    }
+    public void setModuleBuilds(ModuleBuilds moduleBuilds) {
+        this.moduleBuilds = Optional.of(moduleBuilds);
     }
     @TaskAction
     public void analyze() throws URISyntaxException, IOException {
@@ -88,6 +93,9 @@ public abstract class CodiqoSubmitAnalysisTask extends DefaultTask {
             payload.put("buildFailureDetail", failure.getDetail());
             payload.put("buildFailureCategory", failure.getCategory().getValue());
             failure.getCompilerCrash().ifPresent(line -> payload.put("compilerCrash", line));
+            if (MapUtils.isEmpty(unresolvedClasspaths)) {
+                moduleBuilds.flatMap(ModuleBuilds::outcome).ifPresent(builds -> payload.set("moduleBuilds", mapper.valueToTree(builds)));
+            }
         });
         byte[] bytes = mapper.writeValueAsBytes(payload);
         List<File> classpath = workerClasspath();

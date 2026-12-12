@@ -95,6 +95,13 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                 task.setRequest(request);
                 task.setScheduledTasks(List.copyOf(graph.getAllTasks()));
                 task.setUnresolvedClasspaths(unresolved);
+                /**
+                 * The worker reads the projects' builds only when the run tolerates a failed build: a run that would fail
+                 * on the author's build has no use for them, and reading their outcome walks every task's inputs.
+                 */
+                if (GradleSettings.runArgs(request.getSettings()).isSkipOnBuildFailure()) {
+                    ModuleBuilds.plan(project.getRootProject(), graph, task).ifPresent(task::setModuleBuilds);
+                }
 
                 /**
                  * A classpath that does not resolve fails the build (BuildFailures), and a failed build is never analysed in

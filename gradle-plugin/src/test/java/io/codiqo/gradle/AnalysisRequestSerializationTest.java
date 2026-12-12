@@ -1,6 +1,7 @@
 package io.codiqo.gradle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
@@ -11,7 +12,9 @@ import tools.jackson.databind.ObjectMapper;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.gradle.model.AnalysisRequest;
 import io.codiqo.gradle.model.DependencyData;
+import io.codiqo.gradle.model.ModuleBuildData;
 import io.codiqo.gradle.model.ModuleData;
+import io.codiqo.submit.outcome.ModuleBuild;
 
 /**
  * The analysis task pipes the collected model to the forked analysis JVM as JSON, so a field Jackson cannot map breaks
@@ -34,6 +37,11 @@ class AnalysisRequestSerializationTest {
         DependencyData dependency = restored.getModules().iterator().next().getDependencies().iterator().next();
         assertEquals("compileClasspath", dependency.getScope());
         assertEquals(Boolean.TRUE, dependency.getTransitive(), "how the module uses a dependency reaches the worker");
+
+        ModuleBuildData build = restored.getModuleBuilds().iterator().next();
+        assertEquals(ModuleBuild.Result.FAILED, build.getResult(), "how each project built reaches the worker");
+        assertTrue(build.isParent(), "and whether its files configure other projects");
+        assertEquals(List.of("Compilation failed; see the compiler output below."), build.getCompilerOutputs());
     }
     private static AnalysisRequest populatedRequest() {
         DependencyData dependency = new DependencyData();
@@ -65,7 +73,17 @@ class AnalysisRequestSerializationTest {
         module.getTestClasspathElements().add("/repo/junit-jupiter.jar");
         module.getDependencies().add(dependency);
 
+        ModuleBuildData build = new ModuleBuildData();
+        build.setId(":app");
+        build.setBaseDirectory("/p");
+        build.setParent(true);
+        build.setResult(ModuleBuild.Result.FAILED);
+        build.getInputs().add("/p/src/main/java");
+        build.getDownstream().add(":web");
+        build.getCompilerOutputs().add("Compilation failed; see the compiler output below.");
+
         AnalysisRequest toReturn = new AnalysisRequest();
+        toReturn.getModuleBuilds().add(build);
         toReturn.setRootDir("/p");
         toReturn.setRootCode("io.codiqo:app");
         toReturn.setRootName("app");
