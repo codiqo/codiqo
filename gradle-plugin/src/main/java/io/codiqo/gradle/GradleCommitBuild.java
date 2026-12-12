@@ -3,6 +3,7 @@ package io.codiqo.gradle;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -11,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -31,10 +33,13 @@ import io.codiqo.api.testing.TestRuns;
 import io.codiqo.core.ClassGraphWrapper;
 import io.codiqo.gradle.model.AnalysisRequest;
 import io.codiqo.gradle.model.ModuleData;
+import io.codiqo.lang.config.FileKinds;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
 import io.codiqo.submit.outcome.CompileFailure;
+import io.codiqo.submit.outcome.CompileFailures;
+import io.codiqo.submit.outcome.ModuleBuild;
 import io.github.classgraph.ClassGraph;
 import io.github.classgraph.ScanResult;
 
@@ -44,6 +49,7 @@ import io.github.classgraph.ScanResult;
  */
 public final class GradleCommitBuild implements CommitBuild {
     private static final String BUILD_FAILED = "build failed";
+    private static final String TOML = "toml";
 
     private final AnalysisRequest request;
     private final RunArgs args;
@@ -65,10 +71,14 @@ public final class GradleCommitBuild implements CommitBuild {
      * Whose failure a failed build is was decided where the failed tasks were read ({@link BuildFailures}), by the rules
      * Maven's output is read by: a download or a dependency that failed is the environment's, and an Error Prone crash is
      * the toolchain's and halts the run. Gradle reports no timeout apart from a failure, and javac's own crash reaches only
-     * its console, so both count as the author's. A build that passed is checked, before any review is paid for, for what
-     * the full analysis needs: the language server's lombok agent, and coverage the tests recorded. Coverage is merged only here, after the exclusion
-     * gates: merging is pointless work for an excluded commit, and the merge throws when it cannot stamp the merged file,
-     * which would fail a run that should have ended in an exclusion.
+     * its console, so both count as the author's. A failed build's compile errors are read from how each project built
+     * ({@link ModuleBuilds}), by the rules Maven's are ({@link CompileFailures}), and, as on Maven, only when a failed
+     * build is tolerated: otherwise the run fails on the author's build, and a file the errors name that cannot be read
+     * must not turn that into a failure on codiqo's side, which halts the project. A build that passed is checked, before
+     * any review is paid for, for what the full analysis needs: the language server's lombok agent, and coverage the
+     * tests recorded. Coverage is merged only here, after the exclusion gates: merging is pointless work for an excluded
+     * commit, and the merge throws when it cannot stamp the merged file, which would fail a run that should have ended
+     * in an exclusion.
      */
     @Override
     public BuildVerdict compile() throws IOException {
@@ -76,8 +86,15 @@ public final class GradleCommitBuild implements CommitBuild {
             if (StringUtils.isNotBlank(request.getCompilerCrash())) {
                 throw new IllegalStateException("the compiler crashed in the analysis build, which is not the commit's doing: " + request.getCompilerCrash());
             }
+            CompileFailure compileFailure = CompileFailure.none();
+            if (args.isSkipOnBuildFailure()) {
+                compileFailure = CompileFailures.checked(request.getModuleBuilds().stream()
+                        .map(data -> new ModuleBuild(data.getId(), data.getBaseDirectory(), data.isAggregator(), data.isParent(), data.getInputs(), data.getDownstream(),
+                                data.getResult(), data.getCompilerOutputs()))
+                        .toList(), JavaCompileOutput::parse, GradleCommitBuild::isBuildLogic, args.getGit(), args.getCommitId());
+            }
             return new BuildVerdict.Failed(BUILD_FAILED, Objects.requireNonNull(request.getBuildFailureCategory(), "a failed build's category"), request.getBuildFailureDetail(), false,
-                    CompileFailure.none());
+                    compileFailure);
         }
 
         if (StringUtils.isNotBlank(request.getLombokAgentError())) {
@@ -274,5 +291,19 @@ public final class GradleCommitBuild implements CommitBuild {
             throw new IOException(String.format("coverage is required (codiqo.failOnUninstrumentedModule) but the tests of %s ran without the JaCoCo agent writing coverage",
                     Joiner.on(", ").join(uninstrumented)));
         }
+    }
+    /**
+     * Whether a file is Gradle build logic: a Groovy or Kotlin script, its properties, or any TOML file, since the
+     * settings can load a version catalog from a file of any name ({@code from(files('app/deps.toml'))}). Any of them can
+     * configure any project of the build wherever it lies ({@code project(':app') {}} or {@code allprojects {}} in a leaf
+     * project's script, a script another project applies with {@code apply from:}), and Gradle names neither the scripts
+     * it applied nor the catalogs it read. A change to one therefore counts as seen by every project, so its commit is
+     * never held while a project failed: counted as seen by its own project alone, a leaf script that broke another
+     * project would be held as that project's inherited break. A TOML file Gradle never reads, a {@code Cargo.toml}, is
+     * counted as well: it costs its commit the hold, and never holds one wrongly.
+     */
+    private static boolean isBuildLogic(Path file) {
+        String name = file.getFileName().toString();
+        return BooleanUtils.or(new boolean[] { FileKinds.isGradleBuildFile(name), StringUtils.equalsIgnoreCase(TOML, FilenameUtils.getExtension(name)) });
     }
 }

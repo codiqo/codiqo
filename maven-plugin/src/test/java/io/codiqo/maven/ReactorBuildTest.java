@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.codiqo.maven.eventspy.CompileReport;
+import io.codiqo.submit.outcome.ModuleBuild;
 
 class ReactorBuildTest {
     @TempDir
@@ -36,11 +37,11 @@ class ReactorBuildTest {
         CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:root:1", tempDir.toString(), "pom", List.of(), List.of(),
                 CompileReport.Result.SUCCEEDED, StringUtils.EMPTY)), report);
 
-        assertEquals(List.of(new ReactorBuild.Module("demo:root:1", tempDir.toString(), "pom", List.of(), List.of(), ReactorBuild.Result.SUCCEEDED,
+        assertEquals(List.of(new ReactorBuild.Module("demo:root:1", tempDir.toString(), "pom", List.of(), List.of(), ModuleBuild.Result.SUCCEEDED,
                 StringUtils.EMPTY)), ReactorBuild.read(report));
     }
     private static ReactorBuild.Module read(CompileReport.ModuleBuild module) {
         return new ReactorBuild.Module(module.getId(), module.getBasedir(), module.getPackaging(), module.getInputs(), module.getDownstream(),
-                ReactorBuild.Result.valueOf(module.getResult().name()), module.getCompilerMessages());
+                ModuleBuild.Result.valueOf(module.getResult().name()), module.getCompilerMessages());
     }
 }
