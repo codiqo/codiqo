@@ -1,6 +1,8 @@
 package io.codiqo.submit.outcome;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -96,8 +98,31 @@ class BuildFailureClassifierTest {
         assertEquals(
                 Optional.of("[ERROR] Failed to execute goal maven-compiler-plugin:3.15.0:compile: Fatal error compiling: java.lang.ExceptionInInitializerError"),
                 BuildFailureClassifier.compilerCrash("[INFO] BUILD FAILURE\n[ERROR] Failed to execute goal maven-compiler-plugin:3.15.0:compile: Fatal error compiling: java.lang.ExceptionInInitializerError\n"));
+        assertEquals(
+                Optional.of("[ERROR] No compiler is provided in this environment. Perhaps you are running on a JRE rather than a JDK?"),
+                BuildFailureClassifier.compilerCrash("[INFO] BUILD FAILURE\n[ERROR] No compiler is provided in this environment. Perhaps you are running on a JRE rather than a JDK?\n"));
         assertEquals(Optional.empty(), BuildFailureClassifier.compilerCrash(GRADLE_COMPILE_ERROR));
         assertEquals(Optional.empty(), BuildFailureClassifier.compilerCrash(StringUtils.EMPTY));
+    }
+    /**
+     * What Java 21 printed when Maven 3.10.3 was started on it with a MAVEN_OPTS that only Java 23 and later know: the
+     * refused options are quoted by name, without their values
+     */
+    @Test
+    void aJvmThatCouldNotStartNamesTheOptionsItRefusedWithoutTheirValues() {
+        assertTrue(BuildFailureClassifier.isJvmNotCreated("Error: Could not create the Java Virtual Machine."));
+        assertFalse(BuildFailureClassifier.isJvmNotCreated("[ERROR] Error: Could not create the Java Virtual Machine. in a test's output"));
+
+        assertEquals(Optional.of("Unrecognized option: --sun-misc-unsafe-memory-access"),
+                BuildFailureClassifier.refusedJvmOption("Unrecognized option: --sun-misc-unsafe-memory-access=allow"));
+        assertEquals(Optional.of("Improperly specified VM option 'MaxRAMPercentage'"),
+                BuildFailureClassifier.refusedJvmOption("Improperly specified VM option 'MaxRAMPercentage=abc'"));
+        assertEquals(Optional.of("Unrecognized VM option 'UseCompactObjectHeaders'"),
+                BuildFailureClassifier.refusedJvmOption("Unrecognized VM option 'UseCompactObjectHeaders'"));
+        assertEquals(Optional.of("Unrecognized option: --new-flag"), BuildFailureClassifier.refusedJvmOption("Unrecognized option: --new-flag='s3cr3t'"));
+        assertEquals(Optional.of("Unrecognized option: --new-flag"), BuildFailureClassifier.refusedJvmOption("Unrecognized option: --new-flag=\"s3 cr3t\""));
+        assertEquals(Optional.empty(), BuildFailureClassifier.refusedJvmOption("Picked up JAVA_TOOL_OPTIONS: -Ddd.api-key=abc123"));
+        assertEquals(Optional.empty(), BuildFailureClassifier.refusedJvmOption("Error: A fatal exception has occurred. Program will exit."));
     }
     private static Stream<Arguments> failures() {
         return Stream.of(
