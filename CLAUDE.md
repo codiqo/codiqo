@@ -1563,7 +1563,11 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   it before the submission, with the same exclusions and trace. Both plugins read whose failure a failed build is
   through `BuildFailureClassifier`: a failed download or an unresolved dependency is the environment's, a compiler crash
   halts. Gradle classifies each failed task's whole message chain in the daemon (`BuildFailures`, every cause of a
-  multi-cause failure included), before the detail is cut to 4 KB. It cannot see a timeout, javac's own crash (only its
+  multi-cause failure included), before the detail is cut to 4 KB. A failed Test task does not count, and neither does
+  a JaCoCo report or an aggregated test report, which read the test runs codiqo caps: a test JVM its timeout killed
+  leaves a coverage file JaCoCo's report cannot read, while codiqo's own merge keeps what precedes the cut, and the
+  Maven fork never runs the project's jacoco-maven-plugin (`BuildFailures.countsAgainstTheBuild`, which `ModuleBuilds`
+  applies too; a task finalizing such a report still counts). It cannot see a timeout, javac's own crash (only its
   console has it) or a crash of a javac run through `forkOptions.executable` (only an exit code), so with a review those
   are scored as the author's broken build; a failed `plugins {}` download fails before any task, so no analysis runs.
   `GradleModelCollector` resolves each module's classpaths while the task graph is built, before any task, so it never
@@ -1656,7 +1660,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   under a build directory, outside every project, or of a project with subprojects or an included build (seen by every
   project already) are left out; a task whose inputs cannot be read reads the whole build. Each input is placed by
   walking its own ancestors, since a large build's tasks declare thousands of files. Any failed task makes a project
-  `FAILED` (Test tasks aside, and codiqo's own JaCoCo reports and aggregated test report; a Checkstyle violation
+  `FAILED` (Test tasks aside, and the JaCoCo and test reports that read codiqo's test runs; a Checkstyle violation
   counts, since the build then did not fail on compile errors alone). Of the tasks that build code (those that build
   its compiled source sets' classes, compileKotlin as much as compileJava, any other JVM compile task it schedules,
   and in every project any task with work of its own that is no report, verification, copy, archive, Delete or Javadoc

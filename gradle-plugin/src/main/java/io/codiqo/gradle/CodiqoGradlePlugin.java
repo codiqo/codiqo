@@ -198,8 +198,9 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
      * instrumentation. Skipping a report would break any task of the project that reads it (a badge, an upload, a gate of
      * its own type), which would find it missing or left from an earlier commit and fail the build in the author's name.
      * Still run, and so still able to fail on codiqo's data: a gate in a report task's own doLast, a gate of another type,
-     * and a report reading data a test JVM killed by codiqo's timeout left cut short. A build without the analysis runs
-     * its verification as scheduled, on the data ownJacoco points it at.
+     * and a report reading data a test JVM killed by codiqo's timeout left cut short. A failed JaCoCo report or aggregated
+     * test report does not count against the build ({@link BuildFailures#countsAgainstTheBuild}); a gate of another type
+     * still does. A build without the analysis runs its verification as scheduled, on the data ownJacoco points it at.
      */
     @VisibleForTesting
     public static void skipCoverageVerification(Collection<Task> scheduled, Logger log) {

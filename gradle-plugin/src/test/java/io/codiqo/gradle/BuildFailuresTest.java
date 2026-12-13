@@ -3,6 +3,8 @@ package io.codiqo.gradle;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.net.UnknownHostException;
 import java.util.List;
@@ -11,7 +13,14 @@ import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
+import org.gradle.api.DefaultTask;
+import org.gradle.api.Task;
 import org.gradle.api.artifacts.ResolveException;
+import org.gradle.api.internal.tasks.TaskStateInternal;
+import org.gradle.api.tasks.compile.JavaCompile;
+import org.gradle.api.tasks.testing.TestReport;
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification;
+import org.gradle.testing.jacoco.tasks.JacocoReport;
 import org.junit.jupiter.api.Test;
 
 import com.google.common.collect.ImmutableMap;
@@ -264,9 +273,39 @@ class BuildFailuresTest {
         assertEquals(Optional.empty(), failure.getCompilerCrash());
         assertTrue(failure.getDetail().startsWith(":app:compileJava: Execution failed for task ':app:compileJava'."), failure.getDetail());
     }
+    /**
+     * A test run codiqo's timeout cut short fails its Test task, the JaCoCo report that cannot read the coverage file the
+     * killed JVM left cut, and the aggregated test report: none of them says anything of the classes, so the build did
+     * not fail. A compile task, or any other task, that failed still fails it.
+     */
+    @Test
+    void theReportsOfATestRunCutShortFailNoBuild() {
+        Task test = failed(org.gradle.api.tasks.testing.Test.class, ":app:test", "There were failing tests.");
+        Task coverage = failed(JacocoReport.class, ":app:jacocoTestReport", "Unable to read execution data file app/build/jacoco/test.exec");
+        Task verification = failed(JacocoCoverageVerification.class, ":app:jacocoTestCoverageVerification", "Rule violated for bundle app");
+        Task aggregated = failed(TestReport.class, ":testReport", "Could not read test results");
+        assertEquals(Optional.empty(), BuildFailures.of(List.of(test, coverage, verification, aggregated), Map.of()));
+
+        Task compile = failed(JavaCompile.class, ":app:compileJava", COMPILE_ERROR);
+        Task custom = failed(DefaultTask.class, ":app:checkCoverageBadge", "coverage below 80%");
+        BuildFailures.BuildFailure failure = BuildFailures.of(List.of(test, coverage, compile, custom, aggregated), Map.of()).orElseThrow();
+        assertEquals(AnalysisExcludeCategory.BUILD_FAILURE, failure.getCategory());
+        assertTrue(failure.getDetail().startsWith(":app:compileJava: "), failure.getDetail());
+        assertTrue(failure.getDetail().contains(":app:checkCoverageBadge: coverage below 80%"), failure.getDetail());
+        assertFalse(failure.getDetail().contains("jacocoTestReport"), failure.getDetail());
+    }
     @Test
     void noTaskFailedNoFailure() {
         assertEquals(Optional.empty(), BuildFailures.classify(Map.of(), Map.of()));
+    }
+    /** a task of the type that failed with the message, its state as Gradle's concrete tasks return it */
+    private static Task failed(Class<? extends Task> type, String path, String message) {
+        TaskStateInternal state = mock(TaskStateInternal.class);
+        when(state.getFailure()).thenReturn(new IllegalStateException(message));
+        Task toReturn = mock(type);
+        when(toReturn.getPath()).thenReturn(path);
+        when(toReturn.getState()).thenReturn(state);
+        return toReturn;
     }
     /** the task's own failure, whose cause is what went wrong */
     private static Throwable task(Throwable cause) {
