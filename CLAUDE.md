@@ -1594,7 +1594,10 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   none in a repository with no commit yet. The analysis reads it through the commit path like any commit, so renames,
   re-indents and line filters follow the same rules; never diff the working tree on a path of its own. When the goal
   submits, `LocalReviewRun`, which runs the review of a submitted commit as well, reviews the same commit beside the
-  analysis. A review that fails fails the goal and sends nothing.
+  analysis. A review that fails fails the goal and sends nothing. The goal builds nothing: it analyses the reactor
+  Maven built on its own Java, 25 or newer, and sets `codiqo.javaHome` aside, so a `<jdk>` profile that activates only
+  on the project's own JDK is not part of its models. Never rebuild that reactor from its POMs: the session holds what
+  they do not (the modules `-pl` selected, properties a build extension set, source roots a plugin added).
 - **A build the author broke does not exclude a commit whose review started** (`CommitRun`, `BuildVerdict.isAuthors`):
   with `codiqo.skipOnBuildFailure` on (the default; off, a failed build fails the run), a `BUILD_FAILURE` that is not a
   timeout goes the degraded path (there is no other way to score a failed build), as a source-only submission carrying
