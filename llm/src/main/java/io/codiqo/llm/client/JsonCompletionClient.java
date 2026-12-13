@@ -19,10 +19,8 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.llm.client.OpenAIClientWrapper.StreamingResult;
 
 /**
- * one prompt in, one JSON object out, with the sampling knobs the module has settled on: the shape every secondary
- * LLM call in codiqo takes — no tools, no multi-turn, no validation loop, and one attempt.
- * the old scoring client deliberately does NOT sit on top of it, since scoring runs a tool-call loop and
- * re-prompts on validation failure.
+ * One prompt in, one JSON object out, with the sampling the module has settled on: the shape every secondary model call
+ * in Codiqo takes, with no tools, no second turn, no validation loop and one attempt.
  */
 public class JsonCompletionClient implements LlmClient {
     private static final String FINISH_REASON_STOP = "stop";
@@ -77,10 +75,10 @@ public class JsonCompletionClient implements LlmClient {
         }
 
         /**
-         * Ollama honours sampling through its native `options` object only — num_ctx has no effect as a
-         * top-level field — so the knobs travel there as well, mirroring the old scoring client. seed
-         * belongs here for the same reason it does there: a caller that configured one expects the same
-         * answer for the same input, and these calls decide whether a commit is scored at all
+         * Ollama honours sampling only through its native {@code options} object, where num_ctx has an effect it lacks
+         * as a top-level field, so the settings travel there as well. The seed goes there too: a caller that configured
+         * one expects the same answer for the same input, and one of these calls, the skip-request detection, decides
+         * whether a commit is scored at all.
          */
         Map<String, Object> options = Maps.newLinkedHashMap();
         if (Objects.nonNull(numCtx)) {
