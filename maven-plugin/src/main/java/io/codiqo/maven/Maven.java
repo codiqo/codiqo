@@ -1,10 +1,13 @@
 package io.codiqo.maven;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
@@ -38,8 +41,15 @@ import org.eclipse.aether.repository.LocalRepository;
 import org.eclipse.aether.repository.WorkspaceReader;
 import org.eclipse.aether.util.repository.SimpleResolutionErrorPolicy;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.CharMatcher;
+import com.google.common.base.Splitter;
+import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
+
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.submit.outcome.BuildFailureClassifier;
+import io.codiqo.util.Jdks;
 import kr.motd.maven.os.Detector;
 import lombok.experimental.UtilityClass;
 
@@ -61,6 +71,17 @@ public class Maven {
             ArtifactNotFoundException.class.getSimpleName(),
             PluginResolutionException.class.getSimpleName());
     private static final EnumSet<ModelProblem.Severity> SEVERE_MODEL_PROBLEM_SEVERITIES = EnumSet.of(ModelProblem.Severity.FATAL, ModelProblem.Severity.ERROR);
+    private static final String JAVA_HOME_SETTING = "codiqo.javaHome";
+    private static final CharMatcher QUOTES = CharMatcher.anyOf("\"'");
+    private static final String ENV_JAVA_HOME_PROPERTY = "env.JAVA_HOME";
+
+    /**
+     * The oldest Java the fork builds a commit on: codiqo's Maven extensions and test agent run inside that build and
+     * are compiled for it. MavenBuildingRequestTest pins this to the class file version of each of them, so a new
+     * release of one cannot leave the check accepting a JDK it no longer loads on.
+     */
+    @VisibleForTesting
+    public static final int FORK_MIN_JAVA = 21;
 
     public static ProjectBuildingRequest buildingRequest(MavenSession session) {
         ProjectBuildingRequest toReturn = new DefaultProjectBuildingRequest(session.getProjectBuildingRequest());
@@ -134,6 +155,76 @@ public class Maven {
 
         request.setSystemProperties(systemProperties);
     }
+    /**
+     * The JDK the fork builds each commit on, codiqo.javaHome, refused when it is no JDK or older than FORK_MIN_JAVA. A
+     * fork on an older JDK does not load codiqo's extensions, and its failure would be scored as the author's broken build.
+     * Called before the commit's run (SubmitCommitAnalysisMojo.doExecute), where a refusal halts nothing: it is the
+     * machine's to fix, as a JDK the language server cannot start on is. A Java runtime without a compiler is not refused
+     * here: a project that compiles through maven-toolchains-plugin builds on one, and one that does not fails its compile
+     * with plexus-compiler's "No compiler is provided in this environment", which BuildFailureClassifier reads as the
+     * toolchain's failure.
+     */
+    public static void requireForkJdk(File javaHome) throws IOException {
+        Jdks.Jdk jdk = Jdks.probe(JAVA_HOME_SETTING, javaHome);
+        if (jdk.getFeature() < FORK_MIN_JAVA) {
+            throw new IOException(String.format(Locale.ROOT,
+                    "%s is Java %d (%s), but codiqo's Maven extensions and test agent run inside the build started on it and need Java %d or newer: point it at a Java %d+ JDK",
+                    JAVA_HOME_SETTING, jdk.getFeature(), jdk.getHome(), FORK_MIN_JAVA, FORK_MIN_JAVA));
+        }
+    }
+    /**
+     * Whether the options a fork is started with (codiqo.forkMavenOpts, else MAVEN_OPTS) stop the fork's JDK on their own,
+     * without the commit's .mvn/jvm.config, which Maven's launcher puts in front of them. Asked only once a fork's JVM
+     * could not start, to tell whose failure that is: options of the machine the older Java of codiqo.javaHome does not
+     * know (--sun-misc-unsafe-memory-access) stop every commit and halt the project, while a jvm.config the commit broke
+     * is its author's build, and halting on it would hold back the commit that fixes it. The options are split at blanks
+     * as Maven's Unix launchers split them; every word of a quoted value, from the one that opens the quote to the one
+     * that closes it, is left out, since mvn.cmd keeps a quoted value whole and the launchers disagree on what it holds,
+     * so an option inside one never counts as the machine's.
+     */
+    public static boolean refusesForkOptions(File javaHome, String forkJvmOptions) throws IOException {
+        return Jdks.version(JAVA_HOME_SETTING, javaHome, unquoted(forkJvmOptions))
+                .filter(ran -> ran.getLeft() != 0)
+                .filter(ran -> ran.getRight().lines().anyMatch(BuildFailureClassifier::isJvmNotCreated))
+                .isPresent();
+    }
+    /**
+     * Host-side model building activates {@code <jdk>} profiles and interpolates ${java.home} from the request's system
+     * properties, as it activates a {@code <property>} profile on any of them (java.vendor) and interpolates any of
+     * them (${java.runtime.version}), and the dependencies it resolves build their own POMs from the repository
+     * session's: both carry the HOST JVM's. With codiqo.javaHome naming another JDK, the fork compiles and tests the
+     * commit on that one, so a profile activated on one Java and not on the other (a dependency added from some release
+     * on, a module built only below it) gave the host a model, and so a classpath, other than the one the fork built.
+     * codiqo-action runs Maven on Java 25 while each commit builds on the project's own, older JDK, so the two differ
+     * by default there, in vendor too. The values are every property that identifies that JDK, as it reports them
+     * (Jdks.IDENTITY), which requireForkJdk already accepted before the run; the ones that depend on how a JVM is
+     * started (java.class.path, java.io.tmpdir) stay the host's, as the fork's own differ from the probe's anyway; one
+     * it does not report is removed, not left as the host's; and ${env.JAVA_HOME} is the home the fork is started with.
+     * The session gets a cache of its own: the host's holds the dependency descriptors and imported BOMs it already
+     * resolved for the mojo under its own JDK, keyed by artifact alone, and a single-module walk without the time
+     * machine reads them from there.
+     */
+    @SuppressWarnings("deprecation")
+    public static void pinJdk(ProjectBuildingRequest request, File javaHome) throws IOException {
+        Map<String, String> pinned = Maps.newHashMap(Jdks.probe(JAVA_HOME_SETTING, javaHome).getIdentity());
+        pinned.put(ENV_JAVA_HOME_PROPERTY, javaHome.getAbsolutePath());
+
+        Properties systemProperties = new Properties();
+        if (Objects.nonNull(request.getSystemProperties())) {
+            systemProperties.putAll(request.getSystemProperties());
+        }
+        Jdks.IDENTITY.forEach(systemProperties::remove);
+        systemProperties.putAll(pinned);
+        request.setSystemProperties(systemProperties);
+
+        DefaultRepositorySystemSession derived = new DefaultRepositorySystemSession(request.getRepositorySession());
+        Map<String, String> repositorySystemProperties = Maps.newHashMap(derived.getSystemProperties());
+        Jdks.IDENTITY.forEach(repositorySystemProperties::remove);
+        repositorySystemProperties.putAll(pinned);
+        derived.setSystemProperties(repositorySystemProperties);
+        derived.setCache(new DefaultRepositoryCache());
+        request.setRepositorySession(derived);
+    }
     public static Optional<String> severeProblem(Stream<ModelProblem> problems) {
         return problems
                 .filter(p -> SEVERE_MODEL_PROBLEM_SEVERITIES.contains(p.getSeverity()))
@@ -197,6 +288,26 @@ public class Maven {
                 .collect(Collectors.toList());
     }
 
+    /** the words of options split at blanks, without the words of any quoted value, as refusesForkOptions reads them */
+    private static List<String> unquoted(String options) {
+        List<String> toReturn = Lists.newArrayList();
+        Optional<Character> open = Optional.empty();
+        for (String word : Splitter.on(CharMatcher.whitespace()).omitEmptyStrings().split(StringUtils.defaultString(options))) {
+            if (open.isPresent()) {
+                if (CharMatcher.is(open.get()).countIn(word) % 2 == 1) {
+                    open = Optional.empty();
+                }
+            } else if (QUOTES.matchesAnyOf(word)) {
+                char quote = word.charAt(QUOTES.indexIn(word));
+                if (CharMatcher.is(quote).countIn(word) % 2 == 1) {
+                    open = Optional.of(quote);
+                }
+            } else {
+                toReturn.add(word);
+            }
+        }
+        return toReturn;
+    }
     private static final class SilentDetector extends Detector {
         private Properties capture() {
             Properties toReturn = new Properties();

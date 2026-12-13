@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -45,6 +46,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.testing.TestRecords;
 import io.codiqo.core.DefaultLanguageProcessors;
 import io.codiqo.gradle.model.AnalysisRequest;
+import io.codiqo.util.Jdks;
 
 public abstract class CodiqoGradlePlugin implements Plugin<Project> {
     private static final String EXTENSION_NAME = "codiqo";
@@ -62,6 +64,15 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
     private static final String PROGRESS_SERVICE = "codiqoBuildProgress";
     @VisibleForTesting
     public static final Set<String> TEST_TIMEOUTS = Set.of("codiqo.testTimeoutMinutes", "codiqo.perTestTimeoutMinutes");
+
+    /**
+     * The Java release the analysis worker's classes are compiled for, the root POM's maven.compiler.release. The worker
+     * runs on codiqo.javaHome (CodiqoSubmitAnalysisTask), and on an older JDK it fails to load with
+     * UnsupportedClassVersionError, after the whole build and test run. CodiqoGradlePluginTest pins this to the worker's
+     * class file version, so a new release cannot leave the check accepting a JDK the worker no longer starts on.
+     */
+    @VisibleForTesting
+    public static final int ANALYSIS_MIN_JAVA = 25;
 
     @Inject
     protected abstract BuildEventsListenerRegistry getEventsListenerRegistry();
@@ -219,14 +230,16 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
         }
     }
     /**
-     * The full analysis's JDK check (DefaultLanguageProcessors.requireRuntime), run while no task has started: Gradle
-     * builds and tests the commit before the analysis worker starts, so a check in the worker let every scheduled run
-     * on a machine with the wrong JDK pay for the whole build again before it failed. Here, in the daemon, a refusal
-     * also halts nothing, since only the worker halts the project. It reads the request the worker receives, so it
-     * checks the JDK and language server the worker would start.
+     * The full analysis's JDK checks, the worker's own (requireAnalysisJdk) and the language server's
+     * (DefaultLanguageProcessors.requireRuntime), run while no task has started: Gradle builds and tests the commit
+     * before the analysis worker starts, so a check in the worker let every scheduled run on a machine with the wrong
+     * JDK pay for the whole build again before it failed. Here, in the daemon, a refusal also halts nothing, since only
+     * the worker halts the project. It reads the request the worker receives, so it checks the JDKs the worker would
+     * start on.
      */
     private static void requireRuntime(AnalysisRequest request) {
         try {
+            requireAnalysisJdk(request.getSettings());
             DefaultLanguageProcessors.requireRuntime(GradleSettings.runArgs(request.getSettings()));
         } catch (IOException err) {
             /**
@@ -236,6 +249,22 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
              */
             ExceptionUtils.rethrow(err);
         }
+    }
+    /**
+     * The JDK the analysis worker is forked on, codiqo.javaHome, which GradleModelCollector sets to the daemon's own when
+     * it is not configured, refused below ANALYSIS_MIN_JAVA. Asked as the JDK reports itself (Jdks), since the worker is
+     * started with that home's bin/java.
+     */
+    @VisibleForTesting
+    public static void requireAnalysisJdk(Map<String, String> settings) throws IOException {
+        Jdks.Jdk jdk = Jdks.probe(GradleSettings.JAVA_HOME, new File(settings.get(GradleSettings.JAVA_HOME)));
+        if (jdk.getFeature() >= ANALYSIS_MIN_JAVA) {
+            return;
+        }
+        throw new IOException(String.format(Locale.ROOT,
+                "%s is Java %d (%s), but it runs codiqo's analysis, which needs Java %d or newer: point it at a Java %d+ JDK, or leave it"
+                        + " unset to run the analysis on the JDK running Gradle; the project's toolchains still compile and test the code on the Java they ask for",
+                GradleSettings.JAVA_HOME, jdk.getFeature(), jdk.getHome(), ANALYSIS_MIN_JAVA, ANALYSIS_MIN_JAVA));
     }
     private static void registerAnalysisTask(Project project) {
         project.getTasks().register(SUBMIT_TASK, CodiqoSubmitAnalysisTask.class, task -> {

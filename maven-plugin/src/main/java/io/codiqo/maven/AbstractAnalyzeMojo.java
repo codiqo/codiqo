@@ -51,6 +51,7 @@ import org.apache.commons.io.input.BoundedReader;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.SystemUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.time.StopWatch;
@@ -128,8 +129,6 @@ import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 import io.codiqo.util.ProgressStage;
-import io.github.classgraph.ClassGraph;
-import io.github.classgraph.ScanResult;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -139,6 +138,8 @@ import lombok.Value;
 public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Function<Artifact, Collection<File>> {
     private static final Set<String> NON_CODE_PACKAGINGS = Set.of("pom", "bom");
     private static final String JAR_EXTENSION = "jar";
+    /** the environment variable the fork inherits its JVM's options from, without codiqo.forkMavenOpts */
+    private static final String MAVEN_OPTS_VARIABLE = "MAVEN_OPTS";
 
     private static final String LOMBOK_GROUP_ID = "org.projectlombok";
     private static final String LOMBOK_ARTIFACT_ID = "lombok";
@@ -689,12 +690,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                 });
 
         StopWatch stopWatch = StopWatch.createStarted();
-        ClassGraph classGraph = new ClassGraph().enableAllInfo();
-        jars.forEach(classGraph::overrideClasspath);
-        classGraph.enableSystemJarsAndModules();
-        ScanResult scan = classGraph.scan();
-
-        ClassGraphSpec graphSpec = new ClassGraphWrapper(scan);
+        ClassGraphSpec graphSpec = ClassGraphWrapper.scan(jars);
         args.getProjects().forEach(spec -> {
             if (spec instanceof MavenProjectWrapper wrapper) {
                 wrapper.setScan(graphSpec);
@@ -1126,6 +1122,23 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                         + Joiner.on("; ").join(FileUtils.readLines(uninstrumentedReportFile, StandardCharsets.UTF_8)));
             }
             /**
+             * A fork whose JVM could not start on the options codiqo gave it is the machine's failure, not the commit's:
+             * Maven printed nothing, the launcher's last words are that the JVM could not be created
+             * (BuildFailureClassifier.isJvmNotCreated), and the fork's JDK refuses codiqo.forkMavenOpts or the inherited
+             * MAVEN_OPTS on their own (Maven.refusesForkOptions), most often over an option the older Java of
+             * codiqo.javaHome does not know. Read as a failed build it would be scored as one the author broke, on every
+             * commit, and down the whole time-machine ladder. The run fails instead, quoting the refused options by name.
+             * A JVM that starts on those options alone failed on the commit's own .mvn/jvm.config, which is its author's
+             * build: halting on it would hold back the commit that fixes it.
+             */
+            if (BooleanUtils.and(new boolean[] { sysout.printedNothing(), syserr.jvmNotCreated() })
+                    && Maven.refusesForkOptions(Optional.ofNullable(args.getJavaHome()).orElseGet(SystemUtils::getJavaHome),
+                            StringUtils.defaultIfBlank(forkMavenOpts, System.getenv(MAVEN_OPTS_VARIABLE)))) {
+                throw new MojoExecutionException(String.format(Locale.ROOT,
+                        "the analysis build's JVM could not start, which is not the commit's doing (refused: %s); it is started on codiqo.javaHome with codiqo.forkMavenOpts or, without them, MAVEN_OPTS",
+                        StringUtils.defaultIfEmpty(Joiner.on("; ").join(syserr.refusedJvmOptions()), "no option named")));
+            }
+            /**
              * javac or Error Prone crashing is the toolchain failing, not the commit: the fork runs Error Prone's checks as
              * warnings, so only the plugin itself breaking (an Error Prone release that does not support the JDK) ends a
              * compile this way. Classified as a build failure it would be scored as one the author broke. Only the
@@ -1244,6 +1257,9 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         systemProperties.putAll(Maven.detectOsProperties());
         request.setSystemProperties(systemProperties);
         Maven.pinMultiModuleProjectDirectory(request, args.getGit().getWorkTree());
+        if (Objects.nonNull(args.getJavaHome())) {
+            Maven.pinJdk(request, args.getJavaHome());
+        }
 
         if (StringUtils.isNotBlank(args.getCommitId())) {
             request.setResolveDependencies(false);
@@ -1705,12 +1721,20 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         private final List<String> errorProneWarningLines = Lists.newArrayList();
         private String firstErrorLine;
         private String compilerCrashLine;
+        private final List<String> refusedJvmOptions = Lists.newArrayList();
+        private boolean printed;
+        private boolean jvmNotCreated;
         private boolean capturing;
         private boolean testsStarted;
 
         @Override
         public void consumeLine(String line) throws IOException {
             delegate.consumeLine(line);
+            printed = true;
+            if (BuildFailureClassifier.isJvmNotCreated(line)) {
+                jvmNotCreated = true;
+            }
+            BuildFailureClassifier.refusedJvmOption(line).ifPresent(refusedJvmOptions::add);
             if (Strings.CS.startsWithAny(line, "[FATAL]", "[ERROR]")) {
                 if (Objects.isNull(firstErrorLine)) {
                     firstErrorLine = line;
@@ -1739,6 +1763,18 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         }
         public Optional<String> compilerCrashLine() {
             return Optional.ofNullable(compilerCrashLine);
+        }
+        /** whether the stream carried no line at all */
+        public boolean printedNothing() {
+            return BooleanUtils.negate(printed);
+        }
+        /** whether the launcher said it could not start the JVM */
+        public boolean jvmNotCreated() {
+            return jvmNotCreated;
+        }
+        /** the lines in which the JVM named an option it refused, without the options' values */
+        public List<String> refusedJvmOptions() {
+            return refusedJvmOptions;
         }
         public Optional<String> firstErrorLine() {
             return Optional.ofNullable(firstErrorLine);

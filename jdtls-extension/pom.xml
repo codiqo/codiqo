@@ -12,6 +12,12 @@
     <packaging>jar</packaging>
     <name>Codiqo jdt.ls Extension</name>
     <description>OSGi bundle loaded into the Eclipse JDT language server through its initializationOptions bundles: a delegate command that limits call hierarchy searches to the sources of the workspace's Java projects. Embedded in codiqo-lang-java, which extracts it next to the server it starts.</description>
+    <properties>
+        <!-- loaded into the Eclipse JDT language server, whose JDK may be Java 21 for a server release before 1.62
+             (LanguageServerJdk): a class file newer than that JDK fails to load there ("Unsupported class file major
+             version"), so this module stays on Java 21, as its Bundle-RequiredExecutionEnvironment says -->
+        <maven.compiler.release>21</maven.compiler.release>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>org.eclipse.jdt</groupId>

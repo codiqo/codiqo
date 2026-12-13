@@ -190,8 +190,9 @@ class LanguageServerJdkTest {
                 echo 'Property settings:' >&2
                 echo '    java.home = %s' >&2
                 echo '    java.specification.version = %s' >&2
+                echo '    java.version = %s' >&2
                 echo 'openjdk version "%s"' >&2
-                """.formatted(toReturn, specificationVersion, specificationVersion));
+                """.formatted(toReturn, specificationVersion, specificationVersion, specificationVersion));
     }
     private static Path java(Path home, String script) throws IOException {
         Path java = Files.createDirectories(home.resolve("bin")).resolve("java");

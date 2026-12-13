@@ -35,8 +35,6 @@ import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
 import io.codiqo.submit.outcome.CompileFailure;
-import io.github.classgraph.ClassGraph;
-import io.github.classgraph.ScanResult;
 
 /**
  * The commit's build as Gradle ran it: Gradle builds and tests the commit before the analysis worker starts, so every
@@ -175,12 +173,7 @@ public final class GradleCommitBuild implements CommitBuild {
             args.getProjects().add(wrapper);
         }
 
-        ClassGraph classGraph = new ClassGraph().enableAllInfo();
-        jars.forEach(classGraph::overrideClasspath);
-        classGraph.enableSystemJarsAndModules();
-        ScanResult scanResult = classGraph.scan();
-
-        ClassGraphSpec graphSpec = new ClassGraphWrapper(scanResult);
+        ClassGraphSpec graphSpec = ClassGraphWrapper.scan(jars);
         args.getProjects().forEach(spec -> {
             if (spec instanceof GradleProjectWrapper wrapper) {
                 wrapper.setScan(graphSpec);
