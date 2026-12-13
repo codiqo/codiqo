@@ -12,6 +12,14 @@
     <packaging>jar</packaging>
     <name>Codiqo Test Agent</name>
     <description>Java agent codiqo attaches to the analysed project's test JVMs: it writes JaCoCo's coverage while the tests run and records where the test threads are, so a test JVM killed by its timeout still leaves both behind.</description>
+    <properties>
+        <!-- runs inside the analysed project's test JVMs (attached as -javaagent), which runs on the project's JDK rather than
+             on codiqo's: a class file newer than that JDK fails to load there ("Unsupported class file major
+             version"), so this module, and every dependency it carries there, stays on the oldest Java codiqo supports
+             for a project's build -->
+        <maven.compiler.release>21</maven.compiler.release>
+        <codiqo.dependencyBytecodeCheck.skip>false</codiqo.dependencyBytecodeCheck.skip>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>org.junit.jupiter</groupId>

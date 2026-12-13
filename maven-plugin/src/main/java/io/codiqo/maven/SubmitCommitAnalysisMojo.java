@@ -121,9 +121,10 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
     /**
      * The commit is admitted from the developer's repository, before anything is cloned, built or paid for; the halt
      * check in it resolves the member's login while the developer is at the terminal, where a browser login opened
-     * later would go unnoticed. A JDK the language server cannot start on fails the run after that and before the
-     * commit's run, so it halts nothing: it is the machine's to fix, and the next scheduled run fails the same cheap way
-     * until it is. A commit excluded before needs no language server, so it is excluded whatever the JDK.
+     * later would go unnoticed. A JDK the language server cannot start on, or a codiqo.javaHome the fork cannot build
+     * on, fails the run after that and before the commit's run, so it halts nothing: it is the machine's to fix, and the
+     * next scheduled run fails the same cheap way until it is. A commit excluded before needs neither, so it is excluded
+     * whatever the JDK.
      */
     @Override
     protected void doExecute(RunArgs args) throws Exception {
@@ -141,6 +142,9 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
                         args.getCommitId(), CommitExclusions.creditedAuthorEmail(args)));
             }
             DefaultLanguageProcessors.requireRuntime(args);
+            if (Objects.nonNull(args.getJavaHome())) {
+                Maven.requireForkJdk(args.getJavaHome());
+            }
 
             /** the run fails with the failure; a halt is already recorded, and the clone already removed */
             if (commit.run() instanceof CommitOutcome.Failed failed) {
@@ -301,6 +305,9 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
 
             buildingRequest = Maven.buildingRequest(mavenSession);
             Maven.pinMultiModuleProjectDirectory(buildingRequest, args.getGit().getWorkTree());
+            if (Objects.nonNull(args.getJavaHome())) {
+                Maven.pinJdk(buildingRequest, args.getJavaHome());
+            }
             if (Objects.nonNull(args.getTimeMachineTargetOffset())) {
                 Maven.isolateRepositorySession(buildingRequest);
             }

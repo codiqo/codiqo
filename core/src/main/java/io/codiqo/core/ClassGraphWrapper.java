@@ -1,6 +1,8 @@
 package io.codiqo.core;
 
+import java.net.URI;
 import java.net.URL;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -8,6 +10,7 @@ import java.util.Objects;
 import com.google.common.collect.Maps;
 
 import io.codiqo.api.ClassGraphSpec;
+import io.github.classgraph.ClassGraph;
 import io.github.classgraph.ClassInfo;
 import io.github.classgraph.ClassInfoList;
 import io.github.classgraph.MethodInfo;
@@ -47,23 +50,23 @@ public class ClassGraphWrapper implements ClassGraphSpec {
     }
     @Override
     public ClassInfoList interfaces(String fqn) {
-        return scan.getInterfaces(fqn);
+        return scan.getAllSuperinterfaces(fqn);
     }
     @Override
     public ClassInfoList classesImplementing(String fqn) {
-        return scan.getClassesImplementing(fqn);
+        return scan.getAllClassesImplementing(fqn);
     }
     @Override
     public ClassInfoList superclasses(String fqn) {
-        return scan.getSuperclasses(fqn);
+        return scan.getAllSuperclasses(fqn);
     }
     @Override
     public ClassInfoList subclasses(String fqn) {
-        return scan.getSubclasses(fqn);
+        return scan.getAllSubclasses(fqn);
     }
     @Override
     public ClassInfoList annotationsOnClass(String fqn) {
-        return scan.getAnnotationsOnClass(fqn);
+        return scan.getAllAnnotationsOnClass(fqn);
     }
     @Override
     public ClassInfoList classesWithAnnotation(String fqn) {
@@ -89,6 +92,28 @@ public class ClassGraphWrapper implements ClassGraphSpec {
     public void close() throws Exception {
         scan.close();
     }
+    /**
+     * Scans the given classpath entries together with the JDK's own jars and modules. ClassGraph 6 scans nothing it is
+     * not told to and turns on no information as a side effect of another option, so every kind of information the
+     * {@link ClassGraphSpec} queries read is named here: classes, methods and constructors with their descriptors
+     * (invocation enrichment), fields and annotations (the annotation queries), private members included, since a call
+     * to a private method is enriched like any other. The JDK's classes are scanned rather than only read as external
+     * classes, which ClassGraph 6 leaves out of every query result.
+     */
+    public static ClassGraphWrapper scan(Collection<URI> classpath) {
+        ClassGraph classGraph = new ClassGraph()
+                .enableClassInfo()
+                .enableMethodInfo()
+                .enableFieldInfo()
+                .enableAnnotationInfo()
+                .ignoreClassVisibility()
+                .ignoreMethodVisibility()
+                .ignoreFieldVisibility()
+                .enableSystemJars()
+                .enableSystemModules();
+        classpath.forEach(classGraph::enableClasspathEntries);
+        return new ClassGraphWrapper(classGraph.scan());
+    }
     private static Map<MethodKey, MethodEntry> loadMethods(ClassInfo info) {
         return buildEntries(info.getMethodInfo());
     }
@@ -98,8 +123,8 @@ public class ClassGraphWrapper implements ClassGraphSpec {
     private static Map<MethodKey, MethodEntry> buildEntries(Iterable<MethodInfo> methodInfos) {
         Map<MethodKey, MethodEntry> toReturn = Maps.newHashMap();
         for (MethodInfo method : methodInfos) {
-            String descriptor = method.getTypeDescriptorStr();
-            toReturn.put(new MethodKey(method.getName(), descriptor), new MethodEntry(descriptor, method.getTypeSignatureStr()));
+            String descriptor = method.getTypeDescriptorString();
+            toReturn.put(new MethodKey(method.getName(), descriptor), new MethodEntry(descriptor, method.getTypeSignatureString()));
         }
         return toReturn;
     }

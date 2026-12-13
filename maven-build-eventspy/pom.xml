@@ -12,6 +12,14 @@
     <packaging>jar</packaging>
     <name>Codiqo Maven Build EventSpy Extension</name>
     <description>Maven core extension that records structured build failures (failing module, goal, and exception) from the codiqo-forked build to a report file the plugin reads back as the exclusion detail, and turns Error Prone's errors into warnings in that build.</description>
+    <properties>
+        <!-- runs inside the analysed project's forked Maven build (a core extension), which runs on the project's JDK rather than
+             on codiqo's: a class file newer than that JDK fails to load there ("Unsupported class file major
+             version"), so this module, and every dependency it carries there, stays on the oldest Java codiqo supports
+             for a project's build -->
+        <maven.compiler.release>21</maven.compiler.release>
+        <codiqo.dependencyBytecodeCheck.skip>false</codiqo.dependencyBytecodeCheck.skip>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>org.apache.commons</groupId>
