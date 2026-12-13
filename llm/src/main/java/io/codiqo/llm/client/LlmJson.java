@@ -49,19 +49,20 @@ public class LlmJson {
         return ANSWER_MAPPER.readValue(jsonObject(raw), type);
     }
     /**
-     * The JSON object inside a model's answer: the largest structure Jackson reads from any opening brace, read one value
-     * deep and no further. A markdown fence and prose before or after the object do not matter (coordinators routinely
-     * open with "All 7 reviewers reported..."), and neither does a brace in that prose ({@code if (x) { return; }}, before
-     * 59 of 1,645 answers in a week of reviews) or a whole object quoted from the reviewed code ({@code {"mcpServers": {}}},
-     * before 2 of them): each is smaller than the answer. The objects nested in one that was read are not tried.
+     * The JSON object inside a model's answer: the largest structure Jackson reads from any opening brace, read one
+     * value deep and no further. The JSON completion calls ask for a JSON object through the response format
+     * ({@link JsonCompletionClient}), and this reader does not rely on the model honouring it: a markdown fence and
+     * prose before or after the object do not matter, and neither does a brace in that prose
+     * ({@code if (x) { return; }}) or a whole object quoted in it ({@code {"mcpServers": {}}}), each being smaller than
+     * the answer. The objects nested in one that was read are not tried.
      *
      * <p>
-     * When the largest structure is one Jackson could not read, the answer is broken, and it is returned from its opening
-     * brace so the caller's read fails with Jackson's error at the real fault: a reviewer once wrote
-     * {@code {"file":"file":...}} in one of its labels, and taking the next label for the answer failed the review for a
-     * missing {@code unitLabels} field instead. Size is measured up to the fault, so an answer that breaks before most of
-     * its text cannot be told from a fragment, and one of its nested objects is taken; that read then fails on a missing
-     * field. Text with no brace is returned as it is.
+     * When the largest structure is one Jackson could not read, the answer is broken, and it is returned from its
+     * opening brace so the caller's read fails with Jackson's error at the real fault ({@code {"file":"file":...}}):
+     * taking one of its nested objects for the answer instead would fail the read on a missing field, away from the
+     * fault. Size is measured up to the fault, so an answer that breaks before most of its text cannot be told from a
+     * fragment, and one of its nested objects is taken; that read then fails on a missing field. Text with no brace is
+     * returned as it is.
      */
     private static String jsonObject(String raw) {
         String text = raw.strip();

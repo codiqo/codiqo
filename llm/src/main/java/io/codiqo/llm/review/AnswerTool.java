@@ -32,7 +32,7 @@ public enum AnswerTool {
     LABELS("submit_labels", "Submits one label per listed code unit. This call is your answer: it is read from its arguments only."),
     TRIAGE("submit_triage", "Submits one verdict per listed static-analysis finding. This call is your answer: it is read from its arguments only.");
 
-    /** what a reviewer is asked to report a defect with; LOW is the scoring prompt's, never asked of the review */
+    /** the confidences the bug shape defines for a reported defect; LOW stays out, as a reviewer reports no guess */
     public static final EnumSet<LlmScoringResponse.Confidence> REPORTED_CONFIDENCE = EnumSet.of(LlmScoringResponse.Confidence.HIGH, LlmScoringResponse.Confidence.MEDIUM);
     /** the bug lists of a review and of the coordinator's answer, by severity: both carry the same bug schema */
     public static final List<String> SEVERITIES = List.of("blocking", "major", "minor");
