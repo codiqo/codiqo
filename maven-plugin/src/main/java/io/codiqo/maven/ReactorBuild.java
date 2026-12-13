@@ -13,6 +13,7 @@ import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
 
 import io.codiqo.maven.eventspy.CompileReport;
+import io.codiqo.submit.outcome.ModuleBuild;
 import lombok.Value;
 import lombok.experimental.UtilityClass;
 
@@ -40,7 +41,7 @@ public class ReactorBuild {
                     properties.getProperty(key(index, CompileReport.PACKAGING)),
                     list(properties.getProperty(key(index, CompileReport.INPUTS))),
                     list(properties.getProperty(key(index, CompileReport.DOWNSTREAM))),
-                    Result.valueOf(properties.getProperty(key(index, CompileReport.RESULT))),
+                    ModuleBuild.Result.valueOf(properties.getProperty(key(index, CompileReport.RESULT))),
                     properties.getProperty(key(index, CompileReport.COMPILER_MESSAGES))));
         }
         return toReturn;
@@ -64,15 +65,7 @@ public class ReactorBuild {
         String packaging;
         List<String> inputs;
         List<String> downstream;
-        Result result;
+        ModuleBuild.Result result;
         String compilerMessages;
-    }
-
-    /** the event spy's results by name; UNCHECKED built without its compiler being able to fail */
-    public enum Result {
-        SUCCEEDED,
-        UNCHECKED,
-        FAILED,
-        NOT_BUILT
     }
 }

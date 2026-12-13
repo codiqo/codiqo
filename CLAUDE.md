@@ -83,7 +83,8 @@ analysis side must never rebuild one path from another.
   `reportsDirectory`, for one) cannot be overridden with `-D`, so the configured value is the only source of truth.
 - **Gradle:** read the task or extension that owns the answer — `test.getReports().getJunitXml().getOutputLocation()`,
   `sourceSet.getJava().getClassesDirectory()` — in `GradleModelCollector`, and carry it across the process boundary in
-  `ModuleData`.
+  `ModuleData`; how each project built, which a failed build's compile errors are read from, is read in `ModuleBuilds`
+  and carried in `ModuleBuildData`.
 - If codiqo depends on a build setting being enabled, pin it where codiqo already owns the task (`ownJacoco`,
   `ownTestExecution`) instead of hoping the project left it alone.
 
@@ -1603,7 +1604,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   under that category. A review that failed on the provider or on Codiqo's side halts the project, as on any commit.
   A failed compile run carries its compile errors (`compileErrors`: the file relative to the repository, line, column
   and javac's text with the lines it prints below it), from the first, commit-faithful attempt; a later rung's timeout
-  keeps them, and a fork that timed out, the test run and Gradle send none. `CompileReportEventSpy` (in the
+  keeps them, and a fork that timed out and the test run send none (Gradle's are below). `CompileReportEventSpy` (in the
   always-injected eventspy jar) writes `CompileReport`: each reactor module by `groupId:artifactId:version`, its base
   directory and packaging, the paths its build reads, the modules that can see it and its result. The paths are its
   source roots and resource directories, read when the session starts and again once it built (both kept: a module the
@@ -1627,8 +1628,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   plugin's list can be the warnings). The report is moved into place whole. The plugin reads the report with
   `ReactorBuild`, its own reader: it may use only the constants of an injected jar (eventspy, coverage, surefire, time
   machine), which are `provided` and so absent from its class path at run time, and `InjectedJarsTest` reads its
-  bytecode to keep it so (the unit tests see provided jars and pass either way). `CompilerErrors.checked` sends the
-  lists when every failed module failed on errors it can place in the work tree (a file javac names that is no path
+  bytecode to keep it so (the unit tests see provided jars and pass either way). `CompileFailures.checked` (in
+  `submit`, which `CompilerErrors` and `GradleCommitBuild` both call with their own reader) sends the lists when every
+  failed module failed on errors it can place in the work tree (a file javac names that is no path
   here, `/C:/…` on Windows, leaves them unsent), the commit that broke the build included, since a later commit's are
   compared with them, and `changesCompiled` when every module that can see a file the commit changed built, with every
   module that can see it or reads a path inside its directory (a sibling's `target/generated-sources`); a `pom` or
@@ -1637,8 +1639,57 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   a pom module can bind a compiler. The modules that see a file are those of the deepest module directory holding it
   and those reading it from outside their own; every module for a file no nested module holds (`.mvn/`,
   `lombok.config`, a shared generator input) or one of a `pom` or `bom` module (a BOM, a parent); a rename on both of
-  its paths. An input with no real path (a symbolic link loop) reads the whole work tree, never halts. Three routes
-  stay open by decision: a symbolic link among a module's inputs or inside a source root (a change to the link or to
+  its paths. An input with no real path (a symbolic link loop) reads the whole work tree, never halts. On Gradle,
+  `ModuleBuilds` reads each project when the task graph is ready, if the run tolerates a failed build
+  (`skipOnBuildFailure`, as Maven reads its errors only then): its directory, the source directories of every source
+  set the build compiles, every task Gradle says builds the source set's classes being scheduled, and the projects
+  whose tasks depend on its own tasks, its downstream as Maven's reactor graph's are. Each directory of a source set
+  the build does not compile, an `integrationTest` that `test` leaves out, a dependency's tests or one whose
+  `compileKotlin` was excluded, is a module of its own that was never built, whose real path, like an input's, counts
+  as the whole work tree when it cannot be read; each included build (`includeBuild`, a `pluginManagement` one too) is
+  a module that configures every project, since its plugins apply wherever it lies and its classes are no script a
+  name can tell; a project or an outcome that cannot be read leaves the build without compile errors, never fails it.
+  Once the analysis runs, it reads how each project's tasks ended and the other projects' files its tasks that ran
+  declared as inputs (a generator reading a sibling's API specification, as Maven's report lists a plugin's inputs): a
+  directory holding other projects, the root read whole, stands for itself, as does any other directory and a file
+  directly in its project's directory; a deeper file stands for its directory, so a deletion is still seen; files
+  under a build directory, outside every project, or of a project with subprojects or an included build (seen by every
+  project already) are left out; a task whose inputs cannot be read reads the whole build. Each input is placed by
+  walking its own ancestors, since a large build's tasks declare thousands of files. Any failed task makes a project
+  `FAILED` (Test tasks aside, and codiqo's own JaCoCo reports and aggregated test report; a Checkstyle violation
+  counts, since the build then did not fail on compile errors alone). Of the tasks that build code (those that build
+  its compiled source sets' classes, compileKotlin as much as compileJava, any other JVM compile task it schedules,
+  and in every project any task with work of its own that is no report, verification, copy, archive, Delete or Javadoc
+  and waits for no test run: a frontend build, a protoc Exec, a Kotlin Multiplatform compilation), none or one that
+  never ran (under `--continue`, one whose dependency failed) makes it `NOT_BUILT`, and one with `failOnError` off
+  (Java, Groovy, Scala), or one that takes a source tree skipped by a condition or its switch, `UNCHECKED` (one that
+  ran with nothing to recompile counts as checked, and a helper with no source tree, Kotlin's
+  `checkKotlinGradlePluginConfigurationErrors`, is skipped on every healthy build and does not count), as is a project
+  with a JVM compile task the build does not schedule and no source set owns (an Android variant left out), whose code
+  no directory names. A test run and what waits for it (`check`, `build`, a coverage upload) do not count, since the
+  tests can hit codiqo's timeout while the code compiled. A project that schedules none of them, leaves no JVM compile
+  task out and was configured (the root, a report aggregate, a distribution, a java-platform, a Java project the build
+  does not reach, whose source directories are modules of their own) compiles nothing of its own; an Android module
+  the build does not reach, or a project configure-on-demand left unconfigured, was not built. One with a task of
+  unknown kind that never ran counts as not built: a root task with an action of its own, or a Docker image packing a
+  jar, keeps every project it builds on from being held while a project fails, which loses holds but holds nothing
+  wrongly. The files of a project with subprojects, which it configures, are seen by every project
+  (`ModuleBuild.parent`, as a pom module's are). So is every Gradle build file `FileKinds` names and every `.toml`
+  file wherever it lies (`GradleCommitBuild.isBuildLogic`; a `Cargo.toml` as well, which only costs its commit the
+  hold): a leaf project's script can configure any project, and Gradle names neither the scripts it applied nor the
+  catalogs it read. A failed JavaCompile's `CompilationFailedException` carries javac's whole output on the Gradle
+  releases that print it in the failure (8.14.1 and 9.9.3 do, 8.9 only points at the console), which
+  `JavaCompileOutput` reads, warnings, notes and blank lines left out, the source line and its caret dropped, and the
+  error count checked against the errors read (Gradle counts none past `-Xmaxerrs`, as under Maven); any other
+  failure, a classpath that did not resolve included, sends none. Not seen: a task that reads a sibling's file it does
+  not declare as an input; a build step that takes no source tree and was skipped by its own condition (a frontend
+  build behind an `onlyIf`); a Kotlin Multiplatform target the build leaves out, whose KotlinCompile is no
+  AbstractCompile and whose source sets are Kotlin's own; a task that never ran (its own dependency failed), whose
+  inputs are not asked, since resolving them from the analysis would resolve other projects' configurations, which
+  Gradle refuses or warns about and which can start a download; and one that reaches a sibling's task only through an
+  artifact transform (`TaskExecutionGraph.getDependencies` lists only the task nodes right before a task; a JVM
+  compile task reads its classpath directly). Three routes stay open by decision: a symbolic link among a module's
+  inputs or inside a source root (a change to the link or to
   the files behind it may reach a module that does not count as reading them), a pom module the build never reached
   that binds any compiler, and a third-party compiler that passes despite errors (AspectJ's `proceedOnError`); each
   only holds a commit that should have been scored as its own broken build, and the hold can be excluded. A failed

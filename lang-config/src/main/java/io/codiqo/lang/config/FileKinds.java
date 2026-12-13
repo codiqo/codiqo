@@ -36,6 +36,20 @@ public class FileKinds {
     public static final SourceLanguage JAVA = new SourceLanguage("java", List.of("java"));
 
     private static final IneffectiveLineFilter C_STYLE_WITH_IMPORTS = new IneffectiveLineFilter(CommentSyntax.C_STYLE, IneffectiveLineFilter.IMPORT_PREFIX);
+    private static final FileKind GRADLE_SCRIPTS = FileKind.builder()
+            .extensions(List.of("gradle"))
+            .suffixes(List.of(".gradle.kts"))
+            .lineFilter(new IneffectiveLineFilter(CommentSyntax.C_STYLE, null))
+            .freeFormWhitespace(true)
+            .scoredBy(Scoring.LINES)
+            .build();
+    private static final FileKind GRADLE_SETTINGS = FileKind.builder()
+            .names(List.of("gradle.properties", "gradle-wrapper.properties"))
+            .suffixes(List.of(".versions.toml"))
+            .lineFilter(new IneffectiveLineFilter(CommentSyntax.HASH, null))
+            .scoredBy(Scoring.LINES)
+            .build();
+    private static final List<FileKind> GRADLE_BUILD_FILES = List.of(GRADLE_SCRIPTS, GRADLE_SETTINGS);
     private static final List<FileKind> KINDS = List.of(
             FileKind.builder()
                     .language(JAVA)
@@ -54,19 +68,8 @@ public class FileKinds {
                     .lineFilter(C_STYLE_WITH_IMPORTS)
                     .scoredBy(Scoring.LINES)
                     .build(),
-            FileKind.builder()
-                    .extensions(List.of("gradle"))
-                    .suffixes(List.of(".gradle.kts"))
-                    .lineFilter(new IneffectiveLineFilter(CommentSyntax.C_STYLE, null))
-                    .freeFormWhitespace(true)
-                    .scoredBy(Scoring.LINES)
-                    .build(),
-            FileKind.builder()
-                    .names(List.of("gradle.properties", "gradle-wrapper.properties"))
-                    .suffixes(List.of(".versions.toml"))
-                    .lineFilter(new IneffectiveLineFilter(CommentSyntax.HASH, null))
-                    .scoredBy(Scoring.LINES)
-                    .build(),
+            GRADLE_SCRIPTS,
+            GRADLE_SETTINGS,
             notRead(new SourceLanguage("kotlin", List.of("kt", "kts"))),
             notRead(new SourceLanguage("javascript", List.of("js", "jsx", "mjs", "cjs"))),
             notRead(new SourceLanguage("typescript", List.of("ts", "tsx"))),
@@ -87,6 +90,10 @@ public class FileKinds {
         String extension = FilenameUtils.getExtension(name);
         return KINDS.stream().filter(kind -> kind.isNamed(name)).findFirst()
                 .or(() -> KINDS.stream().filter(kind -> kind.getExtensions().contains(extension)).findFirst());
+    }
+    /** Whether the file is one of Gradle's own: a script, its properties or a version catalog named as Gradle names one. */
+    public boolean isGradleBuildFile(String path) {
+        return of(path).filter(GRADLE_BUILD_FILES::contains).isPresent();
     }
     /** The row of the language a file carries on the wire, compared without regard to case. */
     public Optional<FileKind> ofLanguage(String wireValue) {

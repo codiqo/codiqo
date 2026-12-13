@@ -24,6 +24,7 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.submit.outcome.CompileFailure;
+import io.codiqo.submit.outcome.ModuleBuild;
 
 class CompilerErrorsTest {
     private static final String API = "api/src/main/java/demo/api/Api.java";
@@ -126,7 +127,7 @@ class CompilerErrorsTest {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
         modules.add(new ReactorBuild.Module("demo:twin:1", workTree.resolve("twin").toString(), "jar",
-                List.of(workTree.resolve("twin/../other/src/main/java").toString()), List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+                List.of(workTree.resolve("twin/../other/src/main/java").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()));
     }
@@ -134,7 +135,7 @@ class CompilerErrorsTest {
     void aModuleSharingTheChangedModulesDirectorySeesIt() throws IOException, GitAPIException {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
-        modules.add(module("demo:other-jakarta:1", "other", "jar", List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+        modules.add(module("demo:other-jakarta:1", "other", "jar", List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()));
     }
@@ -153,7 +154,7 @@ class CompilerErrorsTest {
         write("other/src/main/resources/openapi.yaml", "openapi: 3.1.0");
         List<ReactorBuild.Module> modules = modules();
         modules.add(new ReactorBuild.Module("demo:client:1", workTree.resolve("twin").toString(), "jar",
-                List.of(workTree.resolve("other/src/main/resources").toString()), List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+                List.of(workTree.resolve("other/src/main/resources").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()), "a generator of a module the build never reached reads its sibling's spec");
     }
@@ -163,7 +164,7 @@ class CompilerErrorsTest {
         write("other/src/main/resources/openapi.yaml", "openapi: 3.1.0");
         List<ReactorBuild.Module> modules = modules();
         modules.add(new ReactorBuild.Module("demo:client:1", workTree.resolve("twin").toString(), "jar",
-                List.of(workTree.resolve("other/target/generated-sources/openapi").toString()), List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+                List.of(workTree.resolve("other/target/generated-sources/openapi").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()));
     }
@@ -172,7 +173,7 @@ class CompilerErrorsTest {
     void aBomPackagedAsBomIsSeenByEveryModule() throws IOException, GitAPIException {
         write("bom/pom.xml", "<project><!-- a managed version --></project>");
         List<ReactorBuild.Module> modules = modules();
-        modules.set(5, module("demo:bom:1", "bom", "bom", List.of(), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+        modules.set(5, module("demo:bom:1", "bom", "bom", List.of(), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()));
     }
@@ -181,8 +182,8 @@ class CompilerErrorsTest {
     void aPomModuleThatWasNotBuiltHidesNothing() throws IOException, GitAPIException {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
-        modules.set(2, module("demo:other:1", "other", "jar", List.of("demo:coverage:1"), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
-        modules.add(module("demo:coverage:1", "coverage", "pom", List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+        modules.set(2, module("demo:other:1", "other", "jar", List.of("demo:coverage:1"), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+        modules.add(module("demo:coverage:1", "coverage", "pom", List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(new CompileFailure(List.of(error(API, 5, 16, MISSING_SYMBOL)), true), checked(modules, commit()));
     }
@@ -199,16 +200,16 @@ class CompilerErrorsTest {
         String failed = workTree.resolve("gen/src/main/java/demo/gen/Gen.java") + ":[1,7] " + TYPES + StringUtils.LF;
 
         List<ReactorBuild.Module> withFailedPom = modules();
-        withFailedPom.set(2, module("demo:other:1", "other", "jar", List.of("demo:gen:1"), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
-        withFailedPom.add(module("demo:gen:1", "gen", "pom", List.of(), ReactorBuild.Result.FAILED, failed));
+        withFailedPom.set(2, module("demo:other:1", "other", "jar", List.of("demo:gen:1"), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+        withFailedPom.add(module("demo:gen:1", "gen", "pom", List.of(), ModuleBuild.Result.FAILED, failed));
         CompileFailure failure = checked(withFailedPom, commit);
 
         assertEquals(2, failure.getErrors().size());
         assertFalse(failure.isChangesCompiled(), "a failed pom module");
 
         List<ReactorBuild.Module> withUncheckedPom = modules();
-        withUncheckedPom.set(2, module("demo:other:1", "other", "jar", List.of("demo:gen:1"), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
-        withUncheckedPom.add(module("demo:gen:1", "gen", "pom", List.of(), ReactorBuild.Result.UNCHECKED, StringUtils.EMPTY));
+        withUncheckedPom.set(2, module("demo:other:1", "other", "jar", List.of("demo:gen:1"), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+        withUncheckedPom.add(module("demo:gen:1", "gen", "pom", List.of(), ModuleBuild.Result.UNCHECKED, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(withUncheckedPom, commit), "a pom module whose compiler could not fail");
     }
@@ -222,7 +223,7 @@ class CompilerErrorsTest {
         Files.createSymbolicLink(loop.resolve("b"), Paths.get("a"));
         List<ReactorBuild.Module> modules = modules();
         modules.add(new ReactorBuild.Module("demo:twin:1", workTree.resolve("twin").toString(), "jar",
-                List.of(loop.resolve("a/src").toString()), List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+                List.of(loop.resolve("a/src").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(new CompileFailure(List.of(error(API, 5, 16, MISSING_SYMBOL)), false), checked(modules, commit));
     }
@@ -232,7 +233,7 @@ class CompilerErrorsTest {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
         modules.add(new ReactorBuild.Module("demo:site:1", workTree.resolve("twin").toString(), "jar",
-                List.of(workTree.getRoot().toString(), elsewhere.toString()), List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY));
+                List.of(workTree.getRoot().toString(), elsewhere.toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(new CompileFailure(List.of(error(API, 5, 16, MISSING_SYMBOL)), true), checked(modules, commit()));
     }
@@ -240,7 +241,7 @@ class CompilerErrorsTest {
     void aModuleWhoseCompilerCouldNotFailDidNotCompileWhatItSees() throws IOException, GitAPIException {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
-        modules.set(2, module("demo:other:1", "other", "jar", List.of(), ReactorBuild.Result.UNCHECKED, StringUtils.EMPTY));
+        modules.set(2, module("demo:other:1", "other", "jar", List.of(), ModuleBuild.Result.UNCHECKED, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()), "failOnError=false succeeds whatever the code");
     }
@@ -248,7 +249,7 @@ class CompilerErrorsTest {
     void aModuleThatFailedOnAnythingButCompileErrorsSendsNone() throws IOException, GitAPIException {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
-        modules.set(2, module("demo:other:1", "other", "jar", List.of(), ReactorBuild.Result.FAILED, StringUtils.EMPTY));
+        modules.set(2, module("demo:other:1", "other", "jar", List.of(), ModuleBuild.Result.FAILED, StringUtils.EMPTY));
 
         assertEquals(CompileFailure.none(), checked(modules, commit()));
     }
@@ -259,14 +260,14 @@ class CompilerErrorsTest {
         String failed = workTree.resolve(API) + ":[5,16] cannot find symbol\n  symbol:   variable identity\n  location: class demo.api.Api\n";
         List<String> everyModule = List.of("demo:core:1", "demo:other:1", "demo:api:1", "demo:web:1", "demo:bom:1");
         return Lists.newArrayList(
-                module("demo:root:1", ".", "pom", everyModule, ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY),
-                module("demo:core:1", "core", "jar", List.of("demo:api:1", "demo:web:1"), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY),
-                module("demo:other:1", "other", "jar", List.of(), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY),
-                module("demo:api:1", "api", "jar", List.of("demo:web:1"), ReactorBuild.Result.FAILED, failed),
-                module("demo:web:1", "web", "jar", List.of(), ReactorBuild.Result.NOT_BUILT, StringUtils.EMPTY),
-                module("demo:bom:1", "bom", "pom", List.of(), ReactorBuild.Result.SUCCEEDED, StringUtils.EMPTY));
+                module("demo:root:1", ".", "pom", everyModule, ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY),
+                module("demo:core:1", "core", "jar", List.of("demo:api:1", "demo:web:1"), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY),
+                module("demo:other:1", "other", "jar", List.of(), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY),
+                module("demo:api:1", "api", "jar", List.of("demo:web:1"), ModuleBuild.Result.FAILED, failed),
+                module("demo:web:1", "web", "jar", List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY),
+                module("demo:bom:1", "bom", "pom", List.of(), ModuleBuild.Result.SUCCEEDED, StringUtils.EMPTY));
     }
-    private ReactorBuild.Module module(String id, String directory, String packaging, List<String> downstream, ReactorBuild.Result result,
+    private ReactorBuild.Module module(String id, String directory, String packaging, List<String> downstream, ModuleBuild.Result result,
             String messages) {
         Path basedir = workTree.resolve(directory).normalize();
         List<String> inputs = List.of(basedir.resolve("src/main/java").toString(), basedir.resolve("src/test/java").toString());

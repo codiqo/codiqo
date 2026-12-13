@@ -44,7 +44,7 @@ public sealed interface BuildVerdict permits BuildVerdict.Passed, BuildVerdict.F
     /**
      * The reason, category, detail and compile failure are what the commit's exclusion, or its degraded submission,
      * records. The compile failure is the commit's own build attempt's, with no errors when the build tool could not read
-     * them all (Gradle never does).
+     * them all ({@link CompileFailures}).
      */
     @Value
     final class Failed implements BuildVerdict {

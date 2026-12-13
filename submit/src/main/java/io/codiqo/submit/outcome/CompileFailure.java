@@ -27,7 +27,7 @@ public final class CompileFailure extends ImmutablePair<List<CompileErrorModel>,
     public boolean isChangesCompiled() {
         return getRight();
     }
-    /** a failure that tells nothing about compilation: Gradle's, a timeout, a test run, or a list that is not whole */
+    /** a failure that tells nothing about compilation: a timeout, a test run, or a list that is not whole */
     public static CompileFailure none() {
         return new CompileFailure(Lists.newArrayList(), false);
     }

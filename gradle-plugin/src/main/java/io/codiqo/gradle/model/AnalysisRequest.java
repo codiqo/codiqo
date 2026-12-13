@@ -44,6 +44,14 @@ public class AnalysisRequest implements Serializable {
     private AnalysisExcludeCategory buildFailureCategory;
     private String compilerCrash;
 
+    /**
+     * How each project of a failed build went, which the worker reads the build's compile errors from. Empty when the
+     * build passed, when the run does not tolerate a failed build ({@code skipOnBuildFailure} off), when a classpath did
+     * not resolve (a failure no compiler reported), and when the projects or their outcome could not be read, which the
+     * daemon logs.
+     */
+    private List<ModuleBuildData> moduleBuilds = Lists.newArrayList();
+
     /** hidden-source mode and its HMAC key, resolved from {@code env:VAR} in the daemon like the API key */
     private boolean sourceHidden;
     private String sourceHashKey;
