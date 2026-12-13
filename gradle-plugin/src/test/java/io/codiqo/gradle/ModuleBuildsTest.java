@@ -158,10 +158,10 @@ class ModuleBuildsTest {
     /**
      * A Checkstyle violation fails its project, and leaves the build's errors unread: the build did not fail on compile
      * errors alone, so a commit that added the violation is never held as an inherited break. A failed coverage report,
-     * which reads the tests codiqo runs and caps, fails nothing.
+     * which reads the tests codiqo runs and caps, fails nothing, as it fails no build.
      */
     @Test
-    void aFailedCheckFailsItsProjectWhileCodiqosReportsDoNot() {
+    void aFailedCheckFailsItsProjectWhileAReportOfTheTestRunsDoesNot() {
         Task compile = javaCompile(state(true, false, false, false, null), true);
         Task checkstyle = mock(Checkstyle.class);
         TaskStateInternal violations = state(true, false, false, false, new IllegalStateException("Checkstyle rule violations were found."));
@@ -325,8 +325,9 @@ class ModuleBuildsTest {
     /**
      * A build step of another kind in a JVM project, a frontend build, builds code too, and its project was not built when
      * it never ran; one that waits for a test run does not count, since it does not run when a test hits codiqo's
-     * timeout. A JVM compile task the build does not schedule and no source set owns, an Android variant the build leaves
-     * out, leaves code unchecked.
+     * timeout, and neither does one that waits for the JaCoCo report, which Gradle orders after the test without
+     * depending on it and which fails on the coverage file a killed test JVM left cut. A JVM compile task the build does
+     * not schedule and no source set owns, an Android variant the build leaves out, leaves code unchecked.
      */
     @Test
     void everyBuildStepOfAJvmProjectCounts() {
@@ -344,11 +345,17 @@ class ModuleBuildsTest {
         when(test.getState()).thenReturn(cutShort);
         in(test, web, "test");
         Task publish = in(withActions(task(state(false, false, false, false, null))), web, "publishCoverage");
+        Task report = mock(JacocoReport.class);
+        TaskStateInternal unreadable = state(true, false, false, false, new IllegalStateException("Unable to read execution data file"));
+        when(report.getState()).thenReturn(unreadable);
+        in(report, web, "jacocoTestReport");
+        Task badge = in(withActions(task(state(false, false, false, false, null))), web, "coverageBadge");
         in(compileOther, android, "compileDebugJavaWithJavac");
         Task analysis = in(task(state(false, false, false, false, null)), root, "codiqoSubmitAnalysis");
         TaskExecutionGraph graph = mock(TaskExecutionGraph.class);
-        when(graph.getAllTasks()).thenReturn(List.of(compile, npm, test, publish, compileOther, analysis));
+        when(graph.getAllTasks()).thenReturn(List.of(compile, npm, test, publish, report, badge, compileOther, analysis));
         when(graph.getDependencies(publish)).thenReturn(Set.of(test));
+        when(graph.getDependencies(badge)).thenReturn(Set.of(report));
 
         Map<String, ModuleBuildData> builds = Maps.uniqueIndex(ModuleBuilds.plan(root, graph, analysis).orElseThrow().outcome().orElseThrow(), ModuleBuildData::getId);
         assertEquals(ModuleBuild.Result.NOT_BUILT, builds.get(":web").getResult(), "its frontend build never ran");
@@ -357,7 +364,7 @@ class ModuleBuildsTest {
         TaskStateInternal ran = state(true, false, false, false, null);
         when(npm.getState()).thenReturn(ran);
         builds = Maps.uniqueIndex(ModuleBuilds.plan(root, graph, analysis).orElseThrow().outcome().orElseThrow(), ModuleBuildData::getId);
-        assertEquals(ModuleBuild.Result.SUCCEEDED, builds.get(":web").getResult(), "the coverage upload waits for the tests, and counts for nothing");
+        assertEquals(ModuleBuild.Result.SUCCEEDED, builds.get(":web").getResult(), "the coverage upload and the badge wait for the test run, and the report's failure counts for nothing");
     }
     /**
      * A project the build does not reach compiles nothing of its own only when nothing of it is left to compile: an

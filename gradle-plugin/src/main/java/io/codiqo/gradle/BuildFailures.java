@@ -20,6 +20,8 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.gradle.api.Task;
 import org.gradle.api.artifacts.ResolveException;
 import org.gradle.api.tasks.testing.Test;
+import org.gradle.api.tasks.testing.TestReport;
+import org.gradle.testing.jacoco.tasks.JacocoReportBase;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
@@ -46,6 +48,7 @@ import lombok.experimental.UtilityClass;
  * codiqo's own task timeout firing, which says nothing about whether the compiled output can be trusted (a test task that
  * times out costs coverage, and coverage is measured separately), or on a classpath that does not resolve: the
  * collector reports the test source set's, while another Test task's (an integrationTest) costs that task's coverage.
+ * So are the failures of the reports that read what those test runs left ({@link #IGNORED_FAILURES}).
  */
 @UtilityClass
 public class BuildFailures {
@@ -83,6 +86,35 @@ public class BuildFailures {
      * flatDir locations in a project that declares one, so it follows the causes beside it like any other.
      */
     private static final String VERSIONLESS_SUFFIX = ":.";
+    /**
+     * The tasks whose failure says nothing of the analysed classes: a Test task, and the reports that read what the test
+     * runs codiqo owns left behind, a JaCoCo report or verification ({@link JacocoReportBase}) and an aggregated test
+     * report ({@link TestReport}). ownJacoco points every Test task's agent at codiqo's data file, and codiqo caps each
+     * test run and each test with its timeouts. A test JVM that timeout killed leaves the data file cut inside a block,
+     * which JaCoCo's report task cannot read, while codiqo's own merge keeps everything before the cut
+     * ({@link GradleCommitBuild#mergeCoverageParts}; a file of which nothing at all can be read fails the run, as
+     * {@code JacocoExecFiles} does on Maven); it leaves the Test task's binary results incomplete for the
+     * aggregated report; and a coverage gate in a report task's own doLast holds codiqo's capped coverage to the
+     * project's thresholds, as a JacocoCoverageVerification would, which the analysis build skips
+     * ({@link CodiqoGradlePlugin#skipCoverageVerification}). The analysis reads none of these reports: it merges the
+     * coverage itself. Counted, such a failure sent a commit whose classes compiled down as its author's broken build,
+     * with the degraded penalties and a blocking alert, while the Maven fork, which never runs the project's
+     * jacoco-maven-plugin, scores the same commit as usual, holding it when its test run was cut short.
+     *
+     * <p>
+     * A report is ignored whatever made it fail, a report the author's commit misconfigured included: the Maven fork,
+     * which runs no project report, does not see that failure either. Only Gradle's own report types are matched: a
+     * plugin's report of another type (Kover's, the Android plugin's coverage report) still counts.
+     *
+     * <p>
+     * Under {@code --continue} Gradle still skips every task that depends on one of them, as a Test task that hit
+     * codiqo's timeout skips its dependents alike, and {@link ModuleBuilds} counts no task with work of its own that
+     * waits for one of them as a task that builds code, JVM compile tasks aside ({@link #readsTheTestRuns}). A task that finalizes a failed report, and then fails for want
+     * of the report, still counts: Gradle runs it after the report, and which tasks finalize which can be read safely only
+     * while the task graph is being prepared, since resolving a finalizer of another project from a running task waits
+     * on a lock the running build holds.
+     */
+    private static final List<Class<? extends Task>> IGNORED_FAILURES = List.of(Test.class, JacocoReportBase.class, TestReport.class);
     private static final String GROUPLESS_PREFIX = NOT_FOUND_MESSAGE + " :";
     private static final Pattern REMOTE_URL = Pattern.compile("https?://\\S+");
 
@@ -144,11 +176,22 @@ public class BuildFailures {
         }
         return Optional.empty();
     }
-    private static boolean countsAgainstTheBuild(Task task) {
-        if (task instanceof Test) {
-            return false;
-        }
-        return Objects.nonNull(task.getState().getFailure());
+    /**
+     * Whether the task failed in a way that makes the analysed classes untrustworthy: it failed, and is none of the tasks
+     * whose failure says nothing of them ({@link #IGNORED_FAILURES}). Each task is judged on its own, so
+     * {@link ModuleBuilds} applies the same rule to one project's tasks and the projects a build failed in always agree
+     * with whether it failed.
+     */
+    public static boolean countsAgainstTheBuild(Task task) {
+        return BooleanUtils.and(new boolean[] { Objects.nonNull(task.getState().getFailure()), BooleanUtils.negate(readsTheTestRuns(task)) });
+    }
+    /**
+     * Whether the task is one whose failure says nothing of the analysed classes ({@link #IGNORED_FAILURES}): a test run
+     * or a report that reads one. {@link ModuleBuilds} counts no task with work of its own that waits for one as a task
+     * that builds code, JVM compile tasks aside.
+     */
+    public static boolean readsTheTestRuns(Task task) {
+        return IGNORED_FAILURES.stream().anyMatch(type -> type.isInstance(task));
     }
     /**
      * Whether one failure is the environment's: every part of it, judged on its own, except the parts that report a

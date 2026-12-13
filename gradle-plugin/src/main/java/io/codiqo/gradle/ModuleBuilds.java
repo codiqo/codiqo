@@ -85,12 +85,6 @@ public final class ModuleBuilds {
      */
     private static final List<Class<?>> COMPILES_NOTHING = List.of(Reporting.class, JacocoReportBase.class, TestReport.class, VerificationTask.class,
             AbstractCopyTask.class, Delete.class, Javadoc.class);
-    /**
-     * The tasks whose failure is codiqo's own doing: JaCoCo's report and coverage verification, and an aggregated test
-     * report, which read the tests codiqo runs and caps with a timeout. Any other task that failed, a Checkstyle
-     * violation included, means the build did not fail on compile errors alone.
-     */
-    private static final List<Class<?>> CODIQO_REPORTS = List.of(JacocoReportBase.class, TestReport.class);
 
     private final List<Planned> projects;
     private final Path rootDirectory;
@@ -228,7 +222,7 @@ public final class ModuleBuilds {
         }
     }
     /**
-     * FAILED when a task failed, codiqo's own reports aside; NOT_BUILT when the project has no task that compiles, or one
+     * FAILED when a task failed in a way that counts against the build ({@link BuildFailures#countsAgainstTheBuild}); NOT_BUILT when the project has no task that compiles, or one
      * of them never ran, as a task whose dependency failed does not under {@code --continue}; UNCHECKED when a
      * compilation could not fail.
      *
@@ -240,8 +234,9 @@ public final class ModuleBuilds {
      * schedules (one a build script registers over a directory no source set holds); in every project they are also every
      * task that has work of its own, may compile ({@link #COMPILES_NOTHING}) and waits for no test run (a frontend build
      * or a protoc Exec in a JVM project, a Kotlin Multiplatform project's KotlinCompile, which is no AbstractCompile),
-     * since what such a task builds is not known. A project with none compiles nothing of its own. A failure of any task counts, whichever it was, but codiqo's own reports ({@link #CODIQO_REPORTS}): the build
-     * then did not fail on compile errors alone.
+     * since what such a task builds is not known. A project with none compiles nothing of its own. A failure of any task counts, whichever it was, by the rule that decides
+     * whether the build failed at all, which leaves out the reports reading codiqo's test runs: the build then did not
+     * fail on compile errors alone.
      *
      * @param compiling the project's tasks that compile
      */
@@ -259,8 +254,8 @@ public final class ModuleBuilds {
         return ModuleBuild.Result.SUCCEEDED;
     }
     /**
-     * The message of each failed task's CompilationFailedException, or none when a task failed in any other way, codiqo's
-     * own reports aside. Each is a JavaCompile's, which carries javac's whole output on the Gradle releases that print it in the
+     * The message of each failed task's CompilationFailedException, or none when a task failed in any other way that
+     * counts against the build. Each is a JavaCompile's, which carries javac's whole output on the Gradle releases that print it in the
      * build's failure ({@link JavaCompileOutput}); another compiler's failure, or a JavaCompile that failed before javac
      * ran (an annotation processor that could not be found), leaves the project's errors unread.
      */
@@ -319,13 +314,16 @@ public final class ModuleBuilds {
         }
 
         /**
-         * The tasks that wait for a test run, a Test task being among the tasks they depend on, directly or not. Such a
-         * task does not run when a test hits codiqo's timeout, while the code it would build compiled, so it is no task
-         * that tells whether a project built. They are walked forward from the tests, so a long chain of tasks costs no
-         * stack.
+         * The tasks that wait for a test run, a Test task or a report that reads one ({@link BuildFailures#readsTheTestRuns})
+         * being among the tasks they depend on, directly or not. Such a task does not run when a test hits codiqo's timeout,
+         * or when the report fails on the coverage file that cut its test JVM short, while the code it would build
+         * compiled, so it is no task that tells whether a project built. The walk starts from the reports as well as from
+         * the tests: Gradle orders the default {@code jacocoTestReport} after its Test task without depending on it, so a
+         * task that depends on the report would not be reached from the test. They are walked forward, so a long chain of
+         * tasks costs no stack.
          */
         Set<Task> afterTests = Sets.newHashSet();
-        Deque<Task> waited = tasks.stream().filter(Test.class::isInstance).collect(Collectors.toCollection(Queues::newArrayDeque));
+        Deque<Task> waited = tasks.stream().filter(BuildFailures::readsTheTestRuns).collect(Collectors.toCollection(Queues::newArrayDeque));
         for (Task task = waited.poll(); Objects.nonNull(task); task = waited.poll()) {
             dependents.get(task).stream().filter(afterTests::add).forEach(waited::add);
         }
@@ -381,11 +379,9 @@ public final class ModuleBuilds {
         toReturn.addAll(uncompiled.values());
         return toReturn;
     }
-    /** the tasks that failed, codiqo's own reports aside */
+    /** the tasks that failed in a way that counts against the build */
     private static Stream<Task> failed(List<Task> tasks) {
-        return tasks.stream()
-                .filter(task -> CODIQO_REPORTS.stream().noneMatch(type -> type.isInstance(task)))
-                .filter(task -> Objects.nonNull(task.getState().getFailure()));
+        return tasks.stream().filter(BuildFailures::countsAgainstTheBuild);
     }
     /**
      * A compilation that could not fail: a compile task told not to fail on its errors, or one that takes a source tree

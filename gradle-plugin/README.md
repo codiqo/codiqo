@@ -53,6 +53,9 @@ No `jacocoTestReport` is needed. Codiqo owns coverage: each `Test` task writes
 `build/jacoco/codiqo-<task>.exec` and the analysis merges those parts into the module's `codiqo.exec`.
 In a build that runs `codiqoSubmitAnalysis`, the project's `JacocoCoverageVerification` tasks are skipped,
 since they would check codiqo's coverage against the project's thresholds; its JaCoCo reports still run.
+A JaCoCo report or an aggregated test report that fails there does not make the commit a broken build:
+they read the test runs codiqo caps, and a test JVM codiqo's timeout killed leaves a coverage file
+JaCoCo's report cannot read. Any other task that fails still does.
 
 Pick the test task(s) of the module that **owns the changed files** — changed-line coverage is
 attributed per module, so running an unrelated module's tests yields a correct but useless
