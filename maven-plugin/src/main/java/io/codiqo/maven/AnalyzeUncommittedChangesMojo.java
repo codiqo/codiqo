@@ -103,6 +103,23 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
     protected void doPrepare(RunArgs args) throws Exception {
         super.doPrepare(args);
 
+        /**
+         * codiqo.javaHome names the JDK the commit path forks each commit's build on and pins that build's models to. This
+         * goal builds nothing: it analyses the reactor Maven built on the JVM it runs on, Java 25 or newer since the
+         * plugin needs it, so a {@code <jdk>} or {@code <property>} profile that activates only on the project's own JDK
+         * is not part of its models. Building the reactor again on that JDK loses what the session holds and the POMs do
+         * not: the modules -pl and -rf selected, properties a build extension set (os-maven-plugin's
+         * os.detected.classifier), source roots a plugin added (build-helper, generators), and a dependency that failed
+         * to resolve would leave a module's classpath short without failing anything. Left set, the setting would only
+         * start the language server on that JDK, which jdt.ls 1.62 and later refuse below Java 25, so it is set aside.
+         */
+        if (Objects.nonNull(args.getJavaHome())) {
+            getLog().info(String.format("codiqo.javaHome (%s) is not used: analyze-uncommitted-changes builds nothing and analyses the modules Maven built on Java %d",
+                    args.getJavaHome(),
+                    Runtime.version().feature()));
+            args.setJavaHome(null);
+        }
+
         server = new HttpCodiqoServer(
                 apiUrl,
                 resourceUrl,
