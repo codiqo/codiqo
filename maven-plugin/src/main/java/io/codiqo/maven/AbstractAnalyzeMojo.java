@@ -1312,22 +1312,43 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             Maven.pinLocalRepository(repositorySystem, walkRequest, args.getLocalRepositoryDir());
         }
         Maven.attachReactor(walkRequest, reactor);
-        return buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, collected);
+
+        /**
+         * The root is added on its own: Sets.newHashSet(path) would take Guava's Iterable overload, since a Path iterates
+         * over its name elements, and fill the set with those instead of the root, so an entry naming the root POM
+         * (../pom.xml from a module) would build and walk the whole reactor again.
+         */
+        Set<Path> walked = Sets.newHashSet();
+        walked.add(Maven.inRealDirectory(parent.getFile()));
+        return buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, walked, collected);
     }
+    /**
+     * Walks each module POM once. The host builds these models with the host session's profiles and properties, and the
+     * fork's build with its own, so a profile the fork left inactive can be active here. A {@code <module>} entry in such
+     * a profile can name a POM already walked (a POM file that lists itself, as pom-shade.xml copies of an aggregator
+     * do), which the fork's Maven never had to reject as an aggregation cycle, and following it would recurse until the
+     * stack overflowed.
+     */
     private Optional<BuildOutcome.Skipped> buildAndCollectModules(
             MavenProject parent,
             File baseDir,
             ProjectBuildingRequest walkRequest,
             RunArgs args,
             ReactorWorkspaceReader reactor,
+            Set<Path> walked,
             Collection<MavenProject> collected) throws Exception {
         if (CollectionUtils.isEmpty(parent.getModules())) {
             collected.add(parent);
             return Optional.empty();
         }
         for (String moduleName : parent.getModules()) {
-            File modulePom = new File(new File(baseDir, moduleName), "pom.xml");
-            if (modulePom.exists()) {
+            File modulePom = Maven.modulePom(baseDir, moduleName);
+            if (modulePom.isFile() && reactor.sharesDirectory(modulePom)) {
+                getLog().warn(String.format("module %s shares its directory with another module and is left out of the analysis, with its own modules: codiqo tells modules apart by their directories", modulePom));
+            } else if (modulePom.isFile() && walked.contains(Maven.inRealDirectory(modulePom))) {
+                getLog().warn(String.format("module %s, listed again by %s, was already walked and is walked once", modulePom, parent.getFile()));
+            } else if (modulePom.isFile()) {
+                walked.add(Maven.inRealDirectory(modulePom));
                 ProjectBuildingResult moduleResult;
                 try {
                     moduleResult = TimeMachineSupport.withHostPinning(args, getLog(), () -> buildModule(modulePom, walkRequest));
@@ -1341,10 +1362,11 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
                 } else {
                     Optional<BuildOutcome.Skipped> nested = buildAndCollectModules(
                             moduleProject,
-                            new File(baseDir, moduleName),
+                            modulePom.getParentFile(),
                             walkRequest,
                             args,
                             reactor,
+                            walked,
                             collected);
                     if (nested.isPresent()) {
                         return nested;
@@ -1386,12 +1408,15 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
     private void readReactor(MavenProject parent, File baseDir, ProjectBuildingRequest request, RunArgs args, ReactorWorkspaceReader reactor) throws Exception {
         reactor.add(parent);
         for (String moduleName : parent.getModules()) {
-            File moduleDir = new File(baseDir, moduleName);
-            File modulePom = new File(moduleDir, "pom.xml");
-            if (modulePom.exists()) {
+            File modulePom = Maven.modulePom(baseDir, moduleName);
+            /**
+             * Each module POM is read once, for the reason the module walk walks each once: a profile active on the host
+             * and not in the fork can list a POM already read, the listing POM itself included.
+             */
+            if (modulePom.isFile() && reactor.addModulePom(modulePom)) {
                 try {
                     MavenProject module = TimeMachineSupport.withHostPinning(args, getLog(), () -> projectBuilder.build(modulePom, request)).getProject();
-                    readReactor(module, moduleDir, request, args, reactor);
+                    readReactor(module, modulePom.getParentFile(), request, args, reactor);
                 } catch (ProjectBuildingException err) {
                     getLog().warn(String.format("reactor module %s not readable, it resolves from the repository: %s", modulePom, err.getMessage()));
                 }
