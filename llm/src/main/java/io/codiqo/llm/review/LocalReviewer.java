@@ -89,6 +89,15 @@ public class LocalReviewer {
      */
     private final AtomicReference<LlmRelay> promptedRelay = new AtomicReference<>();
 
+    /**
+     * A review whose agents read the code through files and git alone. codiqo-backend's test of a review through its
+     * LLM proxy builds one, against the engine snapshot that was published last: a change to this signature fails that
+     * test's compilation on every backend branch the moment the snapshot is published, before a backend change could
+     * follow it.
+     */
+    public LocalReviewer(RunArgs args, ReviewEndpoint endpoint, String conventionGuidance, ReviewTags tags, List<PreviousFinding> previousFindings, List<ReviewLanguage> languages, Log log) {
+        this(args, endpoint, conventionGuidance, tags, previousFindings, languages, Optional.empty(), log);
+    }
     public LocalReviewer(
             RunArgs args,
             ReviewEndpoint endpoint,

@@ -109,6 +109,16 @@ public final class GradleCommitBuild implements CommitBuild {
         }
         return BuildVerdict.passed(Optional.empty());
     }
+    /** Gradle described every module before the analysis started, and the request carries that description */
+    @Override
+    public BuildVerdict modules() {
+        return BuildVerdict.passed(Optional.empty());
+    }
+    /** nothing to set aside: Gradle's import asks Gradle itself for the build, and the build already ran */
+    @Override
+    public AutoCloseable importable() {
+        return () -> { };
+    }
     /** the tests ran in Gradle's build; their reports are read only when the run measures coverage */
     @Override
     public BuildVerdict test() {

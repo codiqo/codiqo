@@ -38,12 +38,14 @@ import org.eclipse.lsp4j.DocumentSymbolParams;
 import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
+import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TypeDefinitionParams;
 import org.eclipse.lsp4j.WorkspaceSymbol;
 import org.eclipse.lsp4j.WorkspaceSymbolParams;
+import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.eclipse.lsp4j.services.TextDocumentService;
 import org.eclipse.lsp4j.services.WorkspaceService;
@@ -91,23 +93,44 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         this.args = Objects.requireNonNull(args);
         this.fetch = fetch;
     }
+    /**
+     * The import, then the projects the build described: those are known only once the build's tests ran (a module's
+     * coverage file among them), while the import reads only the work tree, so a build can import before its tests
+     * and the analysis reuses that import here. The caller search is limited again once the shadowing projects are
+     * gone, since the extension builds its scope from the projects present when it runs; the import's own limit is
+     * what the review's questions are answered with until then.
+     */
     @Override
     public void load() {
-        StopWatch stopWatch = StopWatch.createStarted();
         for (;;) {
             try {
-                start();
-
-                JdtLspClient c = getClient();
-                c.initialize();
-                c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                importWorkTree();
                 detachShadowingProjects();
                 limitCallerSearchesToSources();
-                stopWatch.stop();
-                log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
                 return;
             } catch (Throwable err) {
                 ExceptionUtils.wrapAndThrow(err);
+            }
+        }
+    }
+    /** starts jdt.ls and waits until it imported the work tree, once: a later call finds it imported */
+    public void importWorkTree() {
+        if (Objects.isNull(jdt)) {
+            StopWatch stopWatch = StopWatch.createStarted();
+            for (;;) {
+                try {
+                    start();
+
+                    JdtLspClient c = getClient();
+                    c.initialize();
+                    c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                    limitCallerSearchesToSources();
+                    stopWatch.stop();
+                    log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
+                    return;
+                } catch (Throwable err) {
+                    ExceptionUtils.wrapAndThrow(err);
+                }
             }
         }
     }
@@ -309,11 +332,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         DefinitionParams params = new DefinitionParams();
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
-        return service.definition(params).thenApply(either -> {
-            Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
-            Validate.isTrue(BooleanUtils.isFalse(either.isRight()));
-            return either.getLeft();
-        });
+        return locations(service.definition(params));
     }
     @Override
     public CompletableFuture<List<? extends Location>> references(Location location) {
@@ -330,11 +349,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         ImplementationParams params = new ImplementationParams();
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
-        return service.implementation(params).thenApply(either -> {
-            Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
-            Validate.isTrue(BooleanUtils.isFalse(either.isRight()));
-            return either.getLeft();
-        });
+        return locations(service.implementation(params));
     }
     @Override
     public CompletableFuture<List<? extends Location>> typeDefinition(Location location) {
@@ -403,6 +418,28 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     /**
      * a file that declares a type, so an empty symbol list can only mean the language server cannot see it
      */
+    /**
+     * The locations of a definition or implementation answer. jdt.ls answers null when nothing at the position can be
+     * searched from (a file outside every project it imported, a name the compiler did not resolve), which stays null
+     * for the caller to explain. Cancelling the answer cancels the request: lsp4j sends {@code $/cancelRequest} only for
+     * the future its endpoint returned, so a caller that stopped waiting would otherwise leave jdt.ls searching while
+     * the next questions queue behind it.
+     */
+    private static CompletableFuture<List<? extends Location>> locations(CompletableFuture<Either<List<? extends Location>, List<? extends LocationLink>>> asked) {
+        CompletableFuture<List<? extends Location>> toReturn = asked.thenApply(either -> {
+            if (Objects.isNull(either)) {
+                return null;
+            }
+            Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
+            return either.getLeft();
+        });
+        toReturn.whenComplete((answer, err) -> {
+            if (toReturn.isCancelled()) {
+                asked.cancel(true);
+            }
+        });
+        return toReturn;
+    }
     private static Optional<File> probeSourceFile(File root) throws IOException {
         try (Stream<File> files = FileUtils.streamFiles(root, true, JAVA_EXTENSION)) {
             return files.filter(file -> !TYPELESS_SOURCES.contains(file.getName())).filter(file -> FileUtils.sizeOf(file) > 0).findFirst();

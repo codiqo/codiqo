@@ -1,5 +1,6 @@
 package io.codiqo.maven;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -8,6 +9,8 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 
 import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.junit.jupiter.api.Test;
@@ -39,6 +42,29 @@ class OutOfModuleResourcesTest {
         relax();
 
         assertTrue(read(pom).contains("<directory>" + NEUTRALISED + "</directory>"), read(pom));
+    }
+    /** relaxed only while the language server imports: the tests then build the work tree from the commit's own POMs */
+    @Test
+    void closingGivesEveryRelaxedPomBackAsItWas() throws Exception {
+        Path pom = writeModulePom("core", """
+                  <build>
+                    <resources>
+                      <resource>
+                        <directory>../shared/resources</directory>
+                      </resource>
+                    </resources>
+                  </build>
+                """);
+        byte[] original = Files.readAllBytes(pom);
+        FileTime earlier = FileTime.from(Instant.parse("2026-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(pom, earlier);
+
+        try (AutoCloseable relaxed = new OutOfModuleResources(new SystemStreamLog()).relax(new File(workTree.toString()))) {
+            assertTrue(read(pom).contains("<directory>" + NEUTRALISED + "</directory>"), read(pom));
+        }
+
+        assertArrayEquals(original, Files.readAllBytes(pom));
+        assertEquals(earlier, Files.getLastModifiedTime(pom));
     }
     @Test
     void escapingDirectoryOnASingleCompactLineIsRepointedToo() throws Exception {

@@ -213,8 +213,8 @@ public class JavaLanguageSpec implements LanguageSpec {
     };
     private final IncomingCallsResolver incomingCallsResolver;
     private final JdtLspProjectImporter jdt;
-    /** set once {@link #load} imported the work tree: before that jdt.ls has no client a query could go through */
-    private final AtomicBoolean loaded = new AtomicBoolean();
+    /** set once the work tree was imported: before that jdt.ls has no client a query could go through */
+    private final AtomicBoolean imported = new AtomicBoolean();
     /**
      * One PMD registry per module, kept open until {@link #close()}. The code blocks returned by parse keep PMD AST nodes,
      * and those nodes resolve types lazily (metrics such as fan-out, generic signatures, annotation checks) against the
@@ -237,11 +237,16 @@ public class JavaLanguageSpec implements LanguageSpec {
          * and forks it; moving that work into the constructor would fork a language server on every degraded run.
          */
         jdt.load();
-        loaded.set(true);
+        imported.set(true);
+    }
+    @Override
+    public void importWorkTree() {
+        jdt.importWorkTree();
+        imported.set(true);
     }
     @Override
     public Optional<CodeNavigation> navigation() {
-        if (loaded.get()) {
+        if (imported.get()) {
             return Optional.of(new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout()));
         }
         return Optional.empty();

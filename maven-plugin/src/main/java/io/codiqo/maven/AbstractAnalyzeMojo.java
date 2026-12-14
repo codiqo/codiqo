@@ -1505,45 +1505,43 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         return hiding;
     }
     @SuppressWarnings("deprecation")
-    protected void purgeNonJavaSourceJars(RunArgs args) throws IOException {
+    protected void purgeNonJavaSourceJars(RunArgs args, Collection<MavenProject> projects) throws IOException {
         List<String> exclusions = Splitter.on(',').trimResults().omitEmptyStrings().splitToList(StringUtils.defaultString(jdtSourceExclusions));
         if (CollectionUtils.isNotEmpty(exclusions)) {
             LocalRepositoryManager localRepoManager = mavenSession.getRepositorySession().getLocalRepositoryManager();
             AtomicInteger purged = new AtomicInteger();
 
-            for (ProjectSpec prj : args.getProjects()) {
-                if (prj instanceof MavenProjectSpec mvn) {
-                    mvn.getArtifacts().keySet().forEach(artifact -> {
-                        boolean matches = exclusions.stream().anyMatch(prefix -> artifact.getGroupId().startsWith(prefix));
-                        if (matches) {
-                            for (;;) {
-                                try {
-                                    DefaultArtifact sources = new DefaultArtifact(
-                                            artifact.getGroupId(),
-                                            artifact.getArtifactId(),
-                                            SOURCES_CLASSIFIER,
-                                            JAR_EXTENSION,
-                                            artifact.getVersion());
-                                    File sourceJar = new File(
-                                            localRepoManager.getRepository().getBasedir(),
-                                            localRepoManager.getPathForLocalArtifact(sources));
-                                    if (sourceJar.exists()) {
-                                        getLog().info("purging source JAR: " + sourceJar.getAbsolutePath());
-                                        if (sourceJar.delete()) {
-                                            purged.incrementAndGet();
-                                        } else {
-                                            getLog().warn("could not delete source JAR " + sourceJar.getAbsolutePath()
-                                                    + " — the language server may hang resolving it");
-                                        }
+            for (MavenProject prj : projects) {
+                prj.getArtifacts().forEach(artifact -> {
+                    boolean matches = exclusions.stream().anyMatch(prefix -> artifact.getGroupId().startsWith(prefix));
+                    if (matches) {
+                        for (;;) {
+                            try {
+                                DefaultArtifact sources = new DefaultArtifact(
+                                        artifact.getGroupId(),
+                                        artifact.getArtifactId(),
+                                        SOURCES_CLASSIFIER,
+                                        JAR_EXTENSION,
+                                        artifact.getVersion());
+                                File sourceJar = new File(
+                                        localRepoManager.getRepository().getBasedir(),
+                                        localRepoManager.getPathForLocalArtifact(sources));
+                                if (sourceJar.exists()) {
+                                    getLog().info("purging source JAR: " + sourceJar.getAbsolutePath());
+                                    if (sourceJar.delete()) {
+                                        purged.incrementAndGet();
+                                    } else {
+                                        getLog().warn("could not delete source JAR " + sourceJar.getAbsolutePath()
+                                                + " — the language server may hang resolving it");
                                     }
-                                    return;
-                                } catch (Exception err) {
-                                    ExceptionUtils.wrapAndThrow(err);
                                 }
+                                return;
+                            } catch (Exception err) {
+                                ExceptionUtils.wrapAndThrow(err);
                             }
                         }
-                    });
-                }
+                    }
+                });
             }
 
             if (purged.get() > 0) {

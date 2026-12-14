@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -23,6 +24,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.maven.plugin.logging.Log;
 import org.w3c.dom.Document;
@@ -31,6 +33,7 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
 
+import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
 /** The resource directories of the analysis clone's POMs that the language server's import cannot map. */
@@ -64,17 +67,29 @@ public final class OutOfModuleResources {
      * <p>Only applied to the throwaway clone and only to {@code <build>} resources, which contribute no source roots,
      * dependencies or classpath entries — so nothing the analysis measures changes.
      *
-     * <p>Runs after every build attempt, never before one: an escaping {@code testResource} can still be one the
-     * build needs, and tests are where coverage comes from. The import this exists for happens later still, when the
-     * language server loads.
+     * <p>The POMs stay relaxed only while the language server imports, between the compile run and the test run:
+     * closing what this returns writes every changed POM back byte for byte, its modification time included, before
+     * the tests build the work tree again, since an escaping {@code testResource} can still be one the tests need,
+     * and tests are where coverage comes from. m2e reads the POMs when it imports and is never told that they changed
+     * back (the client watches no file for it), so the language server keeps the model it imported. A rewrite that
+     * fails part way gives back what it already changed before it throws.
      */
-    public void relax(File workTree) throws IOException {
+    public AutoCloseable relax(File workTree) throws IOException {
         Path root = workTree.toPath().normalize().toAbsolutePath();
+        Map<Path, Pair<byte[], FileTime>> originals = Maps.newLinkedHashMap();
+        AutoCloseable toReturn = () -> restore(originals);
         try (Stream<Path> poms = Files.walk(root)) {
             for (Path pom : poms.filter(path -> isBuildPom(root, path)).toList()) {
-                stripEscapingResourceDirs(root, pom);
+                Pair<byte[], FileTime> original = Pair.of(Files.readAllBytes(pom), Files.getLastModifiedTime(pom));
+                if (stripEscapingResourceDirs(root, pom)) {
+                    originals.put(pom, original);
+                }
             }
+        } catch (IOException | RuntimeException err) {
+            restore(originals);
+            throw err;
         }
+        return toReturn;
     }
     /**
      * Repoints every escaping directory at a path inside the module instead of deleting the element: m2e only needs
@@ -83,12 +98,12 @@ public final class OutOfModuleResources {
      * its namespace declaration onto {@code <scm>} and maven then rejected the file. Which values to edit still
      * comes from the DOM, so formatting cannot change the outcome.
      */
-    private void stripEscapingResourceDirs(Path workTree, Path pom) throws IOException {
+    private boolean stripEscapingResourceDirs(Path workTree, Path pom) throws IOException {
         Path moduleDir = pom.getParent().normalize().toAbsolutePath();
 
         ResourceDirScan scan = scanResourceDirs(pom, moduleDir);
         if (CollectionUtils.isEmpty(scan.getRewritable())) {
-            return;
+            return false;
         }
 
         Matcher matcher = DIRECTORY_ELEMENT.matcher(Files.readString(pom, scan.getCharset()));
@@ -110,6 +125,7 @@ public final class OutOfModuleResources {
         if (changed) {
             Files.writeString(pom, rewritten, scan.getCharset());
         }
+        return changed;
     }
     /**
      * Read-only inspection: which {@code <build>} resource directory values of this POM resolve outside the module,
@@ -185,6 +201,12 @@ public final class OutOfModuleResources {
      * A POM under a {@code src} or {@code target} segment is a test fixture or build output, not a reactor module.
      * Rewriting a fixture changes what the clone's own tests exercise, and the tests are where coverage comes from.
      */
+    private static void restore(Map<Path, Pair<byte[], FileTime>> originals) throws IOException {
+        for (Map.Entry<Path, Pair<byte[], FileTime>> pom : originals.entrySet()) {
+            Files.write(pom.getKey(), pom.getValue().getLeft());
+            Files.setLastModifiedTime(pom.getKey(), pom.getValue().getRight());
+        }
+    }
     private static boolean isBuildPom(Path root, Path candidate) {
         if (BooleanUtils.negate(POM_FILE_NAME.equals(candidate.getFileName().toString()))) {
             return false;

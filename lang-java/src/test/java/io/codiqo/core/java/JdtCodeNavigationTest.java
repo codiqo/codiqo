@@ -92,7 +92,21 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    /** one line naming {@code run} in a string, in a comment, as a parameter and as a method, in that order, and a JDK interface */
+    private static final String LEDGER = """
+            package com.example;
+
+            public class Ledger {
+                public int settle(Batch batch, int run) {
+                    String note = "run"; /* run */ int cents = run; batch.run(null);
+                    Runnable later = () -> { };
+                    return cents;
+                }
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
+    /** the lines a definition's excerpt shows above the declaration */
+    private static final int DEFINITION_CONTEXT = 3;
 
     @TempDir
     static Path root;
@@ -110,6 +124,7 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("CardRefunds.java"), CARD_REFUNDS);
         Files.writeString(pkg.resolve("Orders.java"), ORDERS);
         Files.writeString(pkg.resolve("Batch.java"), BATCH);
+        Files.writeString(pkg.resolve("Ledger.java"), LEDGER);
 
         RunArgs args = new RunArgs();
         args.setBuildTool(BuildTool.MAVEN);
@@ -172,6 +187,33 @@ class JdtCodeNavigationTest {
         assertTrue(declared.getFirst().getPlace().startsWith("java.lang.StringBuilder ("), declared.getFirst().getPlace());
         assertTrue(declared.getFirst().getExcerpt().contains("class StringBuilder"), declared.getFirst().getExcerpt());
     }
+    /** the JDK is attached without its sources, so its classes read as the compiler sees them, and a member's definition shows that member */
+    @Test
+    void aJdkMethodsDefinitionShowsTheMethod() throws Exception {
+        List<CodeReference> declared = navigation.definitions(SOURCES + "CardRefunds.java", 10, "log.append").getPlaces();
+
+        assertEquals(1, declared.size());
+        assertTrue(declared.getFirst().getPlace().startsWith("java.lang.StringBuilder ("), declared.getFirst().getPlace());
+        assertTrue(declared.getFirst().getExcerpt().lines().skip(DEFINITION_CONTEXT).findFirst().orElseThrow().contains(" append("), declared.getFirst().getExcerpt());
+    }
+    /** a name written with its qualifier is the member it qualifies, not a variable of the same name earlier on the line */
+    @Test
+    void aQualifiedNameIsTheMemberItQualifies() throws Exception {
+        assertEquals(List.of(SOURCES + "Batch.java:4"), places(navigation.definitions(SOURCES + "Ledger.java", 5, "batch.run").getPlaces()));
+    }
+    /** the binding at a word inside a string or a comment is no binding at all, so the first word in the code answers */
+    @Test
+    void aNameInAStringOrACommentIsPassedOver() throws Exception {
+        assertEquals(List.of(SOURCES + "Ledger.java:4"), places(navigation.definitions(SOURCES + "Ledger.java", 5, "run").getPlaces()));
+    }
+    /**
+     * jdt.ls lists every JDK class that implements a JDK interface as well, which no answer could list or read in time,
+     * so only the repository's own implementations are listed, a lambda among them
+     */
+    @Test
+    void aJdkInterfacesImplementationsAreTheRepositorysOwn() throws Exception {
+        assertEquals(List.of(SOURCES + "Ledger.java:6"), places(navigation.implementations(SOURCES + "Ledger.java", 6, "Runnable").getPlaces()));
+    }
     /** a type is referred to in a declaration's header and a parameter as much as in a call, which no caller search lists */
     @Test
     void aTypesReferencesAreEveryLineThatNamesIt() throws Exception {
@@ -193,10 +235,19 @@ class JdtCodeNavigationTest {
         assertEquals(5, found.getLine());
         assertEquals(List.of(SOURCES + "Refunds.java:4"), places(navigation.definitions(SOURCES + "Orders.java", 7, "refund").getPlaces()));
     }
+    /** a line counted in another version of the file can be far from the name, or past the file's end */
     @Test
-    void aSymbolThatIsNotNearTheLineIsNamedWithTheLine() {
+    void aSymbolFarFromTheLineIsFoundWhereverTheFileHoldsIt() throws Exception {
+        assertEquals(10, navigation.definitions(SOURCES + "CardRefunds.java", 1, "leftPad").getLine());
+        assertEquals(5, navigation.callers(SOURCES + "Orders.java", 60, "refund").getLine());
+    }
+    @Test
+    void aSymbolTheFileDoesNotHoldIsNamedWithTheLine() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Orders.java", 4, "leftPad"));
-        assertEquals("`leftPad` is not on line 4 of " + SOURCES + "Orders.java nor within 5 lines of it; line 4 reads: public void cancel(Refunds refunds) {", err.getMessage());
+        assertEquals("`leftPad` is nowhere in the code of " + SOURCES + "Orders.java; line 4 reads: public void cancel(Refunds refunds) {", err.getMessage());
+
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Orders.java", 60, "leftPad"));
+        assertEquals("`leftPad` is nowhere in the code of " + SOURCES + "Orders.java; it has 7 lines", err.getMessage());
     }
     @Test
     void aFileOutsideTheRepositoryIsRefused() {

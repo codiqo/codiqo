@@ -20,8 +20,14 @@ public interface LanguageSpec extends Closeable {
     /** the language as PMD knows it, which its copy-paste detection reads */
     Language lang();
     boolean supportsCpd();
+    /**
+     * Imports the work tree into the language's model of the code, which {@link #navigation} answers from. It reads only
+     * the work tree, so a build can run it before its tests, and {@link #load} then reuses the import.
+     */
+    default void importWorkTree() {}
+    /** everything the analysis asks the language: the import, unless {@link #importWorkTree} already ran, then the projects the build described */
     default void load() {}
-    /** the language's answers about its symbols, once {@link #load} imported the work tree; empty for a language without them */
+    /** the language's answers about its symbols, once the work tree was imported; empty for a language without them */
     default Optional<CodeNavigation> navigation() {
         return Optional.empty();
     }

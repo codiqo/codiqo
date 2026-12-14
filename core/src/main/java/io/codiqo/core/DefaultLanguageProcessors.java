@@ -144,6 +144,13 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
         return processors.keySet().iterator();
     }
     @Override
+    public void importWorkTree() {
+        try (ProgressStage stage = ProgressStage.start(args, "language server")) {
+            processors.keySet().forEach(LanguageSpec::importWorkTree);
+            stage.succeeded();
+        }
+    }
+    @Override
     public void load() {
         try (ProgressStage stage = ProgressStage.start(args, "language server")) {
             processors.keySet().forEach(LanguageSpec::load);

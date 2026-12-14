@@ -21,6 +21,17 @@ public interface CommitBuild {
      * review starts once it passed, or once it failed on the author.
      */
     BuildVerdict compile() throws Exception;
+    /**
+     * The model of the commit's modules, built from the build that compiled, so the language server can import the work
+     * tree before the tests run: the language server is then started once, for the review and for the analysis. A
+     * failure here is the build's, as a test run's is.
+     */
+    BuildVerdict modules() throws Exception;
+    /**
+     * Readies the work tree for the language server's import until closed: what the import cannot read is set aside
+     * while it imports, and given back before the tests build the work tree again.
+     */
+    AutoCloseable importable() throws Exception;
     /** runs the tests, beside the review; a run that measures coverage passes with the test run */
     BuildVerdict test() throws Exception;
     /**

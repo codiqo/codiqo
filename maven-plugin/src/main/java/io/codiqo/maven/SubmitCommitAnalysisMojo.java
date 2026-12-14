@@ -189,6 +189,8 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
          * in the test-run record.
          */
         private Duration compileTook = Duration.ZERO;
+        /** the root model as the host built it after the compile run that compiled, which the module models are read from */
+        private MavenProject compiledProject;
 
         public MavenCommitBuild(RunArgs args) {
             this.args = Objects.requireNonNull(args);
@@ -326,10 +328,32 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
             } else {
                 compiled = compileRun(invocationRequest(args, false, Duration.ZERO, BuildPhase.COMPILE, args.getBuildTimeout()), buildingRequest);
             }
-            if (compiled instanceof BuildOutcome.Skipped skipped) {
-                return failed(skipped);
+            if (compiled instanceof BuildOutcome.Proceeded proceeded) {
+                compiledProject = proceeded.getResult().getProject();
+                return BuildVerdict.passed(Optional.of(compileTook));
             }
-            return BuildVerdict.passed(Optional.of(compileTook));
+            return failed((BuildOutcome.Skipped) compiled);
+        }
+        /**
+         * The host builds the module models from the compile run's root model: the test run builds the same POMs at
+         * the same offset, so its models would be the same, and the language server's import needs them before it.
+         */
+        @Override
+        public BuildVerdict modules() throws Exception {
+            Optional<BuildOutcome.Skipped> modules = buildAndCollectModules(compiledProject, args.getGit().getWorkTree(), buildingRequest, args, reactors);
+            if (modules.isPresent()) {
+                return failed(modules.get());
+            }
+            return BuildVerdict.passed(Optional.empty());
+        }
+        /**
+         * Source JARs the language server hangs on are purged, and the clone's POMs relaxed so it can import every
+         * module, until the import is done.
+         */
+        @Override
+        public AutoCloseable importable() throws IOException {
+            purgeNonJavaSourceJars(args, reactors);
+            return new OutOfModuleResources(log).relax(args.getGit().getWorkTree());
         }
         /**
          * The test run builds on the compile run's pinned snapshots, at the offset that compiled, within what that compile
@@ -352,17 +376,9 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
                 return failed(skipped);
             }
 
-            ProjectBuildingResult result;
             Optional<String> cutShort = Optional.empty();
             if (tested.getOutcome() instanceof BuildOutcome.TestsCutShort cut) {
-                result = cut.getResult();
                 cutShort = Optional.of(cut.getReason());
-            } else {
-                result = ((BuildOutcome.Proceeded) tested.getOutcome()).getResult();
-            }
-            Optional<BuildOutcome.Skipped> modules = buildAndCollectModules(result.getProject(), args.getGit().getWorkTree(), buildingRequest, args, reactors);
-            if (modules.isPresent()) {
-                return failed(modules.get());
             }
 
             if (args.isIgnoreCoverage()) {
@@ -377,24 +393,15 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
             return BuildVerdict.tested(cutShort.map(reason -> TestRuns.cutShort(run, reason)).orElse(run), Optional.of(tested.getTook()));
         }
         /**
-         * The reactor's modules as the host model built them, scanned into one class graph. The clone's POMs are relaxed
-         * first, so the language server can import every module, and source JARs the language server hangs on are purged
-         * before it loads.
+         * The reactor's modules as the host model built them, scanned into one class graph once the tests ran, since each
+         * module's coverage file is read here.
          */
         @Override
         public ClassGraphSpec projects() throws Exception {
-            new OutOfModuleResources(log).relax(args.getGit().getWorkTree());
-
             ClassGraphSpec toReturn = scanProjects(args, reactors);
             log.info(MemoryReport.snapshot("after classgraph scan"));
             args.setClassGraph(toReturn);
-            try {
-                purgeNonJavaSourceJars(args);
-                return toReturn;
-            } catch (IOException | RuntimeException err) {
-                toReturn.close();
-                throw err;
-            }
+            return toReturn;
         }
         @Override
         public ProjectSpec sourceOnlyProject() {
