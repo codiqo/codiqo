@@ -1,5 +1,7 @@
 package io.codiqo.maven;
 
+import static java.util.function.Predicate.not;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -102,6 +104,8 @@ import com.google.common.base.Splitter;
 import com.google.common.collect.EvictingQueue;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import com.google.common.collect.MultimapBuilder;
+import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.BuildTool;
@@ -1292,7 +1296,8 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             Maven.pinLocalRepository(repositorySystem, reactorRequest, args.getLocalRepositoryDir());
         }
         Maven.attachReactor(reactorRequest, reactor);
-        readReactor(parent, baseDir, reactorRequest, args, reactor);
+        reactor.add(parent);
+        readReactor(parent, baseDir, reactorRequest, args, reactor, visitedFrom(parent.getFile()));
 
         /**
          * One isolated session for the whole walk, each module building on a fresh cache of its own (below). The
@@ -1312,22 +1317,39 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             Maven.pinLocalRepository(repositorySystem, walkRequest, args.getLocalRepositoryDir());
         }
         Maven.attachReactor(walkRequest, reactor);
-        return buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, collected);
+
+        List<MavenProject> leaves = Lists.newArrayList();
+        Optional<BuildOutcome.Skipped> toReturn = buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, visitedFrom(parent.getFile()), leaves);
+        if (toReturn.isEmpty()) {
+            collectLeaves(leaves, collected);
+        }
+        return toReturn;
     }
+    /**
+     * Walks each module POM once. The host builds these models with the host session's profiles and properties, and the
+     * fork's build with its own, so a profile the fork left inactive can be active here. A {@code <module>} entry in such
+     * a profile can name a POM already walked (a POM file that lists itself, as pom-shade.xml copies of an aggregator
+     * do), which the fork's Maven never had to reject as an aggregation cycle, and following it would recurse until the
+     * stack overflowed.
+     */
     private Optional<BuildOutcome.Skipped> buildAndCollectModules(
             MavenProject parent,
             File baseDir,
             ProjectBuildingRequest walkRequest,
             RunArgs args,
             ReactorWorkspaceReader reactor,
-            Collection<MavenProject> collected) throws Exception {
+            Set<Path> walked,
+            Collection<MavenProject> leaves) throws Exception {
         if (CollectionUtils.isEmpty(parent.getModules())) {
-            collected.add(parent);
+            leaves.add(parent);
             return Optional.empty();
         }
         for (String moduleName : parent.getModules()) {
-            File modulePom = new File(new File(baseDir, moduleName), "pom.xml");
-            if (modulePom.exists()) {
+            File modulePom = Maven.modulePom(baseDir, moduleName);
+            if (modulePom.isFile() && walked.contains(Maven.inRealDirectory(modulePom))) {
+                getLog().warn(String.format("module %s, listed again by %s, was already walked and is walked once", modulePom, parent.getFile()));
+            } else if (modulePom.isFile()) {
+                walked.add(Maven.inRealDirectory(modulePom));
                 ProjectBuildingResult moduleResult;
                 try {
                     moduleResult = TimeMachineSupport.withHostPinning(args, getLog(), () -> buildModule(modulePom, walkRequest));
@@ -1337,15 +1359,16 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
 
                 MavenProject moduleProject = moduleResult.getProject();
                 if (CollectionUtils.isEmpty(moduleProject.getModules())) {
-                    collected.add(moduleProject);
+                    leaves.add(moduleProject);
                 } else {
                     Optional<BuildOutcome.Skipped> nested = buildAndCollectModules(
                             moduleProject,
-                            new File(baseDir, moduleName),
+                            modulePom.getParentFile(),
                             walkRequest,
                             args,
                             reactor,
-                            collected);
+                            walked,
+                            leaves);
                     if (nested.isPresent()) {
                         return nested;
                     }
@@ -1353,6 +1376,40 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             }
         }
         return Optional.empty();
+    }
+    /**
+     * Collects the leaves the module walk built, leaving out each one named by its POM file that shares its directory
+     * with another leaf: the directory's own pom.xml or another variant ({@code <module>tools/pom-java21.xml</module>}
+     * beside {@code <module>tools</module>}). Codiqo tells the collected modules apart by their directories:
+     * codiqo.excludeProjects drops every file below an excluded module's directory, and a file no module declares belongs
+     * to the deepest module directory holding it, so two leaves in one directory would claim each other's files. An
+     * aggregator is never collected and owns no files, so a leaf beside the aggregator that lists it
+     * ({@code <module>pom-service.xml</module>}) is analysed, and an aggregator variant's own modules are walked. Only
+     * leaves of a code packaging count, the ones scanProjects keeps: a pom or bom leaf owns no files either.
+     * <p>
+     * The decision is made once the walk has built every module, from the walk's own models, so it depends neither on the
+     * order of the entries nor on which modules the reactor pre-read could build. Directories are compared as real paths,
+     * so a symlinked directory or another case spelling of one is the same directory, as PathContainment sees it when it
+     * assigns files to modules. A module named by its directory is never left out.
+     */
+    private void collectLeaves(List<MavenProject> leaves, Collection<MavenProject> collected) throws IOException {
+        SetMultimap<Path, Path> codeByDirectory = MultimapBuilder.hashKeys().hashSetValues().build();
+        for (MavenProject leaf : leaves) {
+            if (isCode(leaf)) {
+                Path pom = Maven.inRealDirectory(leaf.getFile());
+                codeByDirectory.put(pom.getParent(), pom);
+            }
+        }
+
+        for (MavenProject leaf : leaves) {
+            Path pom = Maven.inRealDirectory(leaf.getFile());
+            boolean namedByFile = BooleanUtils.negate(Maven.POM_FILE.equals(leaf.getFile().getName()));
+            if (BooleanUtils.and(new boolean[] { namedByFile, isCode(leaf), codeByDirectory.get(pom.getParent()).stream().anyMatch(not(pom::equals)) })) {
+                getLog().warn(String.format("module %s shares its directory with another module the analysis collects and is left out of it: codiqo tells modules apart by their directories", leaf.getFile()));
+            } else {
+                collected.add(leaf);
+            }
+        }
     }
     /**
      * One module's build, on a fresh cache over the walk's session: resolveDependencies=true on an earlier module reads
@@ -1382,16 +1439,31 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
      * A module whose model cannot be built here is reported and left unregistered, together with its sub-modules: they
      * resolve from the repository as they did before the reader existed. The real per-module build still decides whether
      * the commit can be analyzed, so this pass can never fail an analysis that would otherwise succeed.
+     *
+     * <p>
+     * A module named by its POM file is registered as soon as it is read, so a reactor BOM or parent named that way
+     * resolves from the clone for the modules read after it, but only for coordinates no effective module registered
+     * yet: such a file is often a variant of the directory's own module (one per JDK profile) with the same coordinates,
+     * and the host can activate a profile the fork's build did not. Registered like any module, the variant would replace
+     * the module the fork built, and its siblings would resolve that module from the variant's output directory, which
+     * the fork never wrote. A module named by its directory and read later still replaces it, as add() always does.
      */
-    private void readReactor(MavenProject parent, File baseDir, ProjectBuildingRequest request, RunArgs args, ReactorWorkspaceReader reactor) throws Exception {
-        reactor.add(parent);
+    private void readReactor(MavenProject parent, File baseDir, ProjectBuildingRequest request, RunArgs args, ReactorWorkspaceReader reactor, Set<Path> read) throws Exception {
         for (String moduleName : parent.getModules()) {
-            File moduleDir = new File(baseDir, moduleName);
-            File modulePom = new File(moduleDir, "pom.xml");
-            if (modulePom.exists()) {
+            File modulePom = Maven.modulePom(baseDir, moduleName);
+            /**
+             * Each module POM is read once, for the reason the module walk walks each once: a profile active on the host
+             * and not in the fork can list a POM already read, the listing POM itself included.
+             */
+            if (modulePom.isFile() && read.add(Maven.inRealDirectory(modulePom))) {
                 try {
                     MavenProject module = TimeMachineSupport.withHostPinning(args, getLog(), () -> projectBuilder.build(modulePom, request)).getProject();
-                    readReactor(module, moduleDir, request, args, reactor);
+                    if (Maven.POM_FILE.equals(modulePom.getName())) {
+                        reactor.add(module);
+                    } else {
+                        reactor.addIfAbsent(module);
+                    }
+                    readReactor(module, modulePom.getParentFile(), request, args, reactor, read);
                 } catch (ProjectBuildingException err) {
                     getLog().warn(String.format("reactor module %s not readable, it resolves from the repository: %s", modulePom, err.getMessage()));
                 }
@@ -1503,6 +1575,20 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         }
 
         throw new MojoExecutionException("project build failed: " + Objects.toString(pbe.getMessage(), pbe.getClass().getSimpleName()), pbe);
+    }
+    /**
+     * The visit-once set of a walk over the reactor, holding its root. The root is added on its own:
+     * Sets.newHashSet(path) would take Guava's Iterable overload, since a Path iterates over its name elements, and fill
+     * the set with those instead of the root, so an entry naming the root POM (../pom.xml from a module) would build and
+     * walk the whole reactor again.
+     */
+    private static Set<Path> visitedFrom(File rootPom) throws IOException {
+        Set<Path> toReturn = Sets.newHashSet();
+        toReturn.add(Maven.inRealDirectory(rootPom));
+        return toReturn;
+    }
+    private static boolean isCode(MavenProject project) {
+        return BooleanUtils.negate(NON_CODE_PACKAGINGS.contains(project.getPackaging()));
     }
     /**
      * Hard-link every release artifact from the host's local repository into this attempt's private one. A release

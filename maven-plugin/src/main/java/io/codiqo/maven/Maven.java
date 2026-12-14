@@ -2,6 +2,7 @@ package io.codiqo.maven;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -18,6 +19,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.artifact.DependencyResolutionRequiredException;
 import org.apache.maven.artifact.resolver.ArtifactNotFoundException;
@@ -82,12 +84,42 @@ public class Maven {
      */
     @VisibleForTesting
     public static final int FORK_MIN_JAVA = 21;
+    public static final String POM_FILE = "pom.xml";
 
     public static ProjectBuildingRequest buildingRequest(MavenSession session) {
         ProjectBuildingRequest toReturn = new DefaultProjectBuildingRequest(session.getProjectBuildingRequest());
         toReturn.setResolveDependencies(true);
         toReturn.setProcessPlugins(true);
         return toReturn;
+    }
+    /**
+     * The POM a {@code <module>} entry names, as Maven reads the entry: a path relative to the aggregator's directory
+     * that names either a directory, whose pom.xml is the module, or the module's POM file itself
+     * ({@code <module>tools/pom-java21.xml</module>}). Read only as a directory, a module named by its file was looked
+     * up as tools/pom-java21.xml/pom.xml, which never exists, and the module was left out of the analysis without a
+     * message. The module's directory is the returned file's parent, never the entry itself.
+     * <p>
+     * Maven's DefaultProjectBuilder first turns both separators into the platform's, so {@code tools\core} names the
+     * directory tools/core on Unix as well, and then normalizes the path (lexically on Unix), so {@code x/../tools}
+     * becomes tools and the module's basedir is tools. Without either, a backslash entry named no file and the module
+     * was left out, and the host built a module with another basedir than the fork's build, which changes every value
+     * its model interpolates from {@code ${project.basedir}}.
+     */
+    public static File modulePom(File aggregatorDirectory, String module) {
+        File toReturn = new File(aggregatorDirectory, FilenameUtils.separatorsToSystem(module));
+        if (toReturn.isDirectory()) {
+            toReturn = new File(toReturn, POM_FILE);
+        }
+        return toReturn.toPath().normalize().toFile();
+    }
+    /**
+     * The POM in its directory's real path, the file name kept as written. Only the directory is resolved: Maven takes a
+     * module's directory from the path of its POM, never from where a symlinked POM file points, and so does the module
+     * walk.
+     */
+    public static Path inRealDirectory(File pom) throws IOException {
+        File absolute = pom.getAbsoluteFile();
+        return absolute.getParentFile().toPath().toRealPath().resolve(absolute.getName());
     }
     /**
      * host-side model building under time-machine pinning must not share resolution/model caches with the host

@@ -104,6 +104,50 @@ class ReactorWorkspaceReaderTest {
         assertNull(reader.findArtifact(new DefaultArtifact(GROUP, "extra", "jar", VERSION)),
                 "jars are answered only once the effective model gives the output directory");
     }
+    /**
+     * A module named by its POM file is left to its effective model: the raw read cannot tell a variant Maven builds from
+     * one it does not, and following a file entry that names the listing POM itself would never end
+     */
+    @Test
+    void aModuleNamedByItsPomFileIsLeftToItsEffectiveModel() throws Exception {
+        Path root = dir.resolve("reactor");
+        String shade = """
+                <groupId>com.example</groupId><artifactId>%s</artifactId><version>2.0.104-SNAPSHOT</version><packaging>pom</packaging>
+                <profiles><profile><id>shade</id><modules><module>pom-shade.xml</module></modules></profile></profiles>""";
+        pom(root, shade.formatted("parent"));
+        Files.writeString(root.resolve("pom-shade.xml"), "<project><modelVersion>4.0.0</modelVersion>" + shade.formatted("shade") + "</project>", StandardCharsets.UTF_8);
+
+        ReactorWorkspaceReader reader = ReactorWorkspaceReader.fromPoms(root.resolve("pom.xml").toFile(), Lists.<String>newArrayList()::add);
+        DefaultArtifact shadePom = new DefaultArtifact(GROUP, "shade", "pom", VERSION);
+        assertNull(reader.findArtifact(shadePom));
+
+        reader.add(effective(root.resolve("pom-shade.xml"), "shade"));
+        assertEquals(root.resolve("pom-shade.xml").toFile(), reader.findArtifact(shadePom));
+    }
+    /**
+     * A module named by its file never replaces an effective module of its coordinates, and takes coordinates only a raw
+     * POM has, which may be a directory module only an inactive profile lists
+     */
+    @Test
+    void aModuleAddedIfAbsentNeverReplacesAnEffectiveModule() throws Exception {
+        ReactorWorkspaceReader reader = new ReactorWorkspaceReader();
+        reader.add(module("tools", true));
+        reader.addIfAbsent(effective(dir.resolve("tools/pom-java21.xml"), "tools"));
+        assertEquals(dir.resolve("tools/pom.xml").toFile(), reader.findArtifact(new DefaultArtifact(GROUP, "tools", "pom", VERSION)));
+        assertEquals(dir.resolve("tools/target/classes").toFile(), reader.findArtifact(new DefaultArtifact(GROUP, "tools", "jar", VERSION)));
+
+        reader.addIfAbsent(effective(dir.resolve("tools/pom-extra.xml"), "extra"));
+        assertEquals(dir.resolve("tools/pom-extra.xml").toFile(), reader.findArtifact(new DefaultArtifact(GROUP, "extra", "pom", VERSION)));
+
+        Path root = dir.resolve("reactor");
+        pom(root, """
+                <groupId>com.example</groupId><artifactId>parent</artifactId><version>2.0.104-SNAPSHOT</version><packaging>pom</packaging>
+                <modules><module>lib</module></modules>""");
+        pom(root.resolve("lib"), "<groupId>com.example</groupId><artifactId>lib</artifactId><version>2.0.104-SNAPSHOT</version>");
+        ReactorWorkspaceReader raw = ReactorWorkspaceReader.fromPoms(root.resolve("pom.xml").toFile(), Lists.<String>newArrayList()::add);
+        raw.addIfAbsent(effective(root.resolve("lib/pom-java21.xml"), "lib"));
+        assertEquals(root.resolve("lib/pom-java21.xml").toFile(), raw.findArtifact(new DefaultArtifact(GROUP, "lib", "pom", VERSION)));
+    }
     @Test
     void anExpressionVersionOrAnUnreadablePomIsLeftAsItResolvedBefore() throws Exception {
         Path root = dir.resolve("ci-friendly");
@@ -141,6 +185,17 @@ class ReactorWorkspaceReaderTest {
 
         MavenProject toReturn = new MavenProject(model);
         toReturn.setFile(base.resolve("pom.xml").toFile());
+        return toReturn;
+    }
+    /** an effective module model of an existing POM, as the reactor pre-read hands it to add() */
+    private static MavenProject effective(Path pom, String artifactId) {
+        Model model = new Model();
+        model.setGroupId(GROUP);
+        model.setArtifactId(artifactId);
+        model.setVersion(VERSION);
+
+        MavenProject toReturn = new MavenProject(model);
+        toReturn.setFile(pom.toFile());
         return toReturn;
     }
     private static void pom(Path moduleDir, String body) throws Exception {

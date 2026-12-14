@@ -72,6 +72,18 @@ public final class ReactorWorkspaceReader implements WorkspaceReader {
         projects.put(coordinates, project);
         poms.put(coordinates, project.getFile());
     }
+    /**
+     * Registers an effective module model as add() does, unless an effective model registered its coordinates already: a
+     * module named by its POM file is often a variant of the directory's own module with the same coordinates, and must
+     * not replace that module once it is built. A raw POM with those coordinates does not stop it: fromPoms reads the
+     * modules of every profile, so the raw entry can be the directory's pom.xml that only an inactive profile lists,
+     * beside the variant Maven builds.
+     */
+    public void addIfAbsent(MavenProject project) {
+        if (BooleanUtils.negate(projects.containsKey(Triple.of(project.getGroupId(), project.getArtifactId(), project.getVersion())))) {
+            add(project);
+        }
+    }
     @Override
     public WorkspaceRepository getRepository() {
         return repository;
@@ -103,6 +115,12 @@ public final class ReactorWorkspaceReader implements WorkspaceReader {
      * this commit is skipped, as the module walk skips it. A POM that cannot be read is reported to {@code warnings} and
      * left out, with its sub-modules: those modules then resolve as they did before this reader existed, rather than the
      * reader failing an analysis that would otherwise succeed.
+     * <p>
+     * A {@code <module>} entry naming a POM file rather than a directory is not followed here. The profiles' entries are
+     * read whether they are active or not, and a file entry can name a variant of a module that Maven does not build
+     * (one per JDK profile, sharing its coordinates with the directory's pom.xml) or the POM that lists it, which Maven
+     * accepts in an inactive profile because it checks aggregation cycles among the active modules only. Such a module
+     * is registered by add() once the reactor pre-read has built its effective model.
      */
     public static ReactorWorkspaceReader fromPoms(File rootPom, Consumer<String> warnings) {
         ReactorWorkspaceReader toReturn = new ReactorWorkspaceReader();
