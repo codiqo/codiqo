@@ -332,10 +332,11 @@ public class JdtCodeNavigation implements CodeNavigation {
     /**
      * The position of the name the agent asked about, on the line it named or on the nearest line of the file that holds
      * it, the line before ahead of the line after (see {@link CodeAnswer}): the language server resolves whatever binding
-     * sits at the position, a declaration or a use, and answers about that. A name written with its qualifier
-     * ({@code person.name}, {@code Type::name}) is looked for with it first, so a local variable of the same name on the
-     * line does not answer for the accessor, and an occurrence inside a string, a character literal or a comment is
-     * passed over, since the binding there is no binding at all.
+     * sits at the position, a declaration or a use, and answers about that. On each line, nearest first, a name written
+     * with its qualifier ({@code person.name}, {@code Type::name}) is looked for with it first, so a local variable of
+     * the same name on the line does not answer for the accessor, and then alone, so a qualified call far away never
+     * answers for the declaration on the line asked about. An occurrence inside a string, a character literal or a
+     * comment is passed over, since the binding there is no binding at all.
      */
     private static Location position(Path file, String path, int line, List<String> lines, String symbol) {
         String name = bareName(symbol);
@@ -344,10 +345,10 @@ public class JdtCodeNavigation implements CodeNavigation {
         forms.add(Pattern.compile(WORD_START + "(" + Pattern.quote(name) + ")" + WORD_END));
         int center = line - 1;
         int farthest = Math.max(center, lines.size() - 1 - center);
-        for (Pattern form : forms) {
-            for (int distance = 0; distance <= farthest; distance++) {
-                for (int index : new int[] { center - distance, center + distance }) {
-                    if (index >= 0 && index < lines.size()) {
+        for (int distance = 0; distance <= farthest; distance++) {
+            for (int index : new int[] { center - distance, center + distance }) {
+                if (index >= 0 && index < lines.size()) {
+                    for (Pattern form : forms) {
                         Matcher matcher = form.matcher(lines.get(index));
                         while (matcher.find()) {
                             if (isCode(lines.get(index), matcher.start(1))) {

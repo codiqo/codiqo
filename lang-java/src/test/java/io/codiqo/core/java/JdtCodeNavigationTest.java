@@ -131,6 +131,22 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    /** two overloads, the second called with a qualifier further down */
+    private static final String PRICES = """
+            package com.example;
+
+            public class Prices {
+                public static String format(int cents) {
+                    return format(String.valueOf(cents));
+                }
+                public static String format(String label) {
+                    return label;
+                }
+                public String render(String label) {
+                    return Prices.format(label);
+                }
+            }
+            """;
     /** a test source that calls and names Orders */
     private static final String ORDERS_CHECK = """
             package com.example;
@@ -170,6 +186,7 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Ledger.java"), LEDGER);
         Files.writeString(pkg.resolve("Broken.java"), BROKEN);
         Files.writeString(pkg.resolve("Chain.java"), CHAIN);
+        Files.writeString(pkg.resolve("Prices.java"), PRICES);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -310,6 +327,14 @@ class JdtCodeNavigationTest {
     @Test
     void aMethodNothingOverridesHasNoImplementations() throws Exception {
         assertEquals(List.of(), places(navigation.implementations(SOURCES + "Batch.java", 5, "card.refund").getPlaces()));
+    }
+    /** the name on the line asked about answers before its qualified form further away, which is another overload */
+    @Test
+    void theNameOnTheLineAskedAboutAnswersBeforeAQualifiedOneFurtherAway() throws Exception {
+        CodeAnswer answer = navigation.definitions(SOURCES + "Prices.java", 4, "Prices.format");
+
+        assertEquals(4, answer.getLine());
+        assertEquals(List.of(SOURCES + "Prices.java:4"), places(answer.getPlaces()));
     }
     /** a call chain copied from the diff is answered for its last member, not for the first one written */
     @Test
