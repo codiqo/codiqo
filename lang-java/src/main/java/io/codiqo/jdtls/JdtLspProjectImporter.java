@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -78,6 +79,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String JAVA_EXTENSION = "java";
     /** declared by codiqo-jdtls-extension's plugin.xml; renaming it there without here fails every analysis at import */
     private static final String SOURCES_ONLY_CALLERS_COMMAND = "codiqo.callHierarchy.sourcesOnly";
+    /** declared by codiqo-jdtls-extension's plugin.xml, as the command above */
+    private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
 
     private final CompletableFuture<JdtLspClient> clientFuture = new CompletableFuture<>();
@@ -128,6 +131,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                     JdtLspClient c = getClient();
                     c.initialize();
                     c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                    awaitWorkspaceInitialization();
                     limitCallerSearchesToSources();
                     stopWatch.stop();
                     log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
@@ -257,6 +261,19 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
      * margin, failing the whole import. The command itself answers instantly once dispatched, so once the larger wait
      * ends, an unknown command still fails the import here — after the index wait instead of before it.
      */
+    /**
+     * Waits until jdt.ls has initialized the imported workspace, which it goes on doing after it reported ServiceReady:
+     * the import ends only then, since queries asked earlier found projects still being configured, and the POMs
+     * relaxed for the import were given back while m2e still read them (see codiqo-jdtls-extension's
+     * WorkspaceInitialization). An initialization that outlasts the import timeout fails the import.
+     */
+    private void awaitWorkspaceInitialization() throws Exception {
+        Object initialized = executeCommand(AWAIT_INITIALIZATION_COMMAND, List.of(args.getImportTimeout().toMillis()), args.getImportTimeout().plus(args.getLspQueryTimeout()));
+        if (BooleanUtils.toBoolean(String.valueOf(initialized))) {
+            return;
+        }
+        throw new TimeoutException("jdt.ls did not finish initializing the imported workspace within " + args.getImportTimeout());
+    }
     private void limitCallerSearchesToSources() throws Exception {
         Number projects = (Number) executeCommand(SOURCES_ONLY_CALLERS_COMMAND, List.of(), args.getImportTimeout());
         log.info("call hierarchy searches limited to the sources of %d Java project(s)", projects.intValue());

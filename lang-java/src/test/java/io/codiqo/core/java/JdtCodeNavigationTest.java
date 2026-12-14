@@ -10,7 +10,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -181,8 +180,8 @@ class JdtCodeNavigationTest {
         fetch = new Fetch(args);
         importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch);
         importer.load();
-        /** as a commit's run does: the first questions arrive the moment the import ends (see JdtCodeNavigation.declarations) */
-        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock(), Instant.now());
+        /** as a commit's run does: the first questions arrive the moment the import ends */
+        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock());
     }
     @AfterAll
     static void stop() throws Exception {
@@ -289,7 +288,7 @@ class JdtCodeNavigationTest {
     /** a question the analysis holds back for longer than one query may take sends the agent to the files */
     @Test
     void aQuestionHeldBackTooLongIsToldToReadTheFiles() throws Exception {
-        JdtCodeNavigation impatient = new JdtCodeNavigation(importer, root.normalize(), Duration.ofMillis(HELD_MILLIS), ASKING.readLock(), Instant.EPOCH);
+        JdtCodeNavigation impatient = new JdtCodeNavigation(importer, root.normalize(), Duration.ofMillis(HELD_MILLIS), ASKING.readLock());
         CompletableFuture<Exception> refused;
         ASKING.writeLock().lock();
         try {
@@ -324,10 +323,7 @@ class JdtCodeNavigationTest {
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test
     void aNameThatResolvesToNothingIsLeftToGrep() {
-        /** an import long ago, past the moment a name that resolves to nothing is asked about again */
-        JdtCodeNavigation settled = new JdtCodeNavigation(importer, root.normalize(), Duration.ofSeconds(ANSWER_SECONDS), ASKING.readLock(), Instant.EPOCH);
-
-        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> settled.implementations(SOURCES + "Broken.java", 4, "Missing"));
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.implementations(SOURCES + "Broken.java", 4, "Missing"));
         assertEquals("`Missing` on line 4 of " + SOURCES + "Broken.java resolves to no declaration the compiler knows, so the language server cannot search from it:"
                 + " grep the repository for it instead", err.getMessage());
     }

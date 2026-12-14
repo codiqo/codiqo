@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -90,8 +89,6 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final int MAX_PARAMETER_LINES = 12;
     /** where a call hierarchy item's name ends: {@code refund(String) : void}, {@code Orders(Refunds)}, {@code fee : int} */
     private static final Pattern CALL_HIERARCHY_NAME_END = Pattern.compile("[\\s(:<]");
-    /** how often a name that resolves to nothing right after the import is asked about again */
-    private static final long SETTLE_POLL_MILLIS = 250;
     private static final Pattern ANNOTATION = Pattern.compile("@[\\p{javaJavaIdentifierPart}.]+(?:\\([^)]*\\))?");
     private static final Pattern TYPE_ARGUMENTS = Pattern.compile("<[^<>]*>");
     private static final String VARARGS = "...";
@@ -103,8 +100,6 @@ public class JdtCodeNavigation implements CodeNavigation {
     private final Duration timeout;
     /** held while each question is asked, and by the analysis for writing while it asks jdt.ls its own (see JavaLanguageSpec) */
     private final Lock asking;
-    /** when the work tree was imported, which a name that resolves to nothing is asked again for (see declarations) */
-    private final Instant imported;
 
     @Override
     public CodeAnswer callers(String path, int line, String symbol) throws IOException {
@@ -202,25 +197,12 @@ public class JdtCodeNavigation implements CodeNavigation {
     /**
      * The declarations the name at the position resolves to, before anything is searched from it. jdt.ls finds nothing
      * from a name the compiler could not resolve (a type missing from the classpath, a module the import left out), and
-     * a search from there would tell the agent that nothing calls or implements code it could not look at. jdt.ls also
-     * answers so for a moment after the import, while it still configures the projects: the navigation tests' first
-     * question failed so now and then. A commit's run releases the questions that waited for the import the moment it
-     * ends, right into that moment, and an agent told that a name it read in the diff resolves to nothing may report it
-     * as undefined. So for as long as one query may take after the import, the name is asked about again until it
-     * resolves; past that, a name that resolves to nothing is the agent's to grep.
+     * a search from there would tell the agent that nothing calls or implements code it could not look at. The import
+     * ends only once jdt.ls has initialized the workspace (see JdtLspProjectImporter.awaitWorkspaceInitialization),
+     * before which such a name resolved to nothing for a moment while the projects were still being configured.
      */
     private List<? extends Location> declarations(Location at, String path, String symbol) throws IOException {
         List<? extends Location> toReturn = searched(await(jdt.definition(at)), path);
-        Instant settled = imported.plus(timeout);
-        while (BooleanUtils.and(new boolean[] { toReturn.isEmpty(), Instant.now().isBefore(settled) })) {
-            try {
-                TimeUnit.MILLISECONDS.sleep(SETTLE_POLL_MILLIS);
-            } catch (InterruptedException err) {
-                Thread.currentThread().interrupt();
-                throw new InterruptedIOException("interrupted while the language server configured the imported projects");
-            }
-            toReturn = searched(await(jdt.definition(at)), path);
-        }
         if (toReturn.isEmpty()) {
             throw new IllegalArgumentException("`" + symbol + "` on line " + (at.getRange().getStart().getLine() + 1) + " of " + path
                     + " resolves to no declaration the compiler knows, so the language server cannot search from it: grep the repository for it instead");

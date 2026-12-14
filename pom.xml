@@ -93,6 +93,7 @@
         <jdt-manipulation.version>1.26.0</jdt-manipulation.version>
         <eclipse-resources.version>3.25.0</eclipse-resources.version>
         <eclipse-common.version>3.21.100</eclipse-common.version>
+        <eclipse-jobs.version>3.15.900</eclipse-jobs.version>
         <lsp4j.version>1.0.0</lsp4j.version>
         <openrewrite.version>8.90.4</openrewrite.version>
         <openrewrite.recipe.version>2.41.1</openrewrite.recipe.version>
@@ -856,6 +857,11 @@
                 <groupId>org.eclipse.platform</groupId>
                 <artifactId>org.eclipse.equinox.common</artifactId>
                 <version>${eclipse-common.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.platform</groupId>
+                <artifactId>org.eclipse.core.jobs</artifactId>
+                <version>${eclipse-jobs.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.eclipse.lsp4j</groupId>
