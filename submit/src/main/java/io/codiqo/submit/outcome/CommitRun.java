@@ -203,7 +203,7 @@ public final class CommitRun {
         try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
             fetch.downloadJdtls(logFactory, args);
 
-            PendingNavigation navigation = new PendingNavigation();
+            PendingNavigation navigation = new PendingNavigation(args.getLspQueryTimeout());
             Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
             try {
                 /**
@@ -218,7 +218,11 @@ public final class CommitRun {
                     navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
                     return degraded(failed, review);
                 }
-                Optional<Exception> importFailed = importWorkTree(registry, navigation);
+                /** without a review nothing would ask before the analysis, which imports after the tests then */
+                Optional<Exception> importFailed = Optional.empty();
+                if (review.isPresent()) {
+                    importFailed = importWorkTree(registry, navigation);
+                }
 
                 BuildVerdict tested = build.test();
                 if (tested instanceof BuildVerdict.Failed failed) {
@@ -275,7 +279,13 @@ public final class CommitRun {
         return Optional.empty();
     }
     private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
-        try (ClassGraphSpec scan = build.projects()) {
+        /**
+         * The work tree is readied for the language server again while the analysis loads and asks it: the import that
+         * ran before the tests saw the relaxed POMs, and m2e configures a module again from its POM when the load
+         * detaches a project, which the POM given back for the tests would break (m2e-core#1790). A run without a
+         * review imports here.
+         */
+        try (ClassGraphSpec scan = build.projects(); AutoCloseable importable = build.importable()) {
             registry.load();
             CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
 

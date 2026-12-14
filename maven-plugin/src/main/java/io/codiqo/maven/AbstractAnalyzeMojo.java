@@ -856,8 +856,15 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             }
             args.setLocalRepositoryDir(localRepository);
 
-            FileUtils.deleteQuietly(args.getMavenUserSettings());
-            args.setMavenUserSettings(writeLocalRepositorySettings(localRepository));
+            /**
+             * The test run keeps the compile run's settings file, which names the same local repository: the language
+             * server imports the work tree between the two runs and was started with that file, which m2e reads again
+             * whenever it resolves, and a file deleted under it would leave m2e on the user's own settings.
+             */
+            if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, Objects.isNull(args.getMavenUserSettings()) })) {
+                FileUtils.deleteQuietly(args.getMavenUserSettings());
+                args.setMavenUserSettings(writeLocalRepositorySettings(localRepository));
+            }
             request.setLocalRepositoryDirectory(localRepository);
 
             props.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(ts));

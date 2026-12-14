@@ -207,18 +207,25 @@ public class JdtCodeNavigation implements CodeNavigation {
         }
         return toReturn;
     }
+    /**
+     * The analysis can hold the server for minutes while it searches the callers of every changed symbol, and the
+     * review's own timeout runs meanwhile: a question waits as long as one jdt.ls query may take, then sends the agent
+     * to the files.
+     */
     private CodeAnswer asked(Question question) throws IOException {
         try {
-            asking.lockInterruptibly();
+            if (asking.tryLock(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                try {
+                    return question.ask();
+                } finally {
+                    asking.unlock();
+                }
+            }
         } catch (InterruptedException err) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted while the analysis asked the language server its own questions");
         }
-        try {
-            return question.ask();
-        } finally {
-            asking.unlock();
-        }
+        throw new IOException("the analysis is using the language server: read the files and grep for now, and ask again later");
     }
     private Location locate(String path, int line, String symbol) throws IOException {
         Path root = workTree.toRealPath();

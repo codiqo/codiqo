@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -283,10 +284,27 @@ class JdtCodeNavigationTest {
     void aMethodsCallersIncludeItsTests() throws Exception {
         assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:5"), places(navigation.callers(SOURCES + "Orders.java", 4, "cancel").getPlaces()));
     }
-    /** references leave the tests out (java.search.scope main): a type is named in every test of it */
+    /**
+     * References leave the tests out (java.search.scope main), since a type is named in every test of it, and the
+     * declaration, which would make a symbol nothing uses read as used once: only a test names Orders.
+     */
     @Test
-    void aTypesReferencesLeaveItsTestsOut() throws Exception {
-        assertEquals(List.of(SOURCES + "Orders.java:3"), places(navigation.references(SOURCES + "Orders.java", 3, "Orders").getPlaces()));
+    void aTypeOnlyItsTestsNameHasNoReferences() throws Exception {
+        assertEquals(List.of(), places(navigation.references(SOURCES + "Orders.java", 3, "Orders").getPlaces()));
+    }
+    /** a question the analysis holds back for longer than one query may take sends the agent to the files */
+    @Test
+    void aQuestionHeldBackTooLongIsToldToReadTheFiles() throws Exception {
+        JdtCodeNavigation impatient = new JdtCodeNavigation(importer, root.normalize(), Duration.ofMillis(HELD_MILLIS), ASKING.readLock());
+        CompletableFuture<Exception> refused;
+        ASKING.writeLock().lock();
+        try {
+            refused = CompletableFuture.supplyAsync(() -> assertThrows(IOException.class, () -> impatient.definitions(SOURCES + "Orders.java", 5, "refund")));
+            assertEquals("the analysis is using the language server: read the files and grep for now, and ask again later",
+                    refused.get(ANSWER_SECONDS, TimeUnit.SECONDS).getMessage());
+        } finally {
+            ASKING.writeLock().unlock();
+        }
     }
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test
@@ -316,8 +334,7 @@ class JdtCodeNavigationTest {
     /** a type is referred to in a declaration's header and a parameter as much as in a call, which no caller search lists */
     @Test
     void aTypesReferencesAreEveryLineThatNamesIt() throws Exception {
-        assertEquals(List.of(SOURCES + "CardRefunds.java:3", SOURCES + "Orders.java:4", SOURCES + "Refunds.java:3"),
-                places(navigation.references(SOURCES + "Refunds.java", 3, "Refunds").getPlaces()));
+        assertEquals(List.of(SOURCES + "CardRefunds.java:3", SOURCES + "Orders.java:4"), places(navigation.references(SOURCES + "Refunds.java", 3, "Refunds").getPlaces()));
     }
     /** a JDK class is referred to all over the JDK, which no answer could list, so the agent is sent to grep */
     @Test

@@ -351,7 +351,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     public CompletableFuture<List<? extends Location>> references(Location location) {
         TextDocumentService service = getLangServer().getTextDocumentService();
         ReferenceParams params = new ReferenceParams();
-        params.setContext(new ReferenceContext(true));
+        /** the declaration is no reference: with it, a symbol nothing uses would read as used once */
+        params.setContext(new ReferenceContext(false));
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
         return service.references(params);

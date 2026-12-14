@@ -2,8 +2,12 @@ package io.codiqo.submit.review;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.CodeNavigation;
@@ -17,6 +21,16 @@ import io.codiqo.api.review.CodeNavigation;
  */
 public final class PendingNavigation implements CodeNavigation {
     private final CompletableFuture<CodeNavigation> imported = new CompletableFuture<>();
+    /**
+     * How long a question waits for the import. An import can take many minutes on a large project, and the prompt
+     * sends the agents to these tools first, so an unbounded wait would hold every reviewer's first question that
+     * long while the review's own timeout runs; past it the agent reads the files and greps, and can ask again later.
+     */
+    private final Duration wait;
+
+    public PendingNavigation(Duration wait) {
+        this.wait = Objects.requireNonNull(wait);
+    }
 
     public void imported(CodeNavigation navigation) {
         imported.complete(navigation);
@@ -43,7 +57,9 @@ public final class PendingNavigation implements CodeNavigation {
     }
     private CodeNavigation navigation() throws IOException {
         try {
-            return imported.get();
+            return imported.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException err) {
+            throw new IOException("the language server is still importing the work tree: read the files and grep for now, and ask again later", err);
         } catch (InterruptedException err) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted while the language server imported the work tree");
