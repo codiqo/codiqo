@@ -59,6 +59,7 @@ class TimeMachineVersionResolverTest {
         System.clearProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP);
         System.clearProperty(TimeMachineConfig.PROP_META_DIR);
         System.clearProperty(TimeMachineConfig.PROP_TARGET_OFFSET);
+        System.clearProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS);
     }
 
     @Test
@@ -71,6 +72,22 @@ class TimeMachineVersionResolverTest {
 
         assertSame(expected, result);
         verify(client, never()).closestSnapshotBefore(any(), any(), any(), any());
+    }
+
+    /** the latest-snapshots fallback keeps the commit's timestamp for the plugins, and leaves its snapshots to Maven */
+    @Test
+    void delegatesWhenSnapshotsResolveToTheirLatestDeploy() throws VersionResolutionException {
+        System.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, "2024-01-10T00:00:00Z");
+        System.setProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS, "true");
+        VersionRequest request = snapshotRequest("1.0-SNAPSHOT");
+        VersionResult expected = new VersionResult(request);
+        when(delegate.resolveVersion(session, request)).thenReturn(expected);
+
+        VersionResult result = resolver.resolveVersion(session, request);
+
+        assertSame(expected, result);
+        verify(client, never()).closestSnapshotBefore(any(), any(), any(), any());
+        verify(client, never()).closestSnapshotAfter(any(), any(), any(), any());
     }
 
     @Test

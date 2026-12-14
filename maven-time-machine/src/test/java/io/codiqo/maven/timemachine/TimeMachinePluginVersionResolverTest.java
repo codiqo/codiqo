@@ -119,6 +119,7 @@ class TimeMachinePluginVersionResolverTest {
     void tearDown() {
         System.clearProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP);
         System.clearProperty(TimeMachineConfig.PROP_TARGET_OFFSET);
+        System.clearProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS);
     }
 
     @Test
@@ -159,6 +160,16 @@ class TimeMachinePluginVersionResolverTest {
 
         assertSame(expected, resolver.resolve(request));
         verify(repositorySystem, never()).resolveMetadata(any(), any());
+    }
+
+    /** the build that falls back to the latest snapshots gives up only the snapshots: the plugin still predates the commit */
+    @Test
+    void picksBeforeTheCommitWhenSnapshotsResolveToTheirLatestDeploy() throws Exception {
+        System.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, COMMIT_TIMESTAMP);
+        System.setProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS, "true");
+
+        assertEquals("3.6.3", resolver.resolve(request()).getVersion());
+        verify(delegate, never()).resolve(any());
     }
 
     @Test

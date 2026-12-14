@@ -1,6 +1,8 @@
 package io.codiqo.maven.timemachine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 
@@ -12,6 +14,7 @@ class TimeMachineConfigTest {
     void tearDown() {
         System.clearProperty(TimeMachineConfig.PROP_FORWARD_WINDOW);
         System.clearProperty(TimeMachineConfig.PROP_TARGET_OFFSET);
+        System.clearProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS);
     }
 
     @Test
@@ -33,5 +36,14 @@ class TimeMachineConfigTest {
     void targetOffsetReadsSystemProperty() {
         System.setProperty(TimeMachineConfig.PROP_TARGET_OFFSET, "PT15M");
         assertEquals(Duration.ofMinutes(15), TimeMachineConfig.targetOffset());
+    }
+    @Test
+    void snapshotsArePinnedByDefault() {
+        assertFalse(TimeMachineConfig.latestSnapshots());
+    }
+    @Test
+    void latestSnapshotsReadsSystemProperty() {
+        System.setProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS, "true");
+        assertTrue(TimeMachineConfig.latestSnapshots());
     }
 }

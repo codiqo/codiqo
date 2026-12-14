@@ -876,7 +876,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
              * a non-time-machine attempt may follow a failed time-machine attempt; drop the failed attempt's
              * sidecar dir so ProjectModelPopulator never attaches its metadata to this build's submission, and
              * stop pointing at the private repository so the fallback resolves LATEST from the shared one —
-             * nothing is pinned here, so the JDT import stays online against the default local repository. The
+             * no snapshot is pinned here, so the JDT import stays online against the default local repository. The
              * private repository itself is left on disk: its seeded releases are immutable and the next commit
              * reuses them, and its snapshots are cleared before they are ever read again.
              */
@@ -886,6 +886,25 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             FileUtils.deleteQuietly(args.getMavenUserSettings());
             args.setLocalRepositoryDir(null);
             args.setMavenUserSettings(null);
+
+            /**
+             * The latest-snapshots fallback, and the test run that builds on it, give up only the commit's snapshots: a
+             * build plugin the POM names without a version must still resolve to the newest release published by the
+             * commit. Without the time machine Maven takes the newest release of the day the analysis runs. Spring AI's
+             * snapshot repository keeps no old snapshots, so every older commit comes here, and its POM names
+             * maven-enforcer-plugin without a version: 3.7.0, released after those commits, fails their builds on a
+             * BannedDependencies rule stricter than the 3.6.3 their own builds ran, and each is then excluded as a
+             * dependency resolution failure. The extension is therefore loaded with the commit's timestamp and told to
+             * leave snapshots to Maven; a run with the time machine disabled pins nothing.
+             */
+            if (BooleanUtils.and(new boolean[] { StringUtils.isNotBlank(args.getCommitId()), args.isTimeMachineEnabled() })) {
+                extensionClasspath.addAll(extensionJarPaths(timeMachineExtensionJars));
+
+                Instant ts = TimeMachineSupport.resolveCommitTimestamp(args);
+                props.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(ts));
+                props.setProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS, Boolean.TRUE.toString());
+                getLog().info(String.format("time-machine pins versionless build plugins to commit %s (timestamp: %s); snapshots resolve to their latest deploy", args.getCommitId(), ts));
+            }
         }
 
         if (injectJacocoAgent) {
