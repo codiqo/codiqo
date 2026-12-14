@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -81,6 +82,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
 
     private final CompletableFuture<JdtLspClient> clientFuture = new CompletableFuture<>();
     private final AtomicReference<JdtLspClient> curr = new AtomicReference<>();
+    private final AtomicBoolean closed = new AtomicBoolean();
     private final LogFactory logFactory;
     private final Log log;
     private final RunArgs args;
@@ -131,6 +133,15 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                     log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
                     return;
                 } catch (Throwable err) {
+                    /**
+                     * A server that could not import is stopped at once: a commit's run imports before its tests, and
+                     * a server left importing would hold its memory and CPU through the test run for nothing.
+                     */
+                    try {
+                        close();
+                    } catch (IOException closing) {
+                        err.addSuppressed(closing);
+                    }
                     ExceptionUtils.wrapAndThrow(err);
                 }
             }
@@ -390,22 +401,25 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             return either.getRight();
         }).collect(Collectors.toList()));
     }
+    /** closes once: a failed import closes the server before the registry that owns it does */
     @Override
     public void close() throws IOException {
-        try {
-            JdtLspClient toClose = curr.get();
-            if (Objects.nonNull(toClose)) {
-                toClose.close();
-            }
-        } finally {
+        if (closed.compareAndSet(false, true)) {
             try {
-                if (Objects.nonNull(jdt)) {
-                    jdt.close();
+                JdtLspClient toClose = curr.get();
+                if (Objects.nonNull(toClose)) {
+                    toClose.close();
                 }
             } finally {
-                if (Objects.nonNull(serverSocket)) {
-                    serverSocket.close();
-                    log.info("disposed server socket on port: " + port);
+                try {
+                    if (Objects.nonNull(jdt)) {
+                        jdt.close();
+                    }
+                } finally {
+                    if (Objects.nonNull(serverSocket)) {
+                        serverSocket.close();
+                        log.info("disposed server socket on port: " + port);
+                    }
                 }
             }
         }

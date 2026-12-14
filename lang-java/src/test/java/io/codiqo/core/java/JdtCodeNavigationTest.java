@@ -5,11 +5,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
@@ -114,6 +121,11 @@ class JdtCodeNavigationTest {
             }
             """;
     private static final String SOURCES = "src/main/java/com/example/";
+    /** long enough for a question the analysis's hold failed to stop to be answered */
+    private static final long HELD_MILLIS = 500;
+    private static final long ANSWER_SECONDS = 60;
+    /** the lock JavaLanguageSpec holds for writing while the analysis searches jdt.ls */
+    private static final ReadWriteLock ASKING = new ReentrantReadWriteLock(true);
     /** the lines a definition's excerpt shows above the declaration */
     private static final int DEFINITION_CONTEXT = 3;
 
@@ -144,7 +156,7 @@ class JdtCodeNavigationTest {
         fetch = new Fetch(args);
         importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch);
         importer.load();
-        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout());
+        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock());
     }
     @AfterAll
     static void stop() throws Exception {
@@ -215,6 +227,25 @@ class JdtCodeNavigationTest {
         assertEquals(Optional.of(List.of("Map", "Object[]")), JdtCodeNavigation.parameterTypes("static <K, V> void put(final @Nullable Map<K, List<V>> map, Object... values)", "put"));
         assertEquals(Optional.of(List.of()), JdtCodeNavigation.parameterTypes("java.lang.StringBuilder.StringBuilder()", "StringBuilder"));
         assertEquals(Optional.empty(), JdtCodeNavigation.parameterTypes("int length", "length"));
+    }
+    /** the analysis holds the language server while it searches it, and a question waits until it is done */
+    @Test
+    void aQuestionWaitsWhileTheAnalysisSearches() throws Exception {
+        CompletableFuture<CodeAnswer> answer;
+        ASKING.writeLock().lock();
+        try {
+            answer = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return navigation.definitions(SOURCES + "Orders.java", 5, "refund");
+                } catch (IOException err) {
+                    throw new UncheckedIOException(err);
+                }
+            });
+            assertThrows(TimeoutException.class, () -> answer.get(HELD_MILLIS, TimeUnit.MILLISECONDS));
+        } finally {
+            ASKING.writeLock().unlock();
+        }
+        assertEquals(List.of(SOURCES + "Refunds.java:4"), places(answer.get(ANSWER_SECONDS, TimeUnit.SECONDS).getPlaces()));
     }
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test

@@ -19,6 +19,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.Lock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -93,9 +94,26 @@ public class JdtCodeNavigation implements CodeNavigation {
     /** the work tree as jdt.ls was initialized with it, so the URIs sent name files the way its workspace does */
     private final Path workTree;
     private final Duration timeout;
+    /** held while each question is asked, and by the analysis for writing while it asks jdt.ls its own (see JavaLanguageSpec) */
+    private final Lock asking;
 
     @Override
     public CodeAnswer callers(String path, int line, String symbol) throws IOException {
+        return asked(() -> callersOf(path, line, symbol));
+    }
+    @Override
+    public CodeAnswer references(String path, int line, String symbol) throws IOException {
+        return asked(() -> referencesOf(path, line, symbol));
+    }
+    @Override
+    public CodeAnswer implementations(String path, int line, String symbol) throws IOException {
+        return asked(() -> implementationsOf(path, line, symbol));
+    }
+    @Override
+    public CodeAnswer definitions(String path, int line, String symbol) throws IOException {
+        return asked(() -> definitionsOf(path, line, symbol));
+    }
+    private CodeAnswer callersOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         declarations(at, path, symbol);
 
@@ -118,8 +136,7 @@ public class JdtCodeNavigation implements CodeNavigation {
      * widely used type in a large project would run past the query timeout. Where the repository uses a library's symbol
      * is a text search for its name, which grep does well.
      */
-    @Override
-    public CodeAnswer references(String path, int line, String symbol) throws IOException {
+    private CodeAnswer referencesOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         for (Location declared : declarations(at, path, symbol)) {
             if (StringUtils.startsWith(declared.getUri(), LIBRARY_PREFIX)) {
@@ -141,8 +158,7 @@ public class JdtCodeNavigation implements CodeNavigation {
      * JDK or library type, hundreds for an interface such as Runnable or a method such as Function.apply, and each of
      * them would be read through java/classFileContents before the answer could be cut to what an agent reads.
      */
-    @Override
-    public CodeAnswer implementations(String path, int line, String symbol) throws IOException {
+    private CodeAnswer implementationsOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         declarations(at, path, symbol);
 
@@ -161,8 +177,7 @@ public class JdtCodeNavigation implements CodeNavigation {
      * the class's source: asked for StringBuilder.append, it answered line 1 of StringBuilder, whose first lines are the
      * licence header.
      */
-    @Override
-    public CodeAnswer definitions(String path, int line, String symbol) throws IOException {
+    private CodeAnswer definitionsOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
@@ -187,6 +202,19 @@ public class JdtCodeNavigation implements CodeNavigation {
                     + " resolves to no declaration the compiler knows, so the language server cannot search from it: grep the repository for it instead");
         }
         return toReturn;
+    }
+    private CodeAnswer asked(Question question) throws IOException {
+        try {
+            asking.lockInterruptibly();
+        } catch (InterruptedException err) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted while the analysis asked the language server its own questions");
+        }
+        try {
+            return question.ask();
+        } finally {
+            asking.unlock();
+        }
     }
     private Location locate(String path, int line, String symbol) throws IOException {
         Path root = workTree.toRealPath();
@@ -481,5 +509,9 @@ public class JdtCodeNavigation implements CodeNavigation {
             return unqualified;
         }
         throw new IllegalArgumentException("`" + symbol + "` names no symbol: give its name as written on the line");
+    }
+
+    private interface Question {
+        CodeAnswer ask() throws IOException;
     }
 }

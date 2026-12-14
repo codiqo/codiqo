@@ -72,19 +72,22 @@ public final class OutOfModuleResources {
      * the tests build the work tree again, since an escaping {@code testResource} can still be one the tests need,
      * and tests are where coverage comes from. m2e reads the POMs when it imports and is never told that they changed
      * back (the client watches no file for it), so the language server keeps the model it imported. A rewrite that
-     * fails part way gives back what it already changed before it throws.
+     * fails part way gives back what it already changed before it throws, the POM it was writing included: each POM is
+     * recorded before its rewrite, since a write can fail after it truncated the file.
      */
     public AutoCloseable relax(File workTree) throws IOException {
         Path root = workTree.toPath().normalize().toAbsolutePath();
         Map<Path, Pair<byte[], FileTime>> originals = Maps.newLinkedHashMap();
         AutoCloseable toReturn = () -> restore(originals);
         try (Stream<Path> poms = Files.walk(root)) {
+            Set<Path> changed = Sets.newHashSet();
             for (Path pom : poms.filter(path -> isBuildPom(root, path)).toList()) {
-                Pair<byte[], FileTime> original = Pair.of(Files.readAllBytes(pom), Files.getLastModifiedTime(pom));
+                originals.put(pom, Pair.of(Files.readAllBytes(pom), Files.getLastModifiedTime(pom)));
                 if (stripEscapingResourceDirs(root, pom)) {
-                    originals.put(pom, original);
+                    changed.add(pom);
                 }
             }
+            originals.keySet().retainAll(changed);
         } catch (IOException | RuntimeException err) {
             restore(originals);
             throw err;

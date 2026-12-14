@@ -26,6 +26,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -216,6 +219,15 @@ public class JavaLanguageSpec implements LanguageSpec {
     /** set once the work tree was imported: before that jdt.ls has no client a query could go through */
     private final AtomicBoolean imported = new AtomicBoolean();
     /**
+     * Held for writing while the analysis asks jdt.ls its own questions (the load, which detaches projects a question
+     * resolves in, and the caller searches), and for reading by each of the review's questions. jdt.ls answers a search
+     * only after the ones before it, and the analysis waits lspQueryTimeout for each caller search before it counts the
+     * symbol as one whose callers could not be read: agents asking about a widely used type during those searches would
+     * make a commit's callers, and so its blast radius, depend on what its review happened to ask. The lock is fair, so
+     * neither side waits behind a stream of the other's, and the analysis never waits for the review while it holds it.
+     */
+    private final ReadWriteLock asking = new ReentrantReadWriteLock(true);
+    /**
      * One PMD registry per module, kept open until {@link #close()}. The code blocks returned by parse keep PMD AST nodes,
      * and those nodes resolve types lazily (metrics such as fan-out, generic signatures, annotation checks) against the
      * module's classpath loader long after parse returns. Closing the registry at the end of parse makes every later
@@ -236,8 +248,14 @@ public class JavaLanguageSpec implements LanguageSpec {
          * scoring running index()/identifyAffectedSymbols(), never spawn the JDT language server. Only load() downloads
          * and forks it; moving that work into the constructor would fork a language server on every degraded run.
          */
-        jdt.load();
-        imported.set(true);
+        Lock analysing = asking.writeLock();
+        analysing.lock();
+        try {
+            jdt.load();
+            imported.set(true);
+        } finally {
+            analysing.unlock();
+        }
     }
     @Override
     public void importWorkTree() {
@@ -247,7 +265,7 @@ public class JavaLanguageSpec implements LanguageSpec {
     @Override
     public Optional<CodeNavigation> navigation() {
         if (imported.get()) {
-            return Optional.of(new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout()));
+            return Optional.of(new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout(), asking.readLock()));
         }
         return Optional.empty();
     }
@@ -362,7 +380,13 @@ public class JavaLanguageSpec implements LanguageSpec {
     }
     @Override
     public void captureIncomingCalls(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
-        incomingCallsResolver.resolve(summary, analysis);
+        Lock analysing = asking.writeLock();
+        analysing.lock();
+        try {
+            incomingCallsResolver.resolve(summary, analysis);
+        } finally {
+            analysing.unlock();
+        }
     }
     @Override
     public int hashCode() {

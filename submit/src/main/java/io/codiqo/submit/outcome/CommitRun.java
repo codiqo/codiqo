@@ -228,7 +228,7 @@ public final class CommitRun {
                     throw importFailed.get();
                 }
                 BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
-                return analyseInFull(registry, navigation, review, passed.getTestRun().map(run -> testRun(run, ((BuildVerdict.Passed) compiled).getTook(), passed.getTook())));
+                return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, ((BuildVerdict.Passed) compiled).getTook(), passed.getTook())));
             } finally {
                 navigation.notImported("the run ended before the language server imported the work tree");
                 close(review);
@@ -240,20 +240,29 @@ public final class CommitRun {
      * failed import costs the review its navigation and nothing else until the analysis needs the import: a commit whose
      * tests then fail is scored as degraded, as it was when the analysis imported only after a test run that passed,
      * and one whose tests pass fails as that import would have. An interrupt is the run being stopped and goes on at
-     * once.
+     * once. Readying the work tree and giving it back are the run's own steps, never the import's: a POM that could not be
+     * given back fails the run before the tests build it.
      */
     private Optional<Exception> importWorkTree(LanguageProcessors registry, PendingNavigation navigation) throws Exception {
         log.info(MemoryReport.snapshot("before language server load"));
-        try (AutoCloseable importable = build.importable()) {
+        Optional<Exception> failed = Optional.empty();
+        AutoCloseable importable = build.importable();
+        try {
             registry.importWorkTree();
         } catch (Exception err) {
             if (BooleanUtils.or(new boolean[] { Thread.currentThread().isInterrupted(), ExceptionUtils.indexOfType(err, InterruptedException.class) >= 0 })) {
                 throw err;
             }
-            log.warn("commit %s: the language server could not import the work tree, so the review reads the code without it: %s", args.getCommitId(),
-                    ExceptionUtils.getRootCauseMessage(err));
-            navigation.notImported("the language server could not import the work tree: " + ExceptionUtils.getRootCauseMessage(err));
-            return Optional.of(err);
+            failed = Optional.of(err);
+        } finally {
+            importable.close();
+        }
+
+        if (failed.isPresent()) {
+            String cause = ExceptionUtils.getRootCauseMessage(failed.get());
+            log.warn("commit %s: the language server could not import the work tree, so the review reads the code without it: %s", args.getCommitId(), cause);
+            navigation.notImported("the language server could not import the work tree: " + cause);
+            return failed;
         }
         log.info(MemoryReport.snapshot("after language server load"));
 
@@ -265,39 +274,29 @@ public final class CommitRun {
         }
         return Optional.empty();
     }
-    private CommitOutcome analyseInFull(LanguageProcessors registry, PendingNavigation navigation, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun)
-            throws Exception {
+    private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
         try (ClassGraphSpec scan = build.projects()) {
-            /**
-             * The review's questions wait while the analysis asks the language server its own, from the load, which
-             * detaches projects the questions resolve in, to the caller searches the capture runs; they go on before the
-             * analysis waits for the review, which would otherwise wait for them in turn.
-             */
-            CommitAnalysis analysis;
-            SubmissionContext ctx;
-            try (AutoCloseable analysing = navigation.analysing()) {
-                registry.load();
-                analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
+            registry.load();
+            CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
 
-                Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
-                if (excluded.isPresent()) {
-                    return excludedWithDiff(analysis, excluded.get());
-                }
-
-                IndexingSummary index = registry.index(analysis);
-                log.info(MemoryReport.snapshot("after index"));
-                registry.identifyAffectedSymbols(index, analysis);
-                /**
-                 * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
-                 * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
-                 * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
-                 * a commit whose agent did not attach to eight modules was scored with penalties only.
-                 */
-                registry.collectAndCapture(index, analysis);
-                log.info(MemoryReport.snapshot("after coverage capture"));
-                ctx = context(index, analysis);
+            Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
+            if (excluded.isPresent()) {
+                return excludedWithDiff(analysis, excluded.get());
             }
 
+            IndexingSummary index = registry.index(analysis);
+            log.info(MemoryReport.snapshot("after index"));
+            registry.identifyAffectedSymbols(index, analysis);
+            /**
+             * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
+             * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
+             * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
+             * a commit whose agent did not attach to eight modules was scored with penalties only.
+             */
+            registry.collectAndCapture(index, analysis);
+            log.info(MemoryReport.snapshot("after coverage capture"));
+
+            SubmissionContext ctx = context(index, analysis);
             build.populateProjectModel(ctx);
             SubmissionAssembly.full(ctx, build::printSummary);
             testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);
