@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -25,7 +26,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -216,8 +217,11 @@ public class JavaLanguageSpec implements LanguageSpec {
     };
     private final IncomingCallsResolver incomingCallsResolver;
     private final JdtLspProjectImporter jdt;
-    /** set once the work tree was imported: before that jdt.ls has no client a query could go through */
-    private final AtomicBoolean imported = new AtomicBoolean();
+    /**
+     * When the work tree was imported, by importWorkTree or by load, which imports first when nothing did; absent before,
+     * when jdt.ls has no client a query could go through and navigation() answers with none.
+     */
+    private final AtomicReference<Instant> imported = new AtomicReference<>();
     /**
      * Held for writing while the analysis asks jdt.ls its own questions (the load, which detaches projects a question
      * resolves in, and the caller searches), and for reading by each of the review's questions. jdt.ls answers a search
@@ -252,22 +256,24 @@ public class JavaLanguageSpec implements LanguageSpec {
         analysing.lock();
         try {
             jdt.load();
-            imported.set(true);
+            imported.compareAndSet(null, Instant.now());
         } finally {
             analysing.unlock();
         }
     }
+    /**
+     * Takes no lock, unlike load: navigation() answers with none until the work tree was imported, so no question can
+     * reach jdt.ls before the import ends, and the import runs once.
+     */
     @Override
     public void importWorkTree() {
         jdt.importWorkTree();
-        imported.set(true);
+        imported.compareAndSet(null, Instant.now());
     }
     @Override
     public Optional<CodeNavigation> navigation() {
-        if (imported.get()) {
-            return Optional.of(new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout(), asking.readLock()));
-        }
-        return Optional.empty();
+        return Optional.ofNullable(imported.get())
+                .map(at -> new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout(), asking.readLock(), at));
     }
     @Override
     public Language lang() {

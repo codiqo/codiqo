@@ -10,6 +10,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -136,7 +137,6 @@ class JdtCodeNavigationTest {
     /** long enough for a question the analysis's hold failed to stop to be answered */
     private static final long HELD_MILLIS = 500;
     private static final long ANSWER_SECONDS = 60;
-    private static final long WARM_UP_POLL_MILLIS = 200;
     /** the lock JavaLanguageSpec holds for writing while the analysis searches jdt.ls */
     private static final ReadWriteLock ASKING = new ReentrantReadWriteLock(true);
     /** the lines a definition's excerpt shows above the declaration */
@@ -170,25 +170,8 @@ class JdtCodeNavigationTest {
         fetch = new Fetch(args);
         importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch);
         importer.load();
-        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock());
-
-        /**
-         * jdt.ls answers no declaration for a name it resolves for a moment after the import, while it still configures
-         * the projects (see JdtCodeNavigation.declarations), which made the first test asking about a declaration fail
-         * now and then: the tests start once a known name resolves.
-         */
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(ANSWER_SECONDS);
-        for (;;) {
-            try {
-                navigation.definitions(SOURCES + "Orders.java", 5, "refund");
-                break;
-            } catch (IllegalArgumentException err) {
-                if (System.nanoTime() > until) {
-                    throw err;
-                }
-                Thread.sleep(WARM_UP_POLL_MILLIS);
-            }
-        }
+        /** as a commit's run does: the first questions arrive the moment the import ends (see JdtCodeNavigation.declarations) */
+        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock(), Instant.now());
     }
     @AfterAll
     static void stop() throws Exception {
@@ -295,7 +278,7 @@ class JdtCodeNavigationTest {
     /** a question the analysis holds back for longer than one query may take sends the agent to the files */
     @Test
     void aQuestionHeldBackTooLongIsToldToReadTheFiles() throws Exception {
-        JdtCodeNavigation impatient = new JdtCodeNavigation(importer, root.normalize(), Duration.ofMillis(HELD_MILLIS), ASKING.readLock());
+        JdtCodeNavigation impatient = new JdtCodeNavigation(importer, root.normalize(), Duration.ofMillis(HELD_MILLIS), ASKING.readLock(), Instant.EPOCH);
         CompletableFuture<Exception> refused;
         ASKING.writeLock().lock();
         try {
@@ -309,7 +292,10 @@ class JdtCodeNavigationTest {
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test
     void aNameThatResolvesToNothingIsLeftToGrep() {
-        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.implementations(SOURCES + "Broken.java", 4, "Missing"));
+        /** an import long ago, past the moment a name that resolves to nothing is asked about again */
+        JdtCodeNavigation settled = new JdtCodeNavigation(importer, root.normalize(), Duration.ofSeconds(ANSWER_SECONDS), ASKING.readLock(), Instant.EPOCH);
+
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> settled.implementations(SOURCES + "Broken.java", 4, "Missing"));
         assertEquals("`Missing` on line 4 of " + SOURCES + "Broken.java resolves to no declaration the compiler knows, so the language server cannot search from it:"
                 + " grep the repository for it instead", err.getMessage());
     }

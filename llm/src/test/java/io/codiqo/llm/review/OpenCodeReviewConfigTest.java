@@ -278,6 +278,8 @@ class OpenCodeReviewConfigTest {
             assertTrue(allowedAnswerTools(agents.path(agent)).containsAll(navigation), agent);
             String prompt = agents.path(agent).path("system").asString();
             assertTrue(prompt.contains("CODE NAVIGATION. codiqo_find_callers, codiqo_find_references, codiqo_find_implementations and codiqo_find_definition answer"), prompt);
+            /** a paragraph of its own, as the tools paragraph it follows: the template's last line once ran into the next */
+            assertTrue(prompt.contains("use grep and read the files instead.\n\n"), prompt);
         }
 
         JsonNode without = build(args, StringUtils.EMPTY);
