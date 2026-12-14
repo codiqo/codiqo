@@ -120,10 +120,22 @@ class JdtCodeNavigationTest {
                 private Missing missing;
             }
             """;
+    /** a test source that calls and names Orders */
+    private static final String ORDERS_CHECK = """
+            package com.example;
+
+            public class OrdersCheck {
+                public void cancelsOneOrder() {
+                    new Orders().cancel(null);
+                }
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
+    private static final String TEST_SOURCES = "src/test/java/com/example/";
     /** long enough for a question the analysis's hold failed to stop to be answered */
     private static final long HELD_MILLIS = 500;
     private static final long ANSWER_SECONDS = 60;
+    private static final long WARM_UP_POLL_MILLIS = 200;
     /** the lock JavaLanguageSpec holds for writing while the analysis searches jdt.ls */
     private static final ReadWriteLock ASKING = new ReentrantReadWriteLock(true);
     /** the lines a definition's excerpt shows above the declaration */
@@ -147,6 +159,7 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Batch.java"), BATCH);
         Files.writeString(pkg.resolve("Ledger.java"), LEDGER);
         Files.writeString(pkg.resolve("Broken.java"), BROKEN);
+        Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
         args.setBuildTool(BuildTool.MAVEN);
@@ -157,6 +170,24 @@ class JdtCodeNavigationTest {
         importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch);
         importer.load();
         navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock());
+
+        /**
+         * jdt.ls answers no declaration for a name it resolves for a moment after the import, while it still configures
+         * the projects (see JdtCodeNavigation.declarations), which made the first test asking about a declaration fail
+         * now and then: the tests start once a known name resolves.
+         */
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(ANSWER_SECONDS);
+        for (;;) {
+            try {
+                navigation.definitions(SOURCES + "Orders.java", 5, "refund");
+                break;
+            } catch (IllegalArgumentException err) {
+                if (System.nanoTime() > until) {
+                    throw err;
+                }
+                Thread.sleep(WARM_UP_POLL_MILLIS);
+            }
+        }
     }
     @AfterAll
     static void stop() throws Exception {
@@ -246,6 +277,16 @@ class JdtCodeNavigationTest {
             ASKING.writeLock().unlock();
         }
         assertEquals(List.of(SOURCES + "Refunds.java:4"), places(answer.get(ANSWER_SECONDS, TimeUnit.SECONDS).getPlaces()));
+    }
+    /** the callers come with the tests that call the method, as the analysis counts them, each named by its path */
+    @Test
+    void aMethodsCallersIncludeItsTests() throws Exception {
+        assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:5"), places(navigation.callers(SOURCES + "Orders.java", 4, "cancel").getPlaces()));
+    }
+    /** references leave the tests out (java.search.scope main): a type is named in every test of it */
+    @Test
+    void aTypesReferencesLeaveItsTestsOut() throws Exception {
+        assertEquals(List.of(SOURCES + "Orders.java:3"), places(navigation.references(SOURCES + "Orders.java", 3, "Orders").getPlaces()));
     }
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test

@@ -25,10 +25,10 @@ import tools.jackson.databind.node.ObjectNode;
  * there, the way an agent that has just read the file sees it.
  */
 public enum NavigationTool {
-    CALLERS("find_callers", "Lists every method or constructor in the repository's production code that calls the method or constructor named"
+    CALLERS("find_callers", "Lists every method or constructor in the repository's code, its tests included, that calls the method or constructor named"
             + " `symbol` on line `line` of `path`, given at its declaration or at one of its calls. The compiler's model of the code resolves it, so"
             + " overloads, calls through an interface or a superclass and method references are told apart, which grep cannot. Each caller comes"
-            + " with the line of its call.", CodeNavigation::callers, "callers", "nothing in the repository's production code calls it"),
+            + " with the line of its call and its file, which tells a test apart.", CodeNavigation::callers, "callers", "nothing in the repository's code calls it, its tests included"),
     REFERENCES("find_references", "Lists every line of the repository's production code that refers to the symbol named `symbol` on line `line`"
             + " of `path`: a type, a field, a constant, a constructor or a method the repository declares, given at its declaration or at one of"
             + " its uses. The compiler's model of the code resolves it, so a same-named symbol of another type is left out. For a library's"

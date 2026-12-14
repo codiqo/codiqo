@@ -57,8 +57,9 @@ import lombok.RequiredArgsConstructor;
  * {@link CodeNavigation} answered by the Eclipse JDT language server the analysis imported the work tree into. Its call
  * hierarchy, implementation and definition queries resolve a name through the compiler's bindings, so an overload, a
  * call through an interface or a superclass and a method reference are told apart, and a library type resolves to the
- * jar the build resolved. Callers come from the workspace's own production sources, the scope the analysis counts its
- * callers in ({@code java.search.scope} main and codiqo-jdtls-extension's sources-only caller search).
+ * jar the build resolved. Callers come from the workspace's own sources, its tests included, the scope the analysis counts
+ * its callers in (codiqo-jdtls-extension's sources-only caller search); references leave the tests out
+ * ({@code java.search.scope} main).
  */
 @RequiredArgsConstructor
 public class JdtCodeNavigation implements CodeNavigation {
@@ -193,7 +194,10 @@ public class JdtCodeNavigation implements CodeNavigation {
     /**
      * The declarations the name at the position resolves to, before anything is searched from it. jdt.ls finds nothing
      * from a name the compiler could not resolve (a type missing from the classpath, a module the import left out), and
-     * a search from there would tell the agent that nothing calls or implements code it could not look at.
+     * a search from there would tell the agent that nothing calls or implements code it could not look at. jdt.ls also
+     * answers so for a moment after the import while it still configures the projects, which the run's first questions
+     * can meet: the agent then greps, as it does for a name that does not resolve, where it was told before that the
+     * name had no definition.
      */
     private List<? extends Location> declarations(Location at, String path, String symbol) throws IOException {
         List<? extends Location> toReturn = searched(await(jdt.definition(at)), path);
