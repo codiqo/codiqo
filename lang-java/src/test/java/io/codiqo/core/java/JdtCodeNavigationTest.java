@@ -122,6 +122,16 @@ class JdtCodeNavigationTest {
                 private Missing missing;
             }
             """;
+    /** a call chain, whose last member is a JDK method */
+    private static final String CHAIN = """
+            package com.example;
+
+            public class Chain {
+                public int length(Object value) {
+                    return String.valueOf(value).trim().length();
+                }
+            }
+            """;
     /** a test source that calls and names Orders */
     private static final String ORDERS_CHECK = """
             package com.example;
@@ -160,6 +170,7 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Batch.java"), BATCH);
         Files.writeString(pkg.resolve("Ledger.java"), LEDGER);
         Files.writeString(pkg.resolve("Broken.java"), BROKEN);
+        Files.writeString(pkg.resolve("Chain.java"), CHAIN);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -288,6 +299,27 @@ class JdtCodeNavigationTest {
         } finally {
             ASKING.writeLock().unlock();
         }
+    }
+    /** jdt.ls answers a parameter's position with the method around it, whose callers are not the parameter's */
+    @Test
+    void aVariableHasNoCallers() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Ledger.java", 5, "run"));
+        assertEquals("`run` on line 5 of " + SOURCES + "Ledger.java is no method, constructor or field, so it has no callers:"
+                + " find_references lists where a type or a field is used", err.getMessage());
+    }
+    /** asked at a call, jdt.ls lists the concrete method's own declaration first, which overrides nothing */
+    @Test
+    void aMethodNothingOverridesHasNoImplementations() throws Exception {
+        assertEquals(List.of(), places(navigation.implementations(SOURCES + "Batch.java", 5, "card.refund").getPlaces()));
+    }
+    /** a call chain copied from the diff is answered for its last member, not for the first one written */
+    @Test
+    void aCallChainIsAnsweredForItsLastMember() throws Exception {
+        List<CodeReference> declared = navigation.definitions(SOURCES + "Chain.java", 5, "String.valueOf(value).trim").getPlaces();
+
+        assertEquals(1, declared.size());
+        assertTrue(declared.getFirst().getPlace().startsWith("java.lang.String ("), declared.getFirst().getPlace());
+        assertTrue(declared.getFirst().getExcerpt().lines().skip(DEFINITION_CONTEXT).findFirst().orElseThrow().contains(" trim("), declared.getFirst().getExcerpt());
     }
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test

@@ -210,22 +210,25 @@ public final class CommitRun {
                  * No skipOnBuildFailure check on the modules or the tests: Maven's test fork raises an untolerated failure
                  * itself, as it does for its compile, and a failure of the host building the module models was always
                  * degraded or excluded whatever the setting. Refused here, such a commit was deferred and rebuilt, and its
-                 * review paid for again, on every scheduled run. The navigation is settled before the degraded path waits
-                 * for the review, whose questions would otherwise wait for an import that never comes.
+                 * review paid for again, on every scheduled run. The navigation is settled before the tests, so the
+                 * degraded path never waits for a review whose questions wait for an import that never comes. Modules
+                 * that could not be read are reported only once the tests passed: a test run that failed scored the
+                 * commit as its author's broken build before the modules were read ahead of it, and still does.
                  */
                 BuildVerdict modules = build.modules();
-                if (modules instanceof BuildVerdict.Failed failed) {
-                    navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
-                    return degraded(failed, review);
-                }
-                /** without a review nothing would ask before the analysis, which imports after the tests then */
                 Optional<Exception> importFailed = Optional.empty();
-                if (review.isPresent()) {
+                if (modules instanceof BuildVerdict.Failed) {
+                    navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
+                } else if (review.isPresent()) {
+                    /** without a review nothing would ask before the analysis, which imports after the tests then */
                     importFailed = importWorkTree(registry, navigation);
                 }
 
                 BuildVerdict tested = build.test();
                 if (tested instanceof BuildVerdict.Failed failed) {
+                    return degraded(failed, review);
+                }
+                if (modules instanceof BuildVerdict.Failed failed) {
                     return degraded(failed, review);
                 }
                 if (importFailed.isPresent()) {
@@ -279,14 +282,18 @@ public final class CommitRun {
         return Optional.empty();
     }
     private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
-        /**
-         * The work tree is readied for the language server again while the analysis loads and asks it: the import that
-         * ran before the tests saw the relaxed POMs, and m2e configures a module again from its POM when the load
-         * detaches a project, which the POM given back for the tests would break (m2e-core#1790). A run without a
-         * review imports here.
-         */
-        try (ClassGraphSpec scan = build.projects(); AutoCloseable importable = build.importable()) {
-            registry.load();
+        try (ClassGraphSpec scan = build.projects()) {
+            /**
+             * The work tree is readied for the language server again while it loads: the import that ran before the
+             * tests saw the relaxed POMs, and m2e configures a module again from its POM when the load detaches a
+             * project, which the POM given back for the tests would break (m2e-core#1790). A run without a review
+             * imports here. The POMs are given back before anything is sent, so the review's agents, which read the
+             * same work tree, see the commit's own POMs while the analysis runs, and a POM that could not be given back
+             * fails the run before an outcome is recorded.
+             */
+            try (AutoCloseable importable = build.importable()) {
+                registry.load();
+            }
             CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
 
             Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());

@@ -73,7 +73,8 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final int MAX_LINE_LENGTH = 240;
     /** what an agent writes in front of a member's name ({@code Type.member}, {@code Type#member}) or after it ({@code member(int)}) */
     private static final CharMatcher QUALIFIER_END = CharMatcher.anyOf(".#:");
-    private static final CharMatcher ARGUMENTS_START = CharMatcher.anyOf("(<");
+    private static final CharMatcher OPENING_BRACKETS = CharMatcher.anyOf("(<");
+    private static final CharMatcher CLOSING_BRACKETS = CharMatcher.anyOf(")>");
     private static final String WORD_START = "(?<![\\p{javaJavaIdentifierPart}])";
     private static final String WORD_END = "(?![\\p{javaJavaIdentifierPart}])";
     /** a type's declaration, its name qualified in a class file's disassembly ({@code public class org.example.Foo}) */
@@ -87,6 +88,8 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final String COMMENT_LINE_START = "*";
     /** how many lines a declaration's parameter list may span in a class's text */
     private static final int MAX_PARAMETER_LINES = 12;
+    /** where a call hierarchy item's name ends: {@code refund(String) : void}, {@code Orders(Refunds)}, {@code fee : int} */
+    private static final Pattern CALL_HIERARCHY_NAME_END = Pattern.compile("[\\s(:<]");
     /** how often a name that resolves to nothing right after the import is asked about again */
     private static final long SETTLE_POLL_MILLIS = 250;
     private static final Pattern ANNOTATION = Pattern.compile("@[\\p{javaJavaIdentifierPart}.]+(?:\\([^)]*\\))?");
@@ -125,7 +128,7 @@ public class JdtCodeNavigation implements CodeNavigation {
 
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
-        for (CallHierarchyItem item : searched(await(jdt.prepareCallHierarchy(at)), path)) {
+        for (CallHierarchyItem item : prepared(at, path, symbol)) {
             for (CallHierarchyIncomingCall call : searched(await(jdt.callHierarchyIncomingCalls(item)), path)) {
                 CallHierarchyItem from = call.getFrom();
                 for (Range range : call.getFromRanges()) {
@@ -166,12 +169,12 @@ public class JdtCodeNavigation implements CodeNavigation {
      */
     private CodeAnswer implementationsOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
-        declarations(at, path, symbol);
+        List<? extends Location> declared = declarations(at, path, symbol);
 
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (Location found : searched(await(jdt.implementation(at)), path)) {
-            if (StringUtils.startsWith(found.getUri(), FILE_URI_PREFIX)) {
+            if (BooleanUtils.and(new boolean[] { StringUtils.startsWith(found.getUri(), FILE_URI_PREFIX), BooleanUtils.negate(declares(declared, found)) })) {
                 toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), StringUtils.EMPTY, 0, 0, read));
             }
         }
@@ -243,6 +246,26 @@ public class JdtCodeNavigation implements CodeNavigation {
             throw new InterruptedIOException("interrupted while the analysis asked the language server its own questions");
         }
         throw new IOException("the analysis is using the language server: read the files and grep for now, and ask again later");
+    }
+    /**
+     * The call hierarchy items of the symbol, each naming it. jdt.ls answers a position that holds no method, constructor
+     * or field (a local variable, a parameter, an interface) with the method that encloses it, whose callers would be
+     * listed as the symbol's.
+     */
+    private List<CallHierarchyItem> prepared(Location at, String path, String symbol) throws IOException {
+        String name = bareName(symbol);
+        List<CallHierarchyItem> toReturn = searched(await(jdt.prepareCallHierarchy(at)), path);
+        if (toReturn.stream().allMatch(item -> name.equals(CALL_HIERARCHY_NAME_END.split(item.getName(), 2)[0]))) {
+            return toReturn;
+        }
+        throw new IllegalArgumentException("`" + symbol + "` on line " + (at.getRange().getStart().getLine() + 1) + " of " + path
+                + " is no method, constructor or field, so it has no callers: find_references lists where a type or a field is used");
+    }
+    /** whether a place is one of the declarations, the same file and line: the symbol's own declaration implements nothing */
+    private static boolean declares(List<? extends Location> declared, Location found) {
+        return declared.stream().anyMatch(declaration -> BooleanUtils.and(new boolean[] {
+                declaration.getUri().equals(found.getUri()),
+                declaration.getRange().getStart().getLine() == found.getRange().getStart().getLine() }));
     }
     private Location locate(String path, int line, String symbol) throws IOException {
         Path root = workTree.toRealPath();
@@ -335,7 +358,7 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static Location position(Path file, String path, int line, List<String> lines, String symbol) {
         String name = bareName(symbol);
         List<Pattern> forms = Lists.newArrayList();
-        qualifier(symbol).ifPresent(qualifier -> forms.add(Pattern.compile(WORD_START + Pattern.quote(qualifier) + "\\s*(?:\\.|::)\\s*(" + Pattern.quote(name) + ")" + WORD_END)));
+        qualifier(symbol).ifPresent(qualifier -> forms.add(Pattern.compile(WORD_START + Pattern.quote(qualifier) + "(?:\\s*\\([^()]*\\))?\\s*(?:\\.|::)\\s*(" + Pattern.quote(name) + ")" + WORD_END)));
         forms.add(Pattern.compile(WORD_START + "(" + Pattern.quote(name) + ")" + WORD_END));
         int center = line - 1;
         int farthest = Math.max(center, lines.size() - 1 - center);
@@ -516,27 +539,92 @@ public class JdtCodeNavigation implements CodeNavigation {
         String type = words.size() > 1 ? Joiner.on(StringUtils.EMPTY).join(words.subList(0, words.size() - 1)) : Joiner.on(StringUtils.EMPTY).join(words);
         return type.substring(type.lastIndexOf('.') + 1);
     }
-    /** the name in front of the member's, as written: {@code person} of {@code person.name}, {@code b} of {@code a.b.c} */
+    /**
+     * The name in front of the member's, as written: {@code person} of {@code person.name}, {@code findById} of
+     * {@code repository.findById(id).orElseThrow}, without its own argument list.
+     */
     private static Optional<String> qualifier(String symbol) {
-        String written = StringUtils.strip(symbol);
-        int arguments = ARGUMENTS_START.indexIn(written);
-        if (arguments >= 0) {
-            written = written.substring(0, arguments);
+        String written = withoutArguments(symbol);
+        int separator = lastSeparator(written);
+        if (separator < 0) {
+            return Optional.empty();
         }
-        String qualified = QUALIFIER_END.trimTrailingFrom(written.substring(0, Math.max(0, QUALIFIER_END.lastIndexIn(written))));
-        return Optional.of(qualified.substring(QUALIFIER_END.lastIndexIn(qualified) + 1).strip()).filter(StringUtils::isNotEmpty);
+        String qualified = withoutArguments(QUALIFIER_END.trimTrailingFrom(written.substring(0, separator)));
+        return Optional.of(qualified.substring(lastSeparator(qualified) + 1).strip()).filter(StringUtils::isNotEmpty);
     }
+    /**
+     * The member's name as written, after the last separator outside an argument or type-argument list: an agent copies
+     * a call chain from the diff ({@code repository.findById(id).orElseThrow}), and cutting it at its first parenthesis
+     * answered for {@code findById}, a name on the same line, with no word that another member was answered for.
+     */
     private static String bareName(String symbol) {
-        String unqualified = StringUtils.strip(symbol);
-        int arguments = ARGUMENTS_START.indexIn(unqualified);
-        if (arguments >= 0) {
-            unqualified = unqualified.substring(0, arguments);
+        String written = withoutArguments(symbol);
+        String toReturn = written.substring(lastSeparator(written) + 1).strip();
+        if (toReturn.startsWith("<")) {
+            toReturn = toReturn.substring(closing(toReturn) + 1).strip();
         }
-        unqualified = unqualified.substring(QUALIFIER_END.lastIndexIn(unqualified) + 1).strip();
-        if (StringUtils.isNotEmpty(unqualified)) {
-            return unqualified;
+        if (StringUtils.isNotEmpty(toReturn)) {
+            return toReturn;
         }
         throw new IllegalArgumentException("`" + symbol + "` names no symbol: give its name as written on the line");
+    }
+    /** the text without a trailing argument or type-argument list: {@code refund(String)} as {@code refund} */
+    private static String withoutArguments(String written) {
+        String toReturn = StringUtils.strip(written);
+        if (StringUtils.endsWithAny(toReturn, ")", ">")) {
+            int opening = opening(toReturn);
+            if (opening > 0) {
+                toReturn = toReturn.substring(0, opening).strip();
+            }
+        }
+        return toReturn;
+    }
+    /** the index of the bracket that opens the one the text ends with, or -1 */
+    private static int opening(String text) {
+        int depth = 0;
+        for (int at = text.length() - 1; at >= 0; at--) {
+            char c = text.charAt(at);
+            if (CLOSING_BRACKETS.matches(c)) {
+                depth++;
+            } else if (OPENING_BRACKETS.matches(c)) {
+                depth--;
+                if (depth == 0) {
+                    return at;
+                }
+            }
+        }
+        return -1;
+    }
+    /** the index of the bracket that closes the one the text starts with, or the text's last index */
+    private static int closing(String text) {
+        int depth = 0;
+        for (int at = 0; at < text.length(); at++) {
+            char c = text.charAt(at);
+            if (OPENING_BRACKETS.matches(c)) {
+                depth++;
+            } else if (CLOSING_BRACKETS.matches(c)) {
+                depth--;
+                if (depth == 0) {
+                    return at;
+                }
+            }
+        }
+        return text.length() - 1;
+    }
+    /** the index of the last separator outside an argument or type-argument list, or -1 */
+    private static int lastSeparator(String text) {
+        int depth = 0;
+        for (int at = text.length() - 1; at >= 0; at--) {
+            char c = text.charAt(at);
+            if (CLOSING_BRACKETS.matches(c)) {
+                depth++;
+            } else if (OPENING_BRACKETS.matches(c)) {
+                depth--;
+            } else if (BooleanUtils.and(new boolean[] { depth == 0, QUALIFIER_END.matches(c) })) {
+                return at;
+            }
+        }
+        return -1;
     }
 
     private interface Question {
