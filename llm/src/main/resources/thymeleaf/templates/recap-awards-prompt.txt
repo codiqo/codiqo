@@ -12,7 +12,7 @@ You are writing the script for a short internal award reel that celebrates the t
 [# th:if="${c.firstName != null}"]  - first name: [(${c.firstName})]
 [/][# th:if="${c.contender.headlineValue != null}"]  - [(${c.contender.headlineLabel})]: [(${c.contender.headlineValue})]
 [/][# th:if="${c.contender.commits != null}"]  - commits: [(${c.contender.commits})]
-[/][# th:if="${c.contender.seniorGradeCommits != null}"]  - senior-grade commits: [(${c.contender.seniorGradeCommits})]
+[/][# th:if="${c.contender.seniorGradeCommits != null}"]  - complex commits (task complexity 8-10): [(${c.contender.seniorGradeCommits})]
 [/][# th:if="${c.contender.filesChanged != null}"]  - files touched: [(${c.contender.filesChanged})]
 [/][# th:if="${c.contender.linesChanged != null}"]  - lines changed: [(${c.contender.linesChanged})]
 [/][# th:if="${c.contender.avgComplexity != null}"]  - average task complexity (1-10): [(${c.contender.avgComplexity})]
