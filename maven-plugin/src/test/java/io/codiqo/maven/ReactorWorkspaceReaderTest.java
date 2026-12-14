@@ -1,7 +1,6 @@
 package io.codiqo.maven;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,55 +105,6 @@ class ReactorWorkspaceReaderTest {
                 "jars are answered only once the effective model gives the output directory");
     }
     /**
-     * A module named by its file shares its directory only with another module Maven builds, the directory compared as a
-     * real path; one named by its directory never does, so an ordinary reactor walks as it always has
-     */
-    @Test
-    void onlyAModuleNamedByItsFileSharesADirectoryWithAnEffectiveModule() throws Exception {
-        Path root = dir.resolve("reactor");
-        pom(root, "<groupId>com.example</groupId><artifactId>parent</artifactId><version>1</version>");
-        pom(root.resolve("tools"), "<groupId>com.example</groupId><artifactId>tools</artifactId><version>1</version>");
-        Files.writeString(root.resolve("tools/pom-java21.xml"), "<project/>", StandardCharsets.UTF_8);
-        Files.createDirectories(root.resolve("alone"));
-        Files.writeString(root.resolve("alone/pom-java21.xml"), "<project/>", StandardCharsets.UTF_8);
-        Files.createSymbolicLink(root.resolve("tools-link"), root.resolve("tools"));
-
-        ReactorWorkspaceReader onlyTheVariant = new ReactorWorkspaceReader();
-        onlyTheVariant.add(effective(root.resolve("pom.xml"), "parent"));
-        onlyTheVariant.add(effective(root.resolve("tools/pom-java21.xml"), "tools-java21"));
-        assertFalse(onlyTheVariant.sharesDirectory(root.resolve("tools/pom-java21.xml").toFile()), "a pom.xml Maven does not build");
-
-        ReactorWorkspaceReader both = new ReactorWorkspaceReader();
-        both.add(effective(root.resolve("pom.xml"), "parent"));
-        both.add(effective(root.resolve("tools/pom.xml"), "tools"));
-        both.add(effective(root.resolve("tools/pom-java21.xml"), "tools-java21"));
-        both.add(effective(root.resolve("alone/pom-java21.xml"), "alone"));
-        assertTrue(both.sharesDirectory(root.resolve("tools/pom-java21.xml").toFile()), "beside the directory's own module");
-        assertTrue(both.sharesDirectory(root.resolve("tools-link/pom-java21.xml").toFile()), "a symlinked spelling of that directory");
-        assertFalse(both.sharesDirectory(root.resolve("tools/pom.xml").toFile()), "a module named by its directory");
-        assertFalse(both.sharesDirectory(root.resolve("alone/pom-java21.xml").toFile()), "the only module of its directory");
-
-        ReactorWorkspaceReader unbuilt = new ReactorWorkspaceReader();
-        unbuilt.addModulePom(root.resolve("tools/pom.xml").toFile());
-        unbuilt.add(effective(root.resolve("tools/pom-java21.xml"), "tools-java21"));
-        assertTrue(unbuilt.sharesDirectory(root.resolve("tools/pom-java21.xml").toFile()), "beside a module whose model the pre-read could not build");
-    }
-    /** a POM file that is itself a symlink belongs to the directory it is listed in, not the one it points into */
-    @Test
-    void aSymlinkedPomFileBelongsToItsOwnDirectory() throws Exception {
-        Path root = dir.resolve("reactor");
-        pom(root.resolve("tools"), "<groupId>com.example</groupId><artifactId>tools</artifactId><version>1</version>");
-        Files.createDirectories(root.resolve("build"));
-        Files.writeString(root.resolve("build/pom-java21.xml"), "<project/>", StandardCharsets.UTF_8);
-        Files.createSymbolicLink(root.resolve("tools/pom-java21.xml"), root.resolve("build/pom-java21.xml"));
-
-        ReactorWorkspaceReader reader = new ReactorWorkspaceReader();
-        reader.add(effective(root.resolve("tools/pom.xml"), "tools"));
-        reader.add(effective(root.resolve("tools/pom-java21.xml"), "tools-java21"));
-
-        assertTrue(reader.sharesDirectory(root.resolve("tools/pom-java21.xml").toFile()));
-    }
-    /**
      * A module named by its POM file is left to its effective model: the raw read cannot tell a variant Maven builds from
      * one it does not, and following a file entry that names the listing POM itself would never end
      */
@@ -173,6 +123,30 @@ class ReactorWorkspaceReaderTest {
 
         reader.add(effective(root.resolve("pom-shade.xml"), "shade"));
         assertEquals(root.resolve("pom-shade.xml").toFile(), reader.findArtifact(shadePom));
+    }
+    /**
+     * A module named by its file never replaces an effective module of its coordinates, and takes coordinates only a raw
+     * POM has, which may be a directory module only an inactive profile lists
+     */
+    @Test
+    void aModuleAddedIfAbsentNeverReplacesAnEffectiveModule() throws Exception {
+        ReactorWorkspaceReader reader = new ReactorWorkspaceReader();
+        reader.add(module("tools", true));
+        reader.addIfAbsent(effective(dir.resolve("tools/pom-java21.xml"), "tools"));
+        assertEquals(dir.resolve("tools/pom.xml").toFile(), reader.findArtifact(new DefaultArtifact(GROUP, "tools", "pom", VERSION)));
+        assertEquals(dir.resolve("tools/target/classes").toFile(), reader.findArtifact(new DefaultArtifact(GROUP, "tools", "jar", VERSION)));
+
+        reader.addIfAbsent(effective(dir.resolve("tools/pom-extra.xml"), "extra"));
+        assertEquals(dir.resolve("tools/pom-extra.xml").toFile(), reader.findArtifact(new DefaultArtifact(GROUP, "extra", "pom", VERSION)));
+
+        Path root = dir.resolve("reactor");
+        pom(root, """
+                <groupId>com.example</groupId><artifactId>parent</artifactId><version>2.0.104-SNAPSHOT</version><packaging>pom</packaging>
+                <modules><module>lib</module></modules>""");
+        pom(root.resolve("lib"), "<groupId>com.example</groupId><artifactId>lib</artifactId><version>2.0.104-SNAPSHOT</version>");
+        ReactorWorkspaceReader raw = ReactorWorkspaceReader.fromPoms(root.resolve("pom.xml").toFile(), Lists.<String>newArrayList()::add);
+        raw.addIfAbsent(effective(root.resolve("lib/pom-java21.xml"), "lib"));
+        assertEquals(root.resolve("lib/pom-java21.xml").toFile(), raw.findArtifact(new DefaultArtifact(GROUP, "lib", "pom", VERSION)));
     }
     @Test
     void anExpressionVersionOrAnUnreadablePomIsLeftAsItResolvedBefore() throws Exception {
@@ -210,7 +184,7 @@ class ReactorWorkspaceReaderTest {
         model.setBuild(build);
 
         MavenProject toReturn = new MavenProject(model);
-        toReturn.setFile(Files.writeString(Files.createDirectories(base).resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8).toFile());
+        toReturn.setFile(base.resolve("pom.xml").toFile());
         return toReturn;
     }
     /** an effective module model of an existing POM, as the reactor pre-read hands it to add() */
