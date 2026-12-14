@@ -130,7 +130,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
 
                     JdtLspClient c = getClient();
                     c.initialize();
-                    c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                    try {
+                        c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                    } catch (TimeoutException err) {
+                        /** the halt and the review's agents read this message, which a bare timeout leaves empty */
+                        throw (TimeoutException) new TimeoutException("jdt.ls did not report the work tree imported within " + args.getImportTimeout()).initCause(err);
+                    }
                     awaitWorkspaceInitialization();
                     limitCallerSearchesToSources();
                     stopWatch.stop();
@@ -419,13 +424,19 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             return either.getRight();
         }).collect(Collectors.toList()));
     }
+    /** whether the server this started has exited: killed, crashed or closed */
+    public boolean hasExited() {
+        return Objects.nonNull(jdt) && BooleanUtils.negate(jdt.isAlive());
+    }
     /** closes once: a failed import closes the server before the registry that owns it does */
     @Override
     public void close() throws IOException {
         if (closed.compareAndSet(false, true)) {
             try {
                 JdtLspClient toClose = curr.get();
-                if (Objects.nonNull(toClose)) {
+                if (BooleanUtils.and(new boolean[] { Objects.nonNull(toClose), hasExited() })) {
+                    toClose.release();
+                } else if (Objects.nonNull(toClose)) {
                     toClose.close();
                 }
             } finally {

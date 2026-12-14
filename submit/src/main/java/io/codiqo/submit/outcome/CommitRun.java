@@ -200,46 +200,62 @@ public final class CommitRun {
          * build's JVMs, and answers the agents' questions while the tests run. The server is downloaded before the
          * review is paid for.
          */
-        try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
-            fetch.downloadJdtls(logFactory, args);
-
-            PendingNavigation navigation = new PendingNavigation(args.getLspQueryTimeout());
-            Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
+        try (Fetch fetch = new Fetch(args)) {
+            LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch);
             try {
-                /**
-                 * No skipOnBuildFailure check on the modules or the tests: Maven's test fork raises an untolerated failure
-                 * itself, as it does for its compile, and a failure of the host building the module models was always
-                 * degraded or excluded whatever the setting. Refused here, such a commit was deferred and rebuilt, and its
-                 * review paid for again, on every scheduled run. The navigation is settled before the tests, so the
-                 * degraded path never waits for a review whose questions wait for an import that never comes. Modules
-                 * that could not be read are reported only once the tests passed: a test run that failed scored the
-                 * commit as its author's broken build before the modules were read ahead of it, and still does.
-                 */
-                BuildVerdict modules = build.modules();
-                Optional<Exception> importFailed = Optional.empty();
-                if (modules instanceof BuildVerdict.Failed) {
-                    navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
-                } else if (review.isPresent()) {
-                    /** without a review nothing would ask before the analysis, which imports after the tests then */
-                    importFailed = importWorkTree(registry, navigation);
-                }
-
-                BuildVerdict tested = build.test();
-                if (tested instanceof BuildVerdict.Failed failed) {
-                    return degraded(failed, review);
-                }
-                if (modules instanceof BuildVerdict.Failed failed) {
-                    return degraded(failed, review);
-                }
-                if (importFailed.isPresent()) {
-                    throw importFailed.get();
-                }
-                BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
-                return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, ((BuildVerdict.Passed) compiled).getTook(), passed.getTook())));
+                return analyseCompiled((BuildVerdict.Passed) compiled, fetch, registry);
             } finally {
-                navigation.notImported("the run ended before the language server imported the work tree");
-                close(review);
+                closeLanguages(registry);
             }
+        }
+    }
+    /** the full analysis of a commit that compiled, with the one language server the review and the analysis share */
+    private CommitOutcome analyseCompiled(BuildVerdict.Passed compiled, Fetch fetch, LanguageProcessors registry) throws Exception {
+        fetch.downloadJdtls(logFactory, args);
+
+        PendingNavigation navigation = new PendingNavigation(args.getLspQueryTimeout());
+        Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
+        try {
+            /**
+             * No skipOnBuildFailure check on the modules or the tests: Maven's test fork raises an untolerated failure
+             * itself, as it does for its compile, and a failure of the host building the module models was always
+             * degraded or excluded whatever the setting. Refused here, such a commit was deferred and rebuilt, and its
+             * review paid for again, on every scheduled run. The navigation is settled before the tests, so the
+             * degraded path never waits for a review whose questions wait for an import that never comes. Modules
+             * that could not be read are reported only once the tests passed: a test run that failed scored the
+             * commit as its author's broken build before the modules were read ahead of it, and still does. A failure
+             * on Codiqo's side ahead of the tests, reading the modules or readying the work tree for the import, is held
+             * until the tests passed, as a failed import is, for the same reason.
+             */
+            Optional<Exception> failedAhead = Optional.empty();
+            BuildVerdict modules = BuildVerdict.passed(Optional.empty());
+            try {
+                modules = build.modules();
+            } catch (Exception err) {
+                failedAhead = Optional.of(held(err));
+            }
+            if (BooleanUtils.or(new boolean[] { failedAhead.isPresent(), modules instanceof BuildVerdict.Failed })) {
+                navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
+            } else if (review.isPresent()) {
+                /** without a review nothing would ask before the analysis, which imports after the tests then */
+                failedAhead = importWorkTree(registry, navigation);
+            }
+
+            BuildVerdict tested = build.test();
+            if (tested instanceof BuildVerdict.Failed failed) {
+                return degraded(failed, review);
+            }
+            if (modules instanceof BuildVerdict.Failed failed) {
+                return degraded(failed, review);
+            }
+            if (failedAhead.isPresent()) {
+                throw failedAhead.get();
+            }
+            BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
+            return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, compiled.getTook(), passed.getTook())));
+        } finally {
+            navigation.notImported("the run ended before the language server imported the work tree");
+            close(review);
         }
     }
     /**
@@ -252,24 +268,23 @@ public final class CommitRun {
      */
     private Optional<Exception> importWorkTree(LanguageProcessors registry, PendingNavigation navigation) throws Exception {
         log.info(MemoryReport.snapshot("before language server load"));
+        AutoCloseable importable;
+        try {
+            importable = build.importable();
+        } catch (Exception err) {
+            return notImported(navigation, held(err));
+        }
+
         Optional<Exception> failed = Optional.empty();
-        AutoCloseable importable = build.importable();
         try {
             registry.importWorkTree();
         } catch (Exception err) {
-            if (BooleanUtils.or(new boolean[] { Thread.currentThread().isInterrupted(), ExceptionUtils.indexOfType(err, InterruptedException.class) >= 0 })) {
-                throw err;
-            }
-            failed = Optional.of(err);
+            failed = Optional.of(held(err));
         } finally {
             importable.close();
         }
-
         if (failed.isPresent()) {
-            String cause = ExceptionUtils.getRootCauseMessage(failed.get());
-            log.warn("commit %s: the language server could not import the work tree, so the review reads the code without it: %s", args.getCommitId(), cause);
-            navigation.notImported("the language server could not import the work tree: " + cause);
-            return failed;
+            return notImported(navigation, failed.get());
         }
         log.info(MemoryReport.snapshot("after language server load"));
 
@@ -280,6 +295,25 @@ public final class CommitRun {
             navigation.notImported("no language of this commit has a model of its code");
         }
         return Optional.empty();
+    }
+    /** the review's navigation told why there is none, and the failure that left it without one, held for the run */
+    private Optional<Exception> notImported(PendingNavigation navigation, Exception failed) {
+        String cause = ExceptionUtils.getRootCauseMessage(failed);
+        log.warn("commit %s: the language server could not import the work tree, so the review reads the code without it: %s", args.getCommitId(), cause);
+        navigation.notImported("the language server could not import the work tree: " + cause);
+        return Optional.of(failed);
+    }
+    /**
+     * The language servers are closed once the commit's outcome is recorded, and a server that cannot shut down, one
+     * killed during the test run among them, is logged: it serves nothing more, and its failure would otherwise replace
+     * that outcome with a halt.
+     */
+    private void closeLanguages(LanguageProcessors registry) {
+        try {
+            registry.close();
+        } catch (IOException | RuntimeException err) {
+            log.warn("commit %s: the language servers did not shut down: %s", args.getCommitId(), ExceptionUtils.getRootCauseMessage(err));
+        }
     }
     private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
         try (ClassGraphSpec scan = build.projects()) {
@@ -571,6 +605,13 @@ public final class CommitRun {
                 log.warn("failed to close project spec %s: %s", spec, err.getMessage());
             }
         }
+    }
+    /** a failure on Codiqo's side ahead of the tests, held until they passed; an interrupt is the run being stopped */
+    private static Exception held(Exception err) throws Exception {
+        if (BooleanUtils.or(new boolean[] { Thread.currentThread().isInterrupted(), ExceptionUtils.indexOfType(err, InterruptedException.class) >= 0 })) {
+            throw err;
+        }
+        return err;
     }
     /** cancels a review still running, whose interrupt makes it stop its OpenCode server and delete the server's home */
     private static void close(Optional<LocalReviewRun> review) throws InterruptedException {

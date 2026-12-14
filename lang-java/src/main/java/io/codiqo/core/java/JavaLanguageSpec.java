@@ -6,6 +6,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.InvocationTargetException;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -75,6 +77,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
+import com.google.common.reflect.Reflection;
 
 import edu.umd.cs.findbugs.BugCollection;
 import edu.umd.cs.findbugs.BugCollectionBugReporter;
@@ -88,7 +91,6 @@ import edu.umd.cs.findbugs.PluginLoader;
 import edu.umd.cs.findbugs.SourceLineAnnotation;
 import edu.umd.cs.findbugs.config.UserPreferences;
 import edu.umd.cs.findbugs.plugins.DuplicatePluginIdException;
-import io.codiqo.api.IncomingCallsResolver;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.JvmProjectSpec;
 import io.codiqo.api.LanguageSpec;
@@ -110,6 +112,7 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.jdtls.JdtLspProjectImporter;
+import io.codiqo.jdtls.Lsp4jQuery;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.lang.spec.JInvocationBlock;
 import io.codiqo.lang.spec.JavaCodeBlockInfo;
@@ -214,8 +217,22 @@ public class JavaLanguageSpec implements LanguageSpec {
         });
         return List.copyOf(builder);
     };
-    private final IncomingCallsResolver incomingCallsResolver;
-    private final JdtLspProjectImporter jdt;
+    private final LogFactory logFactory;
+    private final Fetch fetch;
+    /**
+     * The language server, replaced when it exited after the import: a commit's run imports before its tests and keeps
+     * jdt.ls beside the test JVMs, where it can be killed (the out-of-memory killer picks the largest process), and the
+     * analysis then imports again, as it did when it imported only after the tests. The review's questions reach the
+     * current one through {@link #current}.
+     */
+    private final AtomicReference<JdtLspProjectImporter> jdt = new AtomicReference<>();
+    private final Lsp4jQuery current = Reflection.newProxy(Lsp4jQuery.class, (proxy, method, arguments) -> {
+        try {
+            return method.invoke(jdt.get(), arguments);
+        } catch (InvocationTargetException err) {
+            throw err.getCause();
+        }
+    });
     /**
      * Set once the work tree was imported, by importWorkTree or by load, which imports first when nothing did: before
      * that jdt.ls has no client a query could go through, and navigation() answers with none.
@@ -241,8 +258,9 @@ public class JavaLanguageSpec implements LanguageSpec {
     public JavaLanguageSpec(LogFactory logFactory, RunArgs args, Fetch fetch) {
         this.log = logFactory.getLogger(getClass());
         this.args = Objects.requireNonNull(args);
-        this.jdt = new JdtLspProjectImporter(logFactory, args, fetch);
-        this.incomingCallsResolver = new JdtIncomingCallsResolver(log, args, jdt);
+        this.logFactory = Objects.requireNonNull(logFactory);
+        this.fetch = Objects.requireNonNull(fetch);
+        this.jdt.set(new JdtLspProjectImporter(logFactory, args, fetch));
     }
     @Override
     public void load() {
@@ -254,7 +272,14 @@ public class JavaLanguageSpec implements LanguageSpec {
         Lock analysing = asking.writeLock();
         analysing.lock();
         try {
-            jdt.load();
+            JdtLspProjectImporter importer = jdt.get();
+            if (importer.hasExited()) {
+                log.warn("the language server exited after it imported the work tree, so the analysis starts it again and imports the work tree anew");
+                closeExited(importer);
+                importer = new JdtLspProjectImporter(logFactory, args, fetch);
+                jdt.set(importer);
+            }
+            importer.load();
             imported.set(true);
         } finally {
             analysing.unlock();
@@ -266,15 +291,23 @@ public class JavaLanguageSpec implements LanguageSpec {
      */
     @Override
     public void importWorkTree() {
-        jdt.importWorkTree();
+        jdt.get().importWorkTree();
         imported.set(true);
     }
     @Override
     public Optional<CodeNavigation> navigation() {
         if (imported.get()) {
-            return Optional.of(new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout(), asking.readLock()));
+            return Optional.of(new JdtCodeNavigation(current, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout(), asking.readLock()));
         }
         return Optional.empty();
+    }
+    /** what is left of a server that exited, its socket among it: what failed to close is logged, since it serves nothing */
+    private void closeExited(JdtLspProjectImporter exited) {
+        try {
+            exited.close();
+        } catch (IOException err) {
+            log.warn("could not close what is left of the language server that exited: %s", ExceptionUtils.getRootCauseMessage(err));
+        }
     }
     @Override
     public Language lang() {
@@ -390,7 +423,7 @@ public class JavaLanguageSpec implements LanguageSpec {
         Lock analysing = asking.writeLock();
         analysing.lock();
         try {
-            incomingCallsResolver.resolve(summary, analysis);
+            new JdtIncomingCallsResolver(log, args, jdt.get()).resolve(summary, analysis);
         } finally {
             analysing.unlock();
         }
@@ -413,7 +446,7 @@ public class JavaLanguageSpec implements LanguageSpec {
     @Override
     public void close() throws IOException {
         List<AutoCloseable> toClose = Lists.newArrayList(registries.values());
-        toClose.add(jdt);
+        toClose.add(jdt.get());
         Exception err = IOUtil.closeAll(toClose);
         if (Objects.nonNull(err)) {
             throw new IOException(err);

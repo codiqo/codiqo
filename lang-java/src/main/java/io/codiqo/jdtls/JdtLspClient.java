@@ -624,9 +624,16 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         } catch (TimeoutException err) {
             throw new IOException(err);
         } finally {
-            startListening.cancel(true);
-            executor.shutdown();
+            release();
         }
+    }
+    /**
+     * Stops listening and lets the client's threads end, without asking the server to shut down: a server that has
+     * exited never answers, and the shutdown request waited out its whole minute.
+     */
+    public void release() {
+        startListening.cancel(true);
+        executor.shutdown();
     }
     private boolean importerEnabled(BuildTool importer) {
         BuildTool buildTool = args.getBuildTool();
