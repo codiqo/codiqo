@@ -7,12 +7,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.time.StopWatch;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -24,8 +26,10 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import io.codiqo.api.LanguageProcessors;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.CodeUnitModel;
 import io.codiqo.core.DefaultLanguageProcessors;
@@ -46,6 +50,7 @@ import io.codiqo.llm.review.UnitLabels;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenLogFactory;
+import io.codiqo.util.Fetch;
 import lombok.Value;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
@@ -137,6 +142,14 @@ public class ReviewCommitMojo extends AbstractMojo {
     @Parameter(property = "codiqo.resourceUrl", defaultValue = RunArgs.DEFAULT_RESOURCE_URL)
     private String resourceUrl;
 
+    /**
+     * Prototype: imports the reviewed directory into each language's server before the review, and gives the agents its
+     * answers about the code as tools (callers, implementations, definitions). The import resolves the project's
+     * dependencies with Maven's settings and reads the directory's POMs, so the directory must hold a Maven project.
+     */
+    @Parameter(property = "codiqo.review.navigation", defaultValue = "false")
+    private boolean navigation;
+
     @Override
     public void execute() throws MojoExecutionException {
         RunArgs args = MojoSettings.runArgs(this, mojoExecution, defaults -> defaults.setReviewTraceDirectory(output.getAbsoluteFile().getParentFile()));
@@ -147,43 +160,63 @@ public class ReviewCommitMojo extends AbstractMojo {
         }
 
         try {
-            Optional<LocalReviewer.BuildSource<StaticFinding>> source = Optional.empty();
-            if (Objects.nonNull(findings)) {
-                List<StaticFinding> given = JsonMapper.builder().build().readerForListOf(StaticFinding.class).readValue(findings);
-                warnUnlisted(given);
-                source = Optional.of(() -> given);
+            if (navigation) {
+                reviewWithNavigation(args, endpoint);
+            } else {
+                review(args, endpoint, Optional.empty());
             }
-            LocalReviewer reviewer = new LocalReviewer(args, endpoint, LocalReviewGuidance.read(directory, getLog()), ReviewTags.NONE, List.of(), DefaultLanguageProcessors.reviewLanguages(),
-                    new MavenLogFactory(getLog()).getLogger(LocalReviewer.class));
-            Optional<AnalysisSubmissionModel> analysed = Optional.empty();
-            if (Objects.nonNull(submission)) {
-                /** the analysis goals write YAML unless told otherwise */
-                ObjectMapper mapper = JsonMapper.builder().build();
-                if (YAML_EXTENSIONS.contains(FilenameUtils.getExtension(submission.getName()))) {
-                    mapper = SubmitAnalysisFileMojo.yamlMapper();
-                }
-                AnalysisSubmissionModel read = mapper.readerFor(AnalysisSubmissionModel.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(submission);
-                requireReviewedCommit(read);
-                analysed = Optional.of(read);
-            }
-            Optional<UnitLabelling.Checklist> checklist = analysed.map(UnitLabelling::checklist);
-            Optional<LocalReviewer.BuildSource<ReviewUnit>> units = checklist.map(listed -> listed::getListed);
-
-            LocalReviewer.ReviewOutcome result = switch (reviewer.reviewThenFollowUp(directory.toPath(), commit, units, source)) {
-                case ReviewVerdict.Succeeded succeeded -> succeeded.getOutcome();
-                case ReviewVerdict.Failed failed -> throw new IOException(failed.getReason(), failed.getError());
-            };
-            logFindings(result.getReview());
-            result.getTriage().ifPresent(this::logTriage);
-
-            Optional<LabellingReport> labelling = Optional.empty();
-            if (BooleanUtils.and(new boolean[] { analysed.isPresent(), Objects.nonNull(result.getReview().getAssessment()) })) {
-                labelling = Optional.of(compare(analysed.get(), checklist.get(), result));
-            }
-            writeReport(result.getReview(), result.getTriage(), labelling);
         } catch (Exception err) {
             throw new MojoExecutionException("local review of " + commit + " failed: " + err.getMessage(), err);
         }
+    }
+    private void reviewWithNavigation(RunArgs args, ReviewEndpoint endpoint) throws Exception {
+        MavenLogFactory logFactory = new MavenLogFactory(getLog());
+        try (Repository repository = new FileRepositoryBuilder().findGitDir(directory).setMustExist(true).build(); Fetch fetch = new Fetch(args)) {
+            /** no build tool set, so the language server imports the directory with whichever importer its build files call for */
+            args.setGit(repository);
+            try (LanguageProcessors languages = new DefaultLanguageProcessors(logFactory, args, fetch)) {
+                StopWatch watch = StopWatch.createStarted();
+                languages.load();
+                getLog().info(String.format("language servers imported %s in %ds", directory, watch.getTime(TimeUnit.SECONDS)));
+                review(args, endpoint, languages.navigation());
+            }
+        }
+    }
+    private void review(RunArgs args, ReviewEndpoint endpoint, Optional<CodeNavigation> codeNavigation) throws Exception {
+        Optional<LocalReviewer.BuildSource<StaticFinding>> source = Optional.empty();
+        if (Objects.nonNull(findings)) {
+            List<StaticFinding> given = JsonMapper.builder().build().readerForListOf(StaticFinding.class).readValue(findings);
+            warnUnlisted(given);
+            source = Optional.of(() -> given);
+        }
+        LocalReviewer reviewer = new LocalReviewer(args, endpoint, LocalReviewGuidance.read(directory, getLog()), ReviewTags.NONE, List.of(), DefaultLanguageProcessors.reviewLanguages(),
+                codeNavigation, new MavenLogFactory(getLog()).getLogger(LocalReviewer.class));
+        Optional<AnalysisSubmissionModel> analysed = Optional.empty();
+        if (Objects.nonNull(submission)) {
+            /** the analysis goals write YAML unless told otherwise */
+            ObjectMapper mapper = JsonMapper.builder().build();
+            if (YAML_EXTENSIONS.contains(FilenameUtils.getExtension(submission.getName()))) {
+                mapper = SubmitAnalysisFileMojo.yamlMapper();
+            }
+            AnalysisSubmissionModel read = mapper.readerFor(AnalysisSubmissionModel.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(submission);
+            requireReviewedCommit(read);
+            analysed = Optional.of(read);
+        }
+        Optional<UnitLabelling.Checklist> checklist = analysed.map(UnitLabelling::checklist);
+        Optional<LocalReviewer.BuildSource<ReviewUnit>> units = checklist.map(listed -> listed::getListed);
+
+        LocalReviewer.ReviewOutcome result = switch (reviewer.reviewThenFollowUp(directory.toPath(), commit, units, source)) {
+            case ReviewVerdict.Succeeded succeeded -> succeeded.getOutcome();
+            case ReviewVerdict.Failed failed -> throw new IOException(failed.getReason(), failed.getError());
+        };
+        logFindings(result.getReview());
+        result.getTriage().ifPresent(this::logTriage);
+
+        Optional<LabellingReport> labelling = Optional.empty();
+        if (BooleanUtils.and(new boolean[] { analysed.isPresent(), Objects.nonNull(result.getReview().getAssessment()) })) {
+            labelling = Optional.of(compare(analysed.get(), checklist.get(), result));
+        }
+        writeReport(result.getReview(), result.getTriage(), labelling);
     }
     /**
      * A findings file may name a tool the static analysis review keeps no lists for: the triage still judges its findings

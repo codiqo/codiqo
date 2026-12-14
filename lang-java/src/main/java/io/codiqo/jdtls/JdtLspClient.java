@@ -113,7 +113,7 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
     private final RunArgs args;
     private final Map<String, Object> runtime;
     private final Path extensionBundle;
-    private final Launcher<LanguageServer> launcher;
+    private final Launcher<JdtLanguageServer> launcher;
     private final Future<Void> startListening;
 
     public JdtLspClient(LogFactory logFactory, RunArgs args, Map<String, Object> runtime, Path extensionBundle, Socket socket) throws IOException {
@@ -121,9 +121,9 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         this.args = Objects.requireNonNull(args);
         this.runtime = Objects.requireNonNull(runtime);
         this.extensionBundle = Objects.requireNonNull(extensionBundle);
-        this.launcher = new Builder<LanguageServer>()
+        this.launcher = new Builder<JdtLanguageServer>()
                 .setLocalService(this)
-                .setRemoteInterface(LanguageServer.class)
+                .setRemoteInterface(JdtLanguageServer.class)
                 .setInput(socket.getInputStream())
                 .setOutput(socket.getOutputStream())
                 .setExecutorService(executor)
@@ -133,6 +133,9 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
     }
     public CompletableFuture<StatusReport> ready() {
         return ready;
+    }
+    public JdtLanguageServer jdt() {
+        return launcher.getRemoteProxy();
     }
     @Override
     public LanguageServer get() {
@@ -503,7 +506,14 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         java.put("rename", Map.of("enabled", true));
         java.put("telemetry", Map.of("enabled", false));
 
-        Map<String, Serializable> toApply = Map.<String, Serializable>of("bundles", (Serializable) List.of(extensionBundle.toString()), "settings", (Serializable) Map.of("java", java));
+        /**
+         * Without classFileContentsSupport jdt.ls leaves out of a definition every place that lies in a class file (a JDK
+         * or library class), since a client that cannot ask for its contents could not open it; the review's agents ask
+         * for that code through java/classFileContents. The analysis's caller searches cover project sources only
+         * (SourcesOnlyCallerSearch), so no class file reaches them either way.
+         */
+        Map<String, Serializable> toApply = Map.<String, Serializable>of("bundles", (Serializable) List.of(extensionBundle.toString()), "settings", (Serializable) Map.of("java", java),
+                "extendedClientCapabilities", (Serializable) Map.of("classFileContentsSupport", true));
         params.setInitializationOptions(toApply);
 
         LanguageServer remoteProxy = launcher.getRemoteProxy();

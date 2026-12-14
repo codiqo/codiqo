@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -18,8 +19,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +32,9 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.review.CodeAnswer;
+import io.codiqo.api.review.CodeNavigation;
+import io.codiqo.api.review.CodeReference;
 import io.codiqo.llm.NoopLog;
 import io.codiqo.llm.client.LlmJson;
 import io.codiqo.util.RequestAuthorizer;
@@ -292,6 +298,72 @@ class ReviewAnswersTest {
         IllegalStateException err = assertThrows(IllegalStateException.class, () -> answers.accepted("ses_fork", UnitLabels.class));
         assertEquals("index out of date", err.getCause().getMessage());
     }
+    @Test
+    void theNavigationToolsAreListedWhenTheReviewHasANavigation() throws Exception {
+        navigating(new FakeNavigation(List.of()));
+
+        assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", ReviewAnswers.REVIEWS_TOOL, "find_callers", "find_references", "find_implementations", "find_definition"),
+                rpc("tools/list", mapper.createObjectNode()).path("result").path("tools").valueStream().map(tool -> tool.path("name").asString()).toList());
+    }
+    @Test
+    void aNavigationCallAnswersWithThePlacesFound() throws Exception {
+        navigating(new FakeNavigation(List.of(new CodeReference("a/Orders.java", 40, "cancel", "40: refunds.refund(order);"),
+                new CodeReference("a/Batch.java", 12, "run", "12: refunds.refund(next);"))));
+
+        JsonNode result = call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}");
+        assertFalse(result.path("isError").asBoolean());
+        assertEquals("""
+                2 callers of `refund` at a/Refunds.java:7:
+                a/Orders.java:40 in cancel
+                40: refunds.refund(order);
+                a/Batch.java:12 in run
+                12: refunds.refund(next);""", text(result));
+    }
+    /** an agent counts lines from a diff or an earlier listing and names one a few lines off: it is told where the name was found */
+    @Test
+    void aNavigationCallSaysWhenTheSymbolWasFoundOnAnotherLine() throws Exception {
+        navigating(new FakeNavigation(9, List.of(new CodeReference("a/Orders.java", 40, "cancel", "40: refunds.refund(order);"))));
+
+        assertEquals("""
+                `refund` is not on line 7 of a/Refunds.java; it was found on line 9, which this answers for.
+                1 callers of `refund` at a/Refunds.java:9:
+                a/Orders.java:40 in cancel
+                40: refunds.refund(order);""", text(call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}")));
+    }
+    @Test
+    void aNavigationCallWithNothingFoundSaysSo() throws Exception {
+        navigating(new FakeNavigation(List.of()));
+
+        assertEquals("No implementations of `Refunds` at a/Refunds.java:3: nothing implements or overrides it.",
+                text(call("ses_reviewer", "find_implementations", "{\"path\":\"a/Refunds.java\",\"line\":3,\"symbol\":\"Refunds\"}")));
+    }
+    /** a place the agent got wrong is its to correct, and a language server that fails leaves it grep: neither fails the review */
+    @Test
+    void aNavigationCallThatFailsAnswersWithAnError() throws Exception {
+        navigating(new FakeNavigation(new IllegalArgumentException("`refund` is not on line 8 of a/Refunds.java, which reads: }")));
+        JsonNode misplaced = call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":8,\"symbol\":\"refund\"}");
+        assertTrue(misplaced.path("isError").asBoolean());
+        assertEquals("`refund` is not on line 8 of a/Refunds.java, which reads: }", text(misplaced));
+
+        navigating(new FakeNavigation(new IOException("the language server did not answer: timeout")));
+        JsonNode failed = call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}");
+        assertTrue(failed.path("isError").asBoolean());
+        assertEquals("No answer: the language server did not answer: timeout. Use grep or read the files instead.", text(failed));
+    }
+    @Test
+    void aLongListIsCut() throws Exception {
+        List<CodeReference> many = IntStream.rangeClosed(1, NavigationTool.MAX_LISTED + 5).mapToObj(line -> new CodeReference("a/Use.java", line, "use", line + ": refund();")).toList();
+        navigating(new FakeNavigation(many));
+
+        String answer = text(call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}"));
+        assertTrue(answer.startsWith((NavigationTool.MAX_LISTED + 5) + " callers of"), answer);
+        assertTrue(answer.endsWith("... and 5 more, not listed."), answer);
+        assertEquals(NavigationTool.MAX_LISTED, StringUtils.countMatches(answer, " in use"));
+    }
+    private void navigating(CodeNavigation navigation) throws IOException {
+        answers.close();
+        answers = ReviewAnswers.start(new RunArgs(), Optional.of(navigation), new NoopLog());
+    }
     private JsonNode call(String sessionId, String tool, String arguments) throws Exception {
         ObjectNode params = mapper.createObjectNode().put("name", tool);
         params.set("arguments", mapper.readTree(arguments));
@@ -323,5 +395,52 @@ class ReviewAnswersTest {
             throw new ReviewAnswers.RefusedAnswerException(Joiner.on("; ").join(problems));
         }
         return toReturn;
+    }
+
+    /** answers every question with the same places, found on the line asked about unless it names another, or fails each one the same way */
+    private static final class FakeNavigation implements CodeNavigation {
+        private final Optional<Integer> foundOn;
+        private final List<CodeReference> found;
+        private final Optional<Exception> failure;
+
+        private FakeNavigation(List<CodeReference> found) {
+            this(Optional.empty(), found, Optional.empty());
+        }
+        private FakeNavigation(int foundOn, List<CodeReference> found) {
+            this(Optional.of(foundOn), found, Optional.empty());
+        }
+        private FakeNavigation(Exception failure) {
+            this(Optional.empty(), List.of(), Optional.of(failure));
+        }
+        private FakeNavigation(Optional<Integer> foundOn, List<CodeReference> found, Optional<Exception> failure) {
+            this.foundOn = foundOn;
+            this.found = found;
+            this.failure = failure;
+        }
+        @Override
+        public CodeAnswer callers(String path, int line, String symbol) throws IOException {
+            return answer(line);
+        }
+        @Override
+        public CodeAnswer references(String path, int line, String symbol) throws IOException {
+            return answer(line);
+        }
+        @Override
+        public CodeAnswer implementations(String path, int line, String symbol) throws IOException {
+            return answer(line);
+        }
+        @Override
+        public CodeAnswer definitions(String path, int line, String symbol) throws IOException {
+            return answer(line);
+        }
+        private CodeAnswer answer(int line) throws IOException {
+            if (failure.isPresent()) {
+                if (failure.get() instanceof IOException io) {
+                    throw io;
+                }
+                throw (RuntimeException) failure.get();
+            }
+            return new CodeAnswer(foundOn.orElse(line), found);
+        }
     }
 }

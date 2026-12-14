@@ -18,6 +18,9 @@ public interface Lsp4jQuery {
     CompletableFuture<List<? extends Location>> implementation(Location location);
     CompletableFuture<List<? extends Location>> typeDefinition(Location location);
     CompletableFuture<List<DocumentSymbol>> documentSymbol(String uri);
+    CompletableFuture<List<CallHierarchyItem>> prepareCallHierarchy(Location location);
     CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item);
     CompletableFuture<List<CallHierarchyOutgoingCall>> callHierarchyOutgoingCalls(CallHierarchyItem item);
+    /** the source of a class the build reads from a library, named by the {@code jdt://contents/...} URI a query returned */
+    CompletableFuture<String> classFileContents(String uri);
 }

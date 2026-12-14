@@ -72,6 +72,8 @@ import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.diff.FileAnalysis;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeNavigation;
+import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.core.diff.GitDiffHunk;
 import io.codiqo.core.diff.GitFileAnalysis;
@@ -80,6 +82,7 @@ import io.codiqo.util.Fetch;
 import io.codiqo.util.JGit;
 import io.codiqo.util.MemoryReport;
 import io.codiqo.util.ProgressStage;
+import lombok.RequiredArgsConstructor;
 import net.sourceforge.pmd.cpd.CPDConfiguration;
 import net.sourceforge.pmd.cpd.CpdAnalysis;
 import net.sourceforge.pmd.cpd.Mark;
@@ -126,6 +129,15 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     @Override
     public Collection<String> extensions() {
         return extensions;
+    }
+    @Override
+    public Optional<CodeNavigation> navigation() {
+        Map<String, CodeNavigation> byExtension = Maps.newHashMap();
+        processors.forEach((spec, language) -> spec.navigation().ifPresent(found -> language.getExtensions().forEach(extension -> byExtension.put(extension, found))));
+        if (byExtension.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new NavigationByExtension(byExtension));
     }
     @Override
     public Iterator<LanguageSpec> iterator() {
@@ -722,5 +734,34 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     @FunctionalInterface
     private interface CaptureStage {
         void run(IndexingSummary summary, CommitAnalysis analysis) throws IOException;
+    }
+    /** the navigation of the language a file's extension belongs to, the one language that can place a symbol in it */
+    @RequiredArgsConstructor
+    private static final class NavigationByExtension implements CodeNavigation {
+        private final Map<String, CodeNavigation> byExtension;
+
+        @Override
+        public CodeAnswer callers(String path, int line, String symbol) throws IOException {
+            return of(path).callers(path, line, symbol);
+        }
+        @Override
+        public CodeAnswer references(String path, int line, String symbol) throws IOException {
+            return of(path).references(path, line, symbol);
+        }
+        @Override
+        public CodeAnswer implementations(String path, int line, String symbol) throws IOException {
+            return of(path).implementations(path, line, symbol);
+        }
+        @Override
+        public CodeAnswer definitions(String path, int line, String symbol) throws IOException {
+            return of(path).definitions(path, line, symbol);
+        }
+        private CodeNavigation of(String path) {
+            CodeNavigation toReturn = byExtension.get(FilenameUtils.getExtension(path));
+            if (Objects.isNull(toReturn)) {
+                throw new IllegalArgumentException("no language this analysis reads covers " + path + ": use grep for it");
+            }
+            return toReturn;
+        }
     }
 }

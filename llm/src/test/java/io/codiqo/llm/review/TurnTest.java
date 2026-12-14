@@ -188,7 +188,7 @@ class TurnTest {
         }
     }
     private static LocalReviewer reviewer(RunArgs args) {
-        return new LocalReviewer(args, new ReviewEndpoint("http://127.0.0.1:1", null, null), StringUtils.EMPTY, ReviewTags.NONE, List.of(), List.of(), new NoopLog());
+        return new LocalReviewer(args, new ReviewEndpoint("http://127.0.0.1:1", null, null), StringUtils.EMPTY, ReviewTags.NONE, List.of(), List.of(), Optional.empty(), new NoopLog());
     }
     /** the provider answers one of the review's calls with a 503, which the relay counts */
     private void providerFails() throws IOException {

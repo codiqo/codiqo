@@ -192,7 +192,7 @@ public final class LocalReviewRun implements AutoCloseable {
         CompletableFuture<List<ReviewUnit>> units = new CompletableFuture<>();
         AtomicReference<LocalReviewer> reviewer = new AtomicReference<>();
         BackgroundReview<ReviewVerdict> review = BackgroundReview.start(() -> {
-            reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, logFactory.getLogger(LocalReviewer.class)));
+            reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, Optional.empty(), logFactory.getLogger(LocalReviewer.class)));
             return reviewer.get().reviewThenFollowUp(workTree, sha, Optional.of(units::get), Optional.of(findings::get));
         });
         return new LocalReviewRun(review, reviewer, findings, units, languages, logFactory);

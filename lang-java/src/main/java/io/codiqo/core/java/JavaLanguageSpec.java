@@ -25,6 +25,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -104,6 +105,7 @@ import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.diff.FileAnalysis;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.jdtls.JdtLspProjectImporter;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.lang.spec.JInvocationBlock;
@@ -211,6 +213,8 @@ public class JavaLanguageSpec implements LanguageSpec {
     };
     private final IncomingCallsResolver incomingCallsResolver;
     private final JdtLspProjectImporter jdt;
+    /** set once {@link #load} imported the work tree: before that jdt.ls has no client a query could go through */
+    private final AtomicBoolean loaded = new AtomicBoolean();
     /**
      * One PMD registry per module, kept open until {@link #close()}. The code blocks returned by parse keep PMD AST nodes,
      * and those nodes resolve types lazily (metrics such as fan-out, generic signatures, annotation checks) against the
@@ -233,6 +237,14 @@ public class JavaLanguageSpec implements LanguageSpec {
          * and forks it; moving that work into the constructor would fork a language server on every degraded run.
          */
         jdt.load();
+        loaded.set(true);
+    }
+    @Override
+    public Optional<CodeNavigation> navigation() {
+        if (loaded.get()) {
+            return Optional.of(new JdtCodeNavigation(jdt, args.getGit().getWorkTree().toPath().normalize(), args.getLspQueryTimeout()));
+        }
+        return Optional.empty();
     }
     @Override
     public Language lang() {

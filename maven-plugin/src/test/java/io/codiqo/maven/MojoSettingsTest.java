@@ -53,7 +53,7 @@ class MojoSettingsTest {
             "codiqo.submit", "codiqo.scoringTimeoutMinutes",
             "codiqo.indexRef", "codiqo.commitWindow", "codiqo.indexBatchSize", "codiqo.branch",
             "codiqo.missingAnalysesOutputFile", "codiqo.missingAnalysesLimit", "codiqo.indexMetadataFile",
-            "codiqo.review.commit", "codiqo.review.directory", "codiqo.review.output", "codiqo.review.findings", "codiqo.review.submission",
+            "codiqo.review.commit", "codiqo.review.directory", "codiqo.review.output", "codiqo.review.findings", "codiqo.review.submission", "codiqo.review.navigation",
             "codiqo.recipes", "codiqo.commitAuthor", "codiqo.commitEmail", "codiqo.commitMessage", "codiqo.dryRun",
             "codiqo.force");
 

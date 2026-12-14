@@ -71,8 +71,10 @@ public class OpenCodeReviewConfig {
     /**
      * @param answers where the agents give their answers, each through its {@link AnswerTool}
      * @param namingRules how a reviewer writes a unit's signature, one rule per language the commit changes
+     * @param navigation whether the answer server also serves the {@link NavigationTool}s, which every agent may then call
      */
-    public ObjectNode build(RunArgs args, ReviewEndpoint endpoint, ReviewAnswers.Endpoint answers, String conventionGuidance, List<String> namingRules, ReviewTags tags) {
+    public ObjectNode build(RunArgs args, ReviewEndpoint endpoint, ReviewAnswers.Endpoint answers, String conventionGuidance, List<String> namingRules, ReviewTags tags,
+            boolean navigation) {
         JsonMapper mapper = JsonMapper.builder().build();
         ObjectNode toReturn = mapper.createObjectNode();
         toReturn.put("share", "disabled");
@@ -129,9 +131,9 @@ public class OpenCodeReviewConfig {
                 + " returns that review; its reply text is one sentence, not the review");
         reviewer.put("model", PROVIDER + "/" + args.getReviewReviewerModel());
         reviewer.put("steps", args.getReviewReviewerSteps());
-        reviewer.put("system", prompt("opencode/module-reviewer", AnswerTool.REVIEW, args.getReviewReviewerSteps(), args, conventionGuidance, namingRules, tags));
+        reviewer.put("system", prompt("opencode/module-reviewer", AnswerTool.REVIEW, args.getReviewReviewerSteps(), args, conventionGuidance, namingRules, tags, navigation));
         ArrayNode reviewerPermissions = reviewer.putArray("permissions");
-        addReviewPermissions(reviewerPermissions);
+        addReviewPermissions(reviewerPermissions, navigation);
         rule(reviewerPermissions, AnswerTool.REVIEW.getOpenCodeName(), "*", "allow");
 
         ObjectNode coordinator = agents.putObject(COORDINATOR);
@@ -139,9 +141,9 @@ public class OpenCodeReviewConfig {
         coordinator.put("description", "Plans a whole-commit review, runs reviewer sub-agents in parallel and merges their findings");
         coordinator.put("model", PROVIDER + "/" + args.getReviewCoordinatorModel());
         coordinator.put("steps", args.getReviewCoordinatorSteps());
-        coordinator.put("system", prompt("opencode/review-coordinator", AnswerTool.ANSWER, args.getReviewCoordinatorSteps(), args, conventionGuidance, namingRules, tags));
+        coordinator.put("system", prompt("opencode/review-coordinator", AnswerTool.ANSWER, args.getReviewCoordinatorSteps(), args, conventionGuidance, namingRules, tags, navigation));
         ArrayNode coordinatorPermissions = coordinator.putArray("permissions");
-        addReviewPermissions(coordinatorPermissions);
+        addReviewPermissions(coordinatorPermissions, navigation);
         rule(coordinatorPermissions, "subagent", "*", "deny");
         rule(coordinatorPermissions, "subagent", REVIEWER, "allow");
         /** the labelling and triage turns run in forks of the coordinator's session, with its permissions */
@@ -153,9 +155,14 @@ public class OpenCodeReviewConfig {
         return toReturn;
     }
     /** OpenCode applies the last matching rule, so the deny-all comes first and the denied commands last */
-    private static void addReviewPermissions(ArrayNode permissions) {
+    private static void addReviewPermissions(ArrayNode permissions, boolean navigation) {
         rule(permissions, "*", "*", "deny");
         EXPLORE_ALLOWED.forEach(allowed -> rule(permissions, allowed.getLeft(), allowed.getRight(), "allow"));
+        if (navigation) {
+            for (NavigationTool tool : NavigationTool.values()) {
+                rule(permissions, tool.getOpenCodeName(), "*", "allow");
+            }
+        }
         rule(permissions, "read", "*.env", "deny");
         rule(permissions, "read", "*.env.*", "deny");
         rule(permissions, "read", "*.env.example", "allow");
@@ -243,8 +250,14 @@ public class OpenCodeReviewConfig {
      * The fence is the scoring prompt's own, which {@code ConventionGuidance} strips from every file, so a file cannot
      * close it early; Thymeleaf inserts a value as it is, so a {@code [(...)]} inside one is not evaluated.
      */
-    private static String prompt(String template, AnswerTool answer, int steps, RunArgs args, String conventionGuidance, List<String> namingRules, ReviewTags tags) {
+    private static String prompt(String template, AnswerTool answer, int steps, RunArgs args, String conventionGuidance, List<String> namingRules, ReviewTags tags,
+            boolean navigation) {
         Context ctx = answering(answer, args);
+        ctx.setVariable("navigation", navigation);
+        ctx.setVariable("callersTool", NavigationTool.CALLERS.getOpenCodeName());
+        ctx.setVariable("referencesTool", NavigationTool.REFERENCES.getOpenCodeName());
+        ctx.setVariable("implementationsTool", NavigationTool.IMPLEMENTATIONS.getOpenCodeName());
+        ctx.setVariable("definitionTool", NavigationTool.DEFINITION.getOpenCodeName());
         ctx.setVariable("namingRules", namingRules);
         ctx.setVariable("technicalTags", tags.getTechnical());
         ctx.setVariable("functionalTags", tags.getFunctional());

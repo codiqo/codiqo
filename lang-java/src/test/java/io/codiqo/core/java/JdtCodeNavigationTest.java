@@ -1,0 +1,226 @@
+package io.codiqo.core.java;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
+
+import org.apache.commons.lang3.StringUtils;
+import org.eclipse.jgit.api.Git;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.event.Level;
+
+import io.codiqo.api.BuildTool;
+import io.codiqo.api.RunArgs;
+import io.codiqo.api.logging.Log;
+import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeAnswer;
+import io.codiqo.api.review.CodeReference;
+import io.codiqo.jdtls.JdtLspProjectImporter;
+import io.codiqo.util.Fetch;
+
+/**
+ * Starts a real jdt.ls on a Maven project and asks it what a review's agent asks: the callers of an interface method,
+ * reached only through the interface, the callers of one overload of a method whose other overload shares its name,
+ * what implements an interface, and where a project symbol, a library method and a JDK class are declared. Grep answers the first two
+ * wrongly, so they are the point of asking the language server.
+ */
+class JdtCodeNavigationTest {
+    private static final String POM = """
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+                <modelVersion>4.0.0</modelVersion>
+                <groupId>com.example</groupId>
+                <artifactId>shop</artifactId>
+                <version>1</version>
+                <properties>
+                    <maven.compiler.release>21</maven.compiler.release>
+                    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                </properties>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.apache.commons</groupId>
+                        <artifactId>commons-lang3</artifactId>
+                        <version>3.20.0</version>
+                    </dependency>
+                </dependencies>
+            </project>
+            """;
+    private static final String REFUNDS = """
+            package com.example;
+
+            public interface Refunds {
+                void refund(String order);
+            }
+            """;
+    private static final String CARD_REFUNDS = """
+            package com.example;
+
+            public class CardRefunds implements Refunds {
+                @Override
+                public void refund(String order) {
+                    refund(order.length());
+                }
+                public void refund(int cents) {
+                    StringBuilder log = new StringBuilder();
+                    log.append(org.apache.commons.lang3.StringUtils.leftPad("x", cents));
+                }
+            }
+            """;
+    private static final String ORDERS = """
+            package com.example;
+
+            public class Orders {
+                public void cancel(Refunds refunds) {
+                    refunds.refund("A-1");
+                }
+            }
+            """;
+    private static final String BATCH = """
+            package com.example;
+
+            public class Batch {
+                public void run(CardRefunds card) {
+                    card.refund(500);
+                }
+            }
+            """;
+    private static final String SOURCES = "src/main/java/com/example/";
+
+    @TempDir
+    static Path root;
+
+    private static Git git;
+    private static Fetch fetch;
+    private static JdtLspProjectImporter importer;
+    private static JdtCodeNavigation navigation;
+
+    @BeforeAll
+    static void importProject() throws Exception {
+        Files.writeString(root.resolve("pom.xml"), POM);
+        Path pkg = Files.createDirectories(root.resolve(SOURCES));
+        Files.writeString(pkg.resolve("Refunds.java"), REFUNDS);
+        Files.writeString(pkg.resolve("CardRefunds.java"), CARD_REFUNDS);
+        Files.writeString(pkg.resolve("Orders.java"), ORDERS);
+        Files.writeString(pkg.resolve("Batch.java"), BATCH);
+
+        RunArgs args = new RunArgs();
+        args.setBuildTool(BuildTool.MAVEN);
+        args.setJavaHome(new File(System.getProperty("java.home")));
+        git = Git.init().setDirectory(root.toFile()).call();
+        args.setGit(git.getRepository());
+        fetch = new Fetch(args);
+        importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch);
+        importer.load();
+        navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout());
+    }
+    @AfterAll
+    static void stop() throws Exception {
+        importer.close();
+        fetch.close();
+        git.close();
+    }
+    /** grep for "refund(" finds five lines; the interface method's only caller calls it through the interface */
+    @Test
+    void anInterfaceMethodsCallersAreThoseThatCallItThroughTheInterface() throws Exception {
+        List<CodeReference> callers = navigation.callers(SOURCES + "Refunds.java", 4, "refund").getPlaces();
+
+        assertEquals(List.of(SOURCES + "Orders.java:5"), places(callers));
+        assertTrue(callers.getFirst().getExcerpt().startsWith("5: ") && callers.getFirst().getExcerpt().endsWith("refunds.refund(\"A-1\");"), callers.getFirst().getExcerpt());
+        assertTrue(callers.getFirst().getMember().startsWith("cancel"), callers.getFirst().getMember());
+    }
+    /** asked at a call, the overload that call resolves to is the one searched, and the other overload's callers stay out */
+    @Test
+    void anOverloadsCallersExcludeTheOtherOverloads() throws Exception {
+        assertEquals(List.of(SOURCES + "Batch.java:5", SOURCES + "CardRefunds.java:6"), places(navigation.callers(SOURCES + "Batch.java", 5, "card.refund").getPlaces()));
+    }
+    @Test
+    void anInterfacesImplementationsAreListed() throws Exception {
+        assertEquals(List.of(SOURCES + "CardRefunds.java:3"), places(navigation.implementations(SOURCES + "Refunds.java", 3, "Refunds").getPlaces()));
+    }
+    @Test
+    void aDefinitionShowsTheCodeAroundTheDeclaration() throws Exception {
+        List<CodeReference> declared = navigation.definitions(SOURCES + "Orders.java", 5, "refund(String)").getPlaces();
+
+        assertEquals(List.of(SOURCES + "Refunds.java:4"), places(declared));
+        assertTrue(declared.getFirst().getExcerpt().contains("4:     void refund(String order);"), declared.getFirst().getExcerpt());
+    }
+    /**
+     * A library's class has no file in the work tree: it is named by its class and the jar the build resolved, and its
+     * code comes from the language server, the source when a source jar sits in the local repository and the class
+     * file's declarations otherwise, which both name the method.
+     */
+    @Test
+    void aLibraryMethodsDefinitionComesWithItsCode() throws Exception {
+        List<CodeReference> declared = navigation.definitions(SOURCES + "CardRefunds.java", 10, "StringUtils.leftPad").getPlaces();
+
+        assertEquals(List.of("org.apache.commons.lang3.StringUtils (commons-lang3-3.20.0.jar)"), declared.stream().map(CodeReference::getPlace).toList());
+        assertTrue(declared.getFirst().getExcerpt().contains("leftPad("), declared.getFirst().getExcerpt());
+    }
+    @Test
+    void aJdkClassesDefinitionComesWithItsCode() throws Exception {
+        List<CodeReference> declared = navigation.definitions(SOURCES + "CardRefunds.java", 9, "StringBuilder").getPlaces();
+
+        assertEquals(1, declared.size());
+        assertTrue(declared.getFirst().getPlace().startsWith("java.lang.StringBuilder ("), declared.getFirst().getPlace());
+        assertTrue(declared.getFirst().getExcerpt().contains("class StringBuilder"), declared.getFirst().getExcerpt());
+    }
+    /** a type is referred to in a declaration's header and a parameter as much as in a call, which no caller search lists */
+    @Test
+    void aTypesReferencesAreEveryLineThatNamesIt() throws Exception {
+        assertEquals(List.of(SOURCES + "CardRefunds.java:3", SOURCES + "Orders.java:4", SOURCES + "Refunds.java:3"),
+                places(navigation.references(SOURCES + "Refunds.java", 3, "Refunds").getPlaces()));
+    }
+    /** a JDK class is referred to all over the JDK, which no answer could list, so the agent is sent to grep */
+    @Test
+    void aLibraryClassesReferencesAreLeftToGrep() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.references(SOURCES + "CardRefunds.java", 9, "StringBuilder"));
+        assertTrue(err.getMessage().startsWith("`StringBuilder` is declared in java.lang.StringBuilder ("), err.getMessage());
+        assertTrue(err.getMessage().endsWith(", not in the repository: grep the repository for its name instead"), err.getMessage());
+    }
+    /** an agent counts lines from a diff or an earlier listing: a name a line or two off is found next to the line asked about */
+    @Test
+    void aSymbolNearTheLineIsFoundAndItsLineGiven() throws Exception {
+        CodeAnswer found = navigation.callers(SOURCES + "Orders.java", 3, "refund");
+
+        assertEquals(5, found.getLine());
+        assertEquals(List.of(SOURCES + "Refunds.java:4"), places(navigation.definitions(SOURCES + "Orders.java", 7, "refund").getPlaces()));
+    }
+    @Test
+    void aSymbolThatIsNotNearTheLineIsNamedWithTheLine() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Orders.java", 4, "leftPad"));
+        assertEquals("`leftPad` is not on line 4 of " + SOURCES + "Orders.java nor within 5 lines of it; line 4 reads: public void cancel(Refunds refunds) {", err.getMessage());
+    }
+    @Test
+    void aFileOutsideTheRepositoryIsRefused() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions("../outside/Orders.java", 1, "Orders"));
+        assertEquals("../outside/Orders.java is not a file of the repository", err.getMessage());
+    }
+    private static List<String> places(List<CodeReference> found) {
+        return found.stream().map(reference -> reference.getPlace() + ":" + reference.getLine()).sorted().toList();
+    }
+
+    private static class StdoutLog implements Log {
+        private static final LogFactory FACTORY = clazz -> new StdoutLog();
+
+        @Override
+        public boolean isLoggable(Level level) {
+            return level.toInt() >= Level.INFO.toInt();
+        }
+        @Override
+        public void logEx(Level level, String message, Object[] formatArgs, Throwable error) {
+            System.out.println(level + StringUtils.SPACE + (Objects.isNull(formatArgs) ? message : String.format(message, formatArgs)) + (Objects.isNull(error) ? StringUtils.EMPTY : " " + error));
+        }
+        @Override
+        public int numErrors() {
+            return 0;
+        }
+    }
+}

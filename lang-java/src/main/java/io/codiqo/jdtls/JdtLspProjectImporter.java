@@ -31,6 +31,7 @@ import org.eclipse.lsp4j.CallHierarchyIncomingCallsParams;
 import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCall;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCallsParams;
+import org.eclipse.lsp4j.CallHierarchyPrepareParams;
 import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.DocumentSymbolParams;
@@ -285,6 +286,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return service.resolveWorkspaceSymbol(query);
     }
     @Override
+    public CompletableFuture<List<CallHierarchyItem>> prepareCallHierarchy(Location location) {
+        TextDocumentService service = getLangServer().getTextDocumentService();
+        CallHierarchyPrepareParams params = new CallHierarchyPrepareParams(new TextDocumentIdentifier(location.getUri()), location.getRange().getStart());
+        return service.prepareCallHierarchy(params);
+    }
+    @Override
     public CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item) {
         TextDocumentService service = getLangServer().getTextDocumentService();
         CallHierarchyIncomingCallsParams params = new CallHierarchyIncomingCallsParams(item);
@@ -340,6 +347,15 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             Validate.isTrue(BooleanUtils.isFalse(either.isRight()));
             return either.getLeft();
         });
+    }
+    /**
+     * jdt.ls answers {@code java/classFileContents} with the class's attached source, or with what its content provider
+     * makes of the class file when no source jar sits beside the library in the local repository: the declarations and
+     * their bytecode, which still name every signature.
+     */
+    @Override
+    public CompletableFuture<String> classFileContents(String uri) {
+        return getClient().jdt().classFileContents(new TextDocumentIdentifier(uri));
     }
     @Override
     public CompletableFuture<List<DocumentSymbol>> documentSymbol(String uri) {

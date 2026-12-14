@@ -395,7 +395,7 @@ class LocalReviewTest {
         return reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.of(() -> List.of(UNIT)), Optional.of(() -> List.of(FINDING)));
     }
     private LocalReviewer reviewer(RunArgs args, ScriptedAgents agents) {
-        return new LocalReviewer(args, provider.endpoint(), List.of(), List.of(), new NoopLog(), agents);
+        return new LocalReviewer(args, provider.endpoint(), List.of(), List.of(), Optional.empty(), new NoopLog(), agents);
     }
     private RunArgs args() {
         RunArgs toReturn = new RunArgs();
