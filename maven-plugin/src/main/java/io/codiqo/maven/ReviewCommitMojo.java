@@ -143,11 +143,13 @@ public class ReviewCommitMojo extends AbstractMojo {
     private String resourceUrl;
 
     /**
-     * Prototype: imports the reviewed directory into each language's server before the review, and gives the agents its
-     * answers about the code as tools (callers, implementations, definitions). The import resolves the project's
-     * dependencies with Maven's settings and reads the directory's POMs, so the directory must hold a Maven project.
+     * Imports the reviewed directory into each language's server before the review and gives the agents its answers
+     * about the code as tools (callers, references, implementations, definitions), as a commit's run does. The import
+     * resolves the project's dependencies and reads its build files, so the directory must hold a project its build
+     * tool can describe; off, the agents read the code through files and git alone, which is also how a review compares
+     * with one that navigates.
      */
-    @Parameter(property = "codiqo.review.navigation", defaultValue = "false")
+    @Parameter(property = "codiqo.review.navigation", defaultValue = "true")
     private boolean navigation;
 
     @Override
