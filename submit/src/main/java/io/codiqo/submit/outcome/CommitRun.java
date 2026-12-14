@@ -195,9 +195,10 @@ public final class CommitRun {
         /**
          * One language server serves the review and the analysis. It imports the work tree between the compile run and
          * the test run, so the review, which starts beside it, can ask it where code is called and declared while the
-         * tests run; the analysis later reuses the import. The import adds no time to the run, since the analysis
-         * imported the same work tree after the tests before, and the tests do not compete with it for the machine.
-         * The server is downloaded before the review is paid for.
+         * tests run; the analysis later reuses the import. A commit whose tests pass spends no more time on it than when
+         * the analysis imported after the tests, but the server now holds its memory through the test run, beside the
+         * build's JVMs, and answers the agents' questions while the tests run. The server is downloaded before the
+         * review is paid for.
          */
         try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
             fetch.downloadJdtls(logFactory, args);
@@ -217,25 +218,42 @@ public final class CommitRun {
                     navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
                     return degraded(failed, review);
                 }
-                importWorkTree(registry, navigation);
+                Optional<Exception> importFailed = importWorkTree(registry, navigation);
 
                 BuildVerdict tested = build.test();
                 if (tested instanceof BuildVerdict.Failed failed) {
                     return degraded(failed, review);
                 }
+                if (importFailed.isPresent()) {
+                    throw importFailed.get();
+                }
                 BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
-                return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, ((BuildVerdict.Passed) compiled).getTook(), passed.getTook())));
+                return analyseInFull(registry, navigation, review, passed.getTestRun().map(run -> testRun(run, ((BuildVerdict.Passed) compiled).getTook(), passed.getTook())));
             } finally {
                 navigation.notImported("the run ended before the language server imported the work tree");
                 close(review);
             }
         }
     }
-    /** the import, while the build has the work tree ready for it, and then the review's questions answered from it */
-    private void importWorkTree(LanguageProcessors registry, PendingNavigation navigation) throws Exception {
+    /**
+     * The import, while the build has the work tree ready for it, and then the review's questions answered from it. A
+     * failed import costs the review its navigation and nothing else until the analysis needs the import: a commit whose
+     * tests then fail is scored as degraded, as it was when the analysis imported only after a test run that passed,
+     * and one whose tests pass fails as that import would have. An interrupt is the run being stopped and goes on at
+     * once.
+     */
+    private Optional<Exception> importWorkTree(LanguageProcessors registry, PendingNavigation navigation) throws Exception {
         log.info(MemoryReport.snapshot("before language server load"));
         try (AutoCloseable importable = build.importable()) {
             registry.importWorkTree();
+        } catch (Exception err) {
+            if (BooleanUtils.or(new boolean[] { Thread.currentThread().isInterrupted(), ExceptionUtils.indexOfType(err, InterruptedException.class) >= 0 })) {
+                throw err;
+            }
+            log.warn("commit %s: the language server could not import the work tree, so the review reads the code without it: %s", args.getCommitId(),
+                    ExceptionUtils.getRootCauseMessage(err));
+            navigation.notImported("the language server could not import the work tree: " + ExceptionUtils.getRootCauseMessage(err));
+            return Optional.of(err);
         }
         log.info(MemoryReport.snapshot("after language server load"));
 
@@ -245,30 +263,41 @@ public final class CommitRun {
         } else {
             navigation.notImported("no language of this commit has a model of its code");
         }
+        return Optional.empty();
     }
-    private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
+    private CommitOutcome analyseInFull(LanguageProcessors registry, PendingNavigation navigation, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun)
+            throws Exception {
         try (ClassGraphSpec scan = build.projects()) {
-            registry.load();
-            CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
+            /**
+             * The review's questions wait while the analysis asks the language server its own, from the load, which
+             * detaches projects the questions resolve in, to the caller searches the capture runs; they go on before the
+             * analysis waits for the review, which would otherwise wait for them in turn.
+             */
+            CommitAnalysis analysis;
+            SubmissionContext ctx;
+            try (AutoCloseable analysing = navigation.analysing()) {
+                registry.load();
+                analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
 
-            Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
-            if (excluded.isPresent()) {
-                return excludedWithDiff(analysis, excluded.get());
+                Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
+                if (excluded.isPresent()) {
+                    return excludedWithDiff(analysis, excluded.get());
+                }
+
+                IndexingSummary index = registry.index(analysis);
+                log.info(MemoryReport.snapshot("after index"));
+                registry.identifyAffectedSymbols(index, analysis);
+                /**
+                 * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
+                 * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
+                 * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
+                 * a commit whose agent did not attach to eight modules was scored with penalties only.
+                 */
+                registry.collectAndCapture(index, analysis);
+                log.info(MemoryReport.snapshot("after coverage capture"));
+                ctx = context(index, analysis);
             }
 
-            IndexingSummary index = registry.index(analysis);
-            log.info(MemoryReport.snapshot("after index"));
-            registry.identifyAffectedSymbols(index, analysis);
-            /**
-             * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
-             * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
-             * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
-             * a commit whose agent did not attach to eight modules was scored with penalties only.
-             */
-            registry.collectAndCapture(index, analysis);
-            log.info(MemoryReport.snapshot("after coverage capture"));
-
-            SubmissionContext ctx = context(index, analysis);
             build.populateProjectModel(ctx);
             SubmissionAssembly.full(ctx, build::printSummary);
             testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);

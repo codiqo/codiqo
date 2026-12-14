@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
@@ -104,6 +105,14 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    /** a field of a type the classpath does not have */
+    private static final String BROKEN = """
+            package com.example;
+
+            public class Broken {
+                private Missing missing;
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
     /** the lines a definition's excerpt shows above the declaration */
     private static final int DEFINITION_CONTEXT = 3;
@@ -125,6 +134,7 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Orders.java"), ORDERS);
         Files.writeString(pkg.resolve("Batch.java"), BATCH);
         Files.writeString(pkg.resolve("Ledger.java"), LEDGER);
+        Files.writeString(pkg.resolve("Broken.java"), BROKEN);
 
         RunArgs args = new RunArgs();
         args.setBuildTool(BuildTool.MAVEN);
@@ -194,7 +204,24 @@ class JdtCodeNavigationTest {
 
         assertEquals(1, declared.size());
         assertTrue(declared.getFirst().getPlace().startsWith("java.lang.StringBuilder ("), declared.getFirst().getPlace());
-        assertTrue(declared.getFirst().getExcerpt().lines().skip(DEFINITION_CONTEXT).findFirst().orElseThrow().contains(" append("), declared.getFirst().getExcerpt());
+        assertTrue(declared.getFirst().getExcerpt().lines().skip(DEFINITION_CONTEXT).findFirst().orElseThrow().contains(" append(String "), declared.getFirst().getExcerpt());
+    }
+    /** source and a class file's disassembly name a parameter's type alike once both are reduced to simple names */
+    @Test
+    void aSignaturesParameterTypesAreTheirSimpleNames() {
+        assertEquals(Optional.of(List.of("String")), JdtCodeNavigation.parameterTypes("StringBuilder java.lang.StringBuilder.append(String str)", "append"));
+        assertEquals(Optional.of(List.of("String")), JdtCodeNavigation.parameterTypes("public java.lang.StringBuilder append(java.lang.String arg0);", "append"));
+        assertEquals(Optional.of(List.of("CharSequence", "int", "int")), JdtCodeNavigation.parameterTypes("public StringBuilder append(CharSequence s,\n int start, int end) {", "append"));
+        assertEquals(Optional.of(List.of("Map", "Object[]")), JdtCodeNavigation.parameterTypes("static <K, V> void put(final @Nullable Map<K, List<V>> map, Object... values)", "put"));
+        assertEquals(Optional.of(List.of()), JdtCodeNavigation.parameterTypes("java.lang.StringBuilder.StringBuilder()", "StringBuilder"));
+        assertEquals(Optional.empty(), JdtCodeNavigation.parameterTypes("int length", "length"));
+    }
+    /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
+    @Test
+    void aNameThatResolvesToNothingIsLeftToGrep() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.implementations(SOURCES + "Broken.java", 4, "Missing"));
+        assertEquals("`Missing` on line 4 of " + SOURCES + "Broken.java resolves to no declaration the compiler knows, so the language server cannot search from it:"
+                + " grep the repository for it instead", err.getMessage());
     }
     /** a name written with its qualifier is the member it qualifies, not a variable of the same name earlier on the line */
     @Test

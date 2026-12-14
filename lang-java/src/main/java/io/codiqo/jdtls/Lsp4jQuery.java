@@ -7,6 +7,7 @@ import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCall;
 import org.eclipse.lsp4j.DocumentSymbol;
+import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.WorkspaceSymbol;
 
@@ -17,6 +18,8 @@ public interface Lsp4jQuery {
     CompletableFuture<List<? extends Location>> references(Location location);
     CompletableFuture<List<? extends Location>> implementation(Location location);
     CompletableFuture<List<? extends Location>> typeDefinition(Location location);
+    /** what the compiler resolved at the position, the signature of the member a call resolves to among it */
+    CompletableFuture<Hover> hover(Location location);
     CompletableFuture<List<DocumentSymbol>> documentSymbol(String uri);
     CompletableFuture<List<CallHierarchyItem>> prepareCallHierarchy(Location location);
     CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item);

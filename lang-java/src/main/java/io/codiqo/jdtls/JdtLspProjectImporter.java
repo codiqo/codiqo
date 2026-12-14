@@ -36,6 +36,8 @@ import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.DocumentSymbolParams;
 import org.eclipse.lsp4j.ExecuteCommandParams;
+import org.eclipse.lsp4j.Hover;
+import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
@@ -350,6 +352,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
         return locations(service.implementation(params));
+    }
+    @Override
+    public CompletableFuture<Hover> hover(Location location) {
+        TextDocumentService service = getLangServer().getTextDocumentService();
+        return service.hover(new HoverParams(new TextDocumentIdentifier(location.getUri()), location.getRange().getStart()));
     }
     @Override
     public CompletableFuture<List<? extends Location>> typeDefinition(Location location) {

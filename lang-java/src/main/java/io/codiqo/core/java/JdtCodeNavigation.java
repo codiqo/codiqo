@@ -31,10 +31,15 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
+import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.Location;
+import org.eclipse.lsp4j.MarkedString;
+import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.jsonrpc.messages.Either;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
@@ -77,6 +82,12 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final Set<String> STATEMENT_KEYWORDS = Set.of("return", "new", "throw", "yield", "case", "else", "assert");
     /** how a line inside a comment that began on an earlier line, a Javadoc line among them, starts */
     private static final String COMMENT_LINE_START = "*";
+    /** how many lines a declaration's parameter list may span in a class's text */
+    private static final int MAX_PARAMETER_LINES = 12;
+    private static final Pattern ANNOTATION = Pattern.compile("@[\\p{javaJavaIdentifierPart}.]+(?:\\([^)]*\\))?");
+    private static final Pattern TYPE_ARGUMENTS = Pattern.compile("<[^<>]*>");
+    private static final String VARARGS = "...";
+    private static final String ARRAY = "[]";
 
     private final Lsp4jQuery jdt;
     /** the work tree as jdt.ls was initialized with it, so the URIs sent name files the way its workspace does */
@@ -86,6 +97,8 @@ public class JdtCodeNavigation implements CodeNavigation {
     @Override
     public CodeAnswer callers(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
+        declarations(at, path, symbol);
+
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (CallHierarchyItem item : searched(await(jdt.prepareCallHierarchy(at)), path)) {
@@ -108,7 +121,7 @@ public class JdtCodeNavigation implements CodeNavigation {
     @Override
     public CodeAnswer references(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
-        for (Location declared : searched(await(jdt.definition(at)), path)) {
+        for (Location declared : declarations(at, path, symbol)) {
             if (StringUtils.startsWith(declared.getUri(), LIBRARY_PREFIX)) {
                 throw new IllegalArgumentException("`" + symbol + "` is declared in " + place(declared.getUri()) + ", not in the repository: grep the repository for its name instead");
             }
@@ -131,6 +144,8 @@ public class JdtCodeNavigation implements CodeNavigation {
     @Override
     public CodeAnswer implementations(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
+        declarations(at, path, symbol);
+
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (Location found : searched(await(jdt.implementation(at)), path)) {
@@ -141,23 +156,37 @@ public class JdtCodeNavigation implements CodeNavigation {
         return answer(at, toReturn);
     }
     /**
-     * A library's member is shown where the class's text declares it. jdt.ls places the definition of a member of a class
-     * it read from a jar at the class's first line, with or without the jar's sources: asked for StringBuilder.append,
-     * it answered line 1 of StringBuilder, whose first lines are the licence header.
+     * A library's member is shown where the class's text declares it. jdt.ls placed the definition of a member of a
+     * class it read from a jar at the class's first line when it was asked soon after the import, before it had mapped
+     * the class's source: asked for StringBuilder.append, it answered line 1 of StringBuilder, whose first lines are the
+     * licence header.
      */
     @Override
     public CodeAnswer definitions(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
-        for (Location found : searched(await(jdt.definition(at)), path)) {
+        for (Location found : declarations(at, path, symbol)) {
             int declared = found.getRange().getStart().getLine();
             if (StringUtils.startsWith(found.getUri(), LIBRARY_PREFIX)) {
-                declared = declaredOn(lines(found.getUri(), read), declared, bareName(symbol));
+                declared = declaredOn(lines(found.getUri(), read), declared, bareName(symbol), at);
             }
             toReturn.add(reference(found.getUri(), declared, StringUtils.EMPTY, DEFINITION_LINES_BEFORE, DEFINITION_LINES_AFTER, read));
         }
         return answer(at, toReturn);
+    }
+    /**
+     * The declarations the name at the position resolves to, before anything is searched from it. jdt.ls finds nothing
+     * from a name the compiler could not resolve (a type missing from the classpath, a module the import left out), and
+     * a search from there would tell the agent that nothing calls or implements code it could not look at.
+     */
+    private List<? extends Location> declarations(Location at, String path, String symbol) throws IOException {
+        List<? extends Location> toReturn = searched(await(jdt.definition(at)), path);
+        if (toReturn.isEmpty()) {
+            throw new IllegalArgumentException("`" + symbol + "` on line " + (at.getRange().getStart().getLine() + 1) + " of " + path
+                    + " resolves to no declaration the compiler knows, so the language server cannot search from it: grep the repository for it instead");
+        }
+        return toReturn;
     }
     private Location locate(String path, int line, String symbol) throws IOException {
         Path root = workTree.toRealPath();
@@ -310,23 +339,45 @@ public class JdtCodeNavigation implements CodeNavigation {
     }
     /**
      * The line the class's text declares the member on, where jdt.ls placed the definition on a line that does not name
-     * it: the first line declaring a type, a method, a constructor or a field of that name, in source and in a class
-     * file's disassembly alike, a call or an assignment passed over. Where no line does, the place stays where jdt.ls
-     * put it.
+     * it: a line declaring a type, a method, a constructor or a field of that name, in source and in a class file's
+     * disassembly alike, a call or an assignment passed over. Of several, the overload the compiler resolved at the
+     * position asked about, by its parameter types as jdt.ls's hover names them, simple names compared, since a
+     * disassembly qualifies them and source does not; the first declaration when none matches, as when the hover names
+     * type arguments a call substituted. Where no line declares it, the place stays where jdt.ls put it.
      */
-    private static int declaredOn(List<String> lines, int line, String name) {
+    private int declaredOn(List<String> lines, int line, String name, Location at) throws IOException {
         Pattern word = Pattern.compile(WORD_START + Pattern.quote(name) + WORD_END);
         if (line < lines.size() && word.matcher(lines.get(line)).find()) {
             return line;
         }
+
         Pattern type = Pattern.compile(String.format(Locale.ROOT, TYPE_DECLARATION, Pattern.quote(name)));
         Pattern member = Pattern.compile(String.format(Locale.ROOT, MEMBER_DECLARATION, Pattern.quote(name)));
-        for (int index = 0; index < lines.size(); index++) {
-            if (declares(lines.get(index).strip(), type, member)) {
-                return index;
+        List<Integer> declarations = IntStream.range(0, lines.size()).filter(index -> declares(lines.get(index).strip(), type, member)).boxed().toList();
+        if (declarations.isEmpty()) {
+            return line;
+        }
+        Optional<List<String>> resolved = Optional.empty();
+        if (declarations.size() > 1) {
+            resolved = resolvedParameterTypes(at, name);
+        }
+        if (resolved.isPresent()) {
+            for (int index : declarations) {
+                String declaration = Joiner.on(StringUtils.SPACE).join(lines.subList(index, Math.min(lines.size(), index + MAX_PARAMETER_LINES)));
+                if (resolved.equals(parameterTypes(declaration, name))) {
+                    return index;
+                }
             }
         }
-        return line;
+        return declarations.iterator().next();
+    }
+    /** the parameter types of the member the compiler resolved at the position, when jdt.ls's hover names its signature */
+    private Optional<List<String>> resolvedParameterTypes(Location at, String name) throws IOException {
+        Hover hover = await(jdt.hover(at));
+        if (Objects.nonNull(hover) && Objects.nonNull(hover.getContents())) {
+            return parameterTypes(hoverText(hover.getContents()), name);
+        }
+        return Optional.empty();
     }
     private static boolean declares(String line, Pattern type, Pattern member) {
         if (StringUtils.startsWithAny(line, COMMENT_LINE_START, "/", "@")) {
@@ -354,6 +405,60 @@ public class JdtCodeNavigation implements CodeNavigation {
         return IntStream.range(from, to)
                 .mapToObj(index -> String.format(Locale.ROOT, "%d: %s", index + 1, StringUtils.abbreviate(lines.get(index), MAX_LINE_LENGTH)))
                 .collect(Collectors.joining(StringUtils.LF));
+    }
+    /** jdt.ls's hover as text: the signature it names comes first, as a code block or a marked string */
+    private static String hoverText(Either<List<Either<String, MarkedString>>, MarkupContent> contents) {
+        if (contents.isRight()) {
+            return contents.getRight().getValue();
+        }
+        return contents.getLeft().stream().map(part -> part.isRight() ? part.getRight().getValue() : part.getLeft()).collect(Collectors.joining(StringUtils.LF));
+    }
+    /**
+     * The simple names of the parameter types of the first declaration or signature of the name in the text, without
+     * annotations, type arguments or parameter names, a varargs parameter read as an array; empty when the name is not
+     * followed by a parameter list there.
+     */
+    @VisibleForTesting
+    public static Optional<List<String>> parameterTypes(String text, String name) {
+        Matcher named = Pattern.compile(WORD_START + Pattern.quote(name) + "\\s*\\(").matcher(text);
+        if (named.find()) {
+            List<String> toReturn = Lists.newArrayList();
+            StringBuilder parameter = new StringBuilder();
+            int depth = 0;
+            for (int at = named.end(); at < text.length(); at++) {
+                char c = text.charAt(at);
+                if (BooleanUtils.and(new boolean[] { depth == 0, c == ')' })) {
+                    if (StringUtils.isNotBlank(parameter)) {
+                        toReturn.add(simpleType(parameter.toString()));
+                    }
+                    return Optional.of(toReturn);
+                }
+                if (BooleanUtils.and(new boolean[] { depth == 0, c == ',' })) {
+                    toReturn.add(simpleType(parameter.toString()));
+                    parameter.setLength(0);
+                } else {
+                    depth += StringUtils.contains("(<[", c) ? 1 : 0;
+                    depth -= StringUtils.contains(")>]", c) ? 1 : 0;
+                    parameter.append(c);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+    /** {@code final java.util.Map<K, V> map} as {@code Map}, {@code String... values} as {@code String[]} */
+    private static String simpleType(String parameter) {
+        /** type arguments nest, so the innermost are erased until none is left */
+        String erased = ANNOTATION.matcher(parameter).replaceAll(StringUtils.EMPTY);
+        String previous;
+        do {
+            previous = erased;
+            erased = TYPE_ARGUMENTS.matcher(previous).replaceAll(StringUtils.EMPTY);
+        } while (erased.length() < previous.length());
+
+        List<String> words = Lists.newArrayList(Splitter.on(CharMatcher.whitespace()).omitEmptyStrings().split(StringUtils.replace(erased, VARARGS, ARRAY + StringUtils.SPACE)));
+        words.remove("final");
+        String type = words.size() > 1 ? Joiner.on(StringUtils.EMPTY).join(words.subList(0, words.size() - 1)) : Joiner.on(StringUtils.EMPTY).join(words);
+        return type.substring(type.lastIndexOf('.') + 1);
     }
     /** the name in front of the member's, as written: {@code person} of {@code person.name}, {@code b} of {@code a.b.c} */
     private static Optional<String> qualifier(String symbol) {
