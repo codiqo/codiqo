@@ -12,12 +12,12 @@ You are writing the script for a short internal award reel that celebrates the t
   - first name: Ada
   - effort score: 412
   - commits: 31
-  - senior-grade commits: 12
+  - complex commits (task complexity 8-10): 12
   - files touched: 140
   - lines changed: 9870
   - average task complexity (1-10): 6.5
   - changed-line test coverage %: 81.25
-  - leads the team on: most senior-grade commits
+  - leads the team on: most complex work
   - worked mostly in: ledger, payments
   - hardest piece of work (analysis summary): moves refunds onto the double-entry ledger
 

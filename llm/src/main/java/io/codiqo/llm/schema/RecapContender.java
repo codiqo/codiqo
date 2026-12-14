@@ -20,6 +20,7 @@ public class RecapContender {
     private String headlineLabel;
     private String headlineValue;
     private Integer commits;
+    /** commits whose task complexity is 8 to 10, complex work; the name is the wire field codiqo-backend sends */
     private Integer seniorGradeCommits;
     private Integer filesChanged;
     private Integer linesChanged;

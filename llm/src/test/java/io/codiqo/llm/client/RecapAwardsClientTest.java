@@ -25,7 +25,7 @@ class RecapAwardsClientTest {
                 .linesChanged(9_870)
                 .avgComplexity(6.5)
                 .avgCoverage(81.25)
-                .distinction("most senior-grade commits")
+                .distinction("most complex work")
                 .projects(Lists.newArrayList("ledger", null, "payments"))
                 .bestWork("moves refunds onto the double-entry ledger")
                 .build();
