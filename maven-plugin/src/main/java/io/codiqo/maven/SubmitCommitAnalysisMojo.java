@@ -191,10 +191,13 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
         private Duration compileTook = Duration.ZERO;
         /** the root model as the host built it after the compile run that compiled, which the module models are read from */
         private MavenProject compiledProject;
+        /** the clone's POMs relaxed for the import, given back after it and, whatever is left, before the tests */
+        private final OutOfModuleResources outOfModuleResources;
 
         public MavenCommitBuild(RunArgs args) {
             this.args = Objects.requireNonNull(args);
             this.log = getLog();
+            this.outOfModuleResources = new OutOfModuleResources(log);
         }
         /**
          * A clone keeps the developer's working directory untouched and keeps uncommitted files out of the analysis; it is
@@ -353,17 +356,21 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
         @Override
         public AutoCloseable importable() throws IOException {
             purgeNonJavaSourceJars(args, reactors);
-            return new OutOfModuleResources(log).relax(args.getGit().getWorkTree());
+            return outOfModuleResources.relax(args.getGit().getWorkTree());
         }
         /**
          * The test run builds on the compile run's pinned snapshots, at the offset that compiled, within what that compile
          * run left of the build timeout. Only the run that compiled counts: every rung of the time-machine ladder has a whole
          * build timeout of its own, so measuring from the first rung left a commit that needed the ladder a test run of a
          * few minutes, or a negative timeout that killed the fork at once. The host then builds the model of every module,
-         * which can fail as the build does.
+         * which can fail as the build does. A POM relaxed for the import that a failed readying could not give back is
+         * given back first: the run holds that failure until the tests ran, as it holds a failed import, and a POM that
+         * still cannot be written fails the run here instead of being built as the commit's.
          */
         @Override
         public BuildVerdict test() throws Exception {
+            outOfModuleResources.giveBack();
+
             Duration offset = args.getTimeMachineTargetOffset();
             Duration deadline = args.getBuildTimeout().minus(compileTook);
             ForkRun tested = buildProject(

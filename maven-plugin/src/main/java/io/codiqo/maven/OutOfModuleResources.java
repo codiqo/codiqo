@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.FileTime;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -33,6 +35,7 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
 
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
@@ -53,6 +56,8 @@ public final class OutOfModuleResources {
     private static final Pattern DIRECTORY_ELEMENT = Pattern.compile("(<directory[^>]*>)([^<]*)(</directory>)");
 
     private final Log log;
+    /** each POM changed and not yet given back, with its bytes and modification time as the commit has them */
+    private final Map<Path, Pair<byte[], FileTime>> originals = Maps.newLinkedHashMap();
 
     public OutOfModuleResources(Log log) {
         this.log = Objects.requireNonNull(log);
@@ -77,8 +82,6 @@ public final class OutOfModuleResources {
      */
     public AutoCloseable relax(File workTree) throws IOException {
         Path root = workTree.toPath().normalize().toAbsolutePath();
-        Map<Path, Pair<byte[], FileTime>> originals = Maps.newLinkedHashMap();
-        AutoCloseable toReturn = () -> restore(originals);
         try (Stream<Path> poms = Files.walk(root)) {
             Set<Path> changed = Sets.newHashSet();
             for (Path pom : poms.filter(path -> isBuildPom(root, path)).toList()) {
@@ -89,10 +92,39 @@ public final class OutOfModuleResources {
             }
             originals.keySet().retainAll(changed);
         } catch (IOException | RuntimeException err) {
-            restore(originals);
+            try {
+                giveBack();
+            } catch (IOException rollback) {
+                err.addSuppressed(rollback);
+            }
             throw err;
         }
-        return toReturn;
+        return this::giveBack;
+    }
+    /**
+     * Writes every POM still changed back byte for byte, its modification time included, and forgets each one written.
+     * Every POM is written even when another one could not be, since each one left relaxed would be built by the tests,
+     * and one that could not be stays recorded, so that the next call writes it back or fails again: the build calls it
+     * again before the tests, after a readying whose own rollback failed. The first failure is thrown with the others
+     * suppressed in it.
+     */
+    public void giveBack() throws IOException {
+        List<IOException> failed = Lists.newArrayList();
+        for (Iterator<Map.Entry<Path, Pair<byte[], FileTime>>> changed = originals.entrySet().iterator(); changed.hasNext();) {
+            Map.Entry<Path, Pair<byte[], FileTime>> pom = changed.next();
+            try {
+                Files.write(pom.getKey(), pom.getValue().getLeft());
+                Files.setLastModifiedTime(pom.getKey(), pom.getValue().getRight());
+                changed.remove();
+            } catch (IOException err) {
+                failed.add(err);
+            }
+        }
+        if (CollectionUtils.isNotEmpty(failed)) {
+            IOException toThrow = failed.getFirst();
+            failed.stream().skip(1).forEach(toThrow::addSuppressed);
+            throw toThrow;
+        }
     }
     /**
      * Repoints every escaping directory at a path inside the module instead of deleting the element: m2e only needs
@@ -204,12 +236,6 @@ public final class OutOfModuleResources {
      * A POM under a {@code src} or {@code target} segment is a test fixture or build output, not a reactor module.
      * Rewriting a fixture changes what the clone's own tests exercise, and the tests are where coverage comes from.
      */
-    private static void restore(Map<Path, Pair<byte[], FileTime>> originals) throws IOException {
-        for (Map.Entry<Path, Pair<byte[], FileTime>> pom : originals.entrySet()) {
-            Files.write(pom.getKey(), pom.getValue().getLeft());
-            Files.setLastModifiedTime(pom.getKey(), pom.getValue().getRight());
-        }
-    }
     private static boolean isBuildPom(Path root, Path candidate) {
         if (BooleanUtils.negate(POM_FILE_NAME.equals(candidate.getFileName().toString()))) {
             return false;
