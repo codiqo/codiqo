@@ -133,8 +133,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                     try {
                         c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
                     } catch (TimeoutException err) {
-                        /** the halt and the review's agents read this message, which a bare timeout leaves empty */
-                        throw (TimeoutException) new TimeoutException("jdt.ls did not report the work tree imported within " + args.getImportTimeout()).initCause(err);
+                        throw named(err, "jdt.ls did not report the work tree imported within " + args.getImportTimeout());
                     }
                     awaitWorkspaceInitialization();
                     limitCallerSearchesToSources();
@@ -457,6 +456,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         for (;;) {
             try {
                 return clientFuture.get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+            } catch (TimeoutException err) {
+                ExceptionUtils.wrapAndThrow(named(err, "jdt.ls did not connect within " + args.getImportTimeout()));
             } catch (Exception err) {
                 ExceptionUtils.wrapAndThrow(err);
             }
@@ -488,6 +489,16 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                 asked.cancel(true);
             }
         });
+        return toReturn;
+    }
+    /**
+     * A timeout that says what timed out. CompletableFuture's own carries no message, and the halt and the review's
+     * agents read the root cause's, which read "TimeoutException: " and nothing else; the original is kept as
+     * suppressed, for its stack, rather than as the cause, which would be the root cause again.
+     */
+    private static TimeoutException named(TimeoutException bare, String message) {
+        TimeoutException toReturn = new TimeoutException(message);
+        toReturn.addSuppressed(bare);
         return toReturn;
     }
     private static Optional<File> probeSourceFile(File root) throws IOException {
