@@ -29,6 +29,7 @@ import com.sun.net.httpserver.HttpExchange;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
+import io.codiqo.api.review.CodeNavigation;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
@@ -101,10 +102,13 @@ public final class ReviewAnswers implements AutoCloseable {
     private final AtomicReference<FailableFunction<String, Set<String>, IOException>> runningSubagents = new AtomicReference<>(sessionId -> Set.of());
     /** how long a coordinator's answer waits for its reviewers at most: the review's own timeout */
     private final Duration reviewTimeout;
+    /** the language's answers about the code the {@link NavigationTool}s ask, when the review has them */
+    private final Optional<CodeNavigation> navigation;
     private final Log log;
 
-    private ReviewAnswers(LoopbackServer loopback, RunArgs args, Log log) {
+    private ReviewAnswers(LoopbackServer loopback, RunArgs args, Optional<CodeNavigation> navigation, Log log) {
         this.loopback = Objects.requireNonNull(loopback);
+        this.navigation = Objects.requireNonNull(navigation);
         this.attempts = Math.max(1, args.getReviewAnswerAttempts());
         this.reviewTimeout = args.getReviewTimeout();
         this.log = Objects.requireNonNull(log);
@@ -299,6 +303,12 @@ public final class ReviewAnswers implements AutoCloseable {
                         + "observations and notChecked, which are here only. With unitLabels true it returns only their unitLabels instead.");
         ObjectNode schema = reports.putObject("inputSchema").put("type", "object");
         schema.putObject("properties").putObject(LABELS_ARGUMENT).put("type", "boolean");
+
+        if (navigation.isPresent()) {
+            for (NavigationTool tool : NavigationTool.values()) {
+                tools.addObject().put("name", tool.getToolName()).put("description", tool.getDescription()).set("inputSchema", tool.inputSchema());
+            }
+        }
         return toReturn;
     }
     private ObjectNode call(JsonNode id, JsonNode params) {
@@ -313,7 +323,25 @@ public final class ReviewAnswers implements AutoCloseable {
         if (BooleanUtils.or(new boolean[] { REVIEWS_TOOL.equals(name), AnswerTool.byToolName(name).isPresent() })) {
             return result(id, answerCall(sessionId, name, params.path("arguments")));
         }
+        Optional<NavigationTool> asked = NavigationTool.byToolName(name).filter(tool -> navigation.isPresent());
+        if (asked.isPresent()) {
+            return result(id, navigate(sessionId, asked.get(), params.path("arguments")));
+        }
         return error(id, INVALID_PARAMS, "unknown tool " + name);
+    }
+    /**
+     * A question about the code, answered from the language's model of it. Every failure is answered as the tool's error,
+     * which the agent reads, and never fails the review: the agent's shell still answers the same question by text.
+     */
+    private ObjectNode navigate(String sessionId, NavigationTool tool, JsonNode arguments) {
+        try {
+            return toolResult(tool.answer(navigation.get(), arguments), false);
+        } catch (IllegalArgumentException err) {
+            return toolResult(err.getMessage(), true);
+        } catch (IOException | RuntimeException err) {
+            log.warn("review answers: %s of %s could not answer %s: %s", tool.getToolName(), sessionId, arguments, err.getMessage());
+            return toolResult("No answer: " + err.getMessage() + ". Use grep or read the files instead.", true);
+        }
     }
     /**
      * The reviews for the coordinator, each with the session that gave it, so it can tell which area a review covers.
@@ -373,8 +401,12 @@ public final class ReviewAnswers implements AutoCloseable {
         return SERVER + "_" + toolName;
     }
     public static ReviewAnswers start(RunArgs args, Log log) throws IOException {
+        return start(args, Optional.empty(), log);
+    }
+    /** @param navigation answers the {@link NavigationTool}s, which are listed only when it is given */
+    public static ReviewAnswers start(RunArgs args, Optional<CodeNavigation> navigation, Log log) throws IOException {
         LoopbackServer loopback = LoopbackServer.create();
-        ReviewAnswers toReturn = new ReviewAnswers(loopback, args, log);
+        ReviewAnswers toReturn = new ReviewAnswers(loopback, args, navigation, log);
         loopback.serve(PATH, toReturn::serve);
         return toReturn;
     }

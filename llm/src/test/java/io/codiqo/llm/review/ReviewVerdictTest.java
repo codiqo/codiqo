@@ -56,7 +56,7 @@ class ReviewVerdictTest {
     @Test
     void aReviewThatTimedOutBeforeItsAgentsWerePromptedIsCodiqos() {
         LocalReviewer reviewer = new LocalReviewer(new RunArgs(), new ReviewEndpoint("http://127.0.0.1:1", null, null), StringUtils.EMPTY, ReviewTags.NONE, List.of(), List.of(),
-                new NoopLog());
+                Optional.empty(), new NoopLog());
 
         assertInstanceOf(ReviewVerdict.CodiqoFailure.class, reviewer.timedOut(new IOException("local review did not finish within PT7H31M")));
     }

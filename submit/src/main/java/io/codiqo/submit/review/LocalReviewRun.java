@@ -23,6 +23,7 @@ import com.google.common.collect.Multiset;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeCategory;
@@ -187,12 +188,13 @@ public final class LocalReviewRun implements AutoCloseable {
             Callable<ReviewTags> tags,
             Callable<List<PreviousFinding>> previousFindings,
             List<ReviewLanguage> languages,
+            Optional<CodeNavigation> navigation,
             LogFactory logFactory) {
         CompletableFuture<List<StaticFinding>> findings = new CompletableFuture<>();
         CompletableFuture<List<ReviewUnit>> units = new CompletableFuture<>();
         AtomicReference<LocalReviewer> reviewer = new AtomicReference<>();
         BackgroundReview<ReviewVerdict> review = BackgroundReview.start(() -> {
-            reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, logFactory.getLogger(LocalReviewer.class)));
+            reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, navigation, logFactory.getLogger(LocalReviewer.class)));
             return reviewer.get().reviewThenFollowUp(workTree, sha, Optional.of(units::get), Optional.of(findings::get));
         });
         return new LocalReviewRun(review, reviewer, findings, units, languages, logFactory);

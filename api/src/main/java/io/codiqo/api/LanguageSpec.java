@@ -4,6 +4,7 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Optional;
 
 import com.google.common.collect.Multimap;
 
@@ -12,13 +13,24 @@ import io.codiqo.api.code.ParsedSources;
 import io.codiqo.api.code.PreviousRevision;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.api.diff.CommitAnalysis;
+import io.codiqo.api.review.CodeNavigation;
 import net.sourceforge.pmd.lang.Language;
 
 public interface LanguageSpec extends Closeable {
     /** the language as PMD knows it, which its copy-paste detection reads */
     Language lang();
     boolean supportsCpd();
+    /**
+     * Imports the work tree into the language's model of the code, which {@link #navigation} answers from. It reads only
+     * the work tree, so a build can run it before its tests, and {@link #load} then reuses the import.
+     */
+    default void importWorkTree() {}
+    /** everything the analysis asks the language: the import, unless {@link #importWorkTree} already ran, then the projects the build described */
     default void load() {}
+    /** the language's answers about its symbols, once the work tree was imported; empty for a language without them */
+    default Optional<CodeNavigation> navigation() {
+        return Optional.empty();
+    }
     ParsedSources parse(ProjectSpec owner, Collection<File> files) throws IOException;
     Multimap<File, CodeBlockInfo> parseRemoved(ProjectSpec owner, Collection<PreviousRevision> revisions) throws IOException;
     /**

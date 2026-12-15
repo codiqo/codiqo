@@ -54,6 +54,7 @@ whether the "new" code was moved from elsewhere. Codiqo builds the commit first,
 | **Judgement** | A model reads text | A model judges ten aspects against measured facts |
 | **Test coverage** | Unknown | JaCoCo coverage of exactly the changed lines, gated |
 | **Impact** | Guessed | Callers of every changed method, resolved by Eclipse JDT LS |
+| **Code navigation** | The reviewer greps, and cannot tell overloads apart | Review agents ask Eclipse JDT LS through MCP tools: callers, references, implementations, definitions |
 | **Moved code** | Counted as new work | Detected across files and discounted |
 | **Code structure** | Lines of text | Parsed AST per method and constructor |
 | **Score** | A model's number | A [documented formula](DRIVER_SCORE.md), traceable to every changed method |
@@ -179,7 +180,7 @@ results to the review, which confirms real problems and explains false alarms.
 | Tool | What Codiqo uses it for |
 |---|---|
 | **JaCoCo** | Line and branch coverage of the changed code |
-| **Eclipse JDT Language Server** | The resolved call graph: who calls each changed method (blast radius) |
+| **Eclipse JDT Language Server** | The resolved call graph: who calls each changed method (blast radius); the review agents ask it the same kind of question through MCP tools |
 | **PMD** | The AST of every method: statements, complexity, and rule findings on added lines |
 | **PMD CPD** | Copy-paste introduced by the change |
 | **SpotBugs** | Bytecode-level bug patterns on added lines, validated by the AI review |
@@ -313,7 +314,7 @@ submitted value, then organisation override, then project override.
 | `codiqo.firstParentOnly`, `codiqo.excludeRevertedCommits` | `true`, `true` | Which commits of the history count |
 | `codiqo.ignoreCoverage`, `codiqo.ignoreCpd` | `false`, `false` | Skip a measurement for projects that cannot run it |
 | `codiqo.pmdRules`, `codiqo.pmdMinPriority` | PMD's best practices, design, error-prone, performance and multithreading rules plus Codiqo's code style; `HIGH` | The PMD rules applied and the lowest priority reported |
-| `codiqo.jdtlsVersion` | `1.63.0` | The Eclipse JDT LS milestone that resolves callers; a new version rebuilds the shared dependency index once. The default build is downloaded from Codiqo's own GitHub release and checked against its SHA-256; any other version comes from download.eclipse.org |
+| `codiqo.jdtlsVersion` | `1.63.0` | The Eclipse JDT LS milestone that resolves callers and answers the review agents' code navigation; a new version rebuilds the shared dependency index once. The default build is downloaded from Codiqo's own GitHub release and checked against its SHA-256; any other version comes from download.eclipse.org |
 | `codiqo.jdtlsJavaHome` | `codiqo.javaHome` | The JDK the Eclipse JDT LS runs on, Java 25 or newer for 1.62.0 and later. Set it when the analysed commit must build on an older JDK: the build keeps `codiqo.javaHome`, and only the language server moves |
 
 **The scoring settings that move the number most:**
@@ -343,6 +344,15 @@ default lives in [`RunArgs`](api/src/main/java/io/codiqo/api/RunArgs.java), and 
 it off) and uses OpenCode in the analysis clone, so reviewers read your code through git and see the facts the build
 measured.
 
+- **The compiler answers the agents' questions.** OpenCode runs no language server of its own, so in the analysis of
+  a commit that compiles Codiqo gives the agents the Eclipse JDT language server the analysis already runs, as four MCP
+  tools: `codiqo_find_callers`,
+  `codiqo_find_references`, `codiqo_find_implementations` and `codiqo_find_definition`. Each answers from the commit's
+  resolved classpath, so overloads and calls through an interface are told apart, and a library class is read from the
+  version the build resolved instead of from a jar an agent unpacks. One server per commit serves the review and the
+  analysis; while the analysis asks it its own questions, the agents wait, so a commit's callers never depend on what
+  its review asked. A question the server cannot answer yet comes back with the reason, and the agent reads the files
+  instead. The review of uncommitted changes and the `review` goal run without these tools.
 - **Bring your own model.** Requests go through a loopback relay to `codiqo.review.baseUrl`: Codiqo's model proxy by
   default, or any OpenAI-compatible endpoint, such as a local Ollama.
 - **Nothing is hidden.** Every review leaves a trace, `codiqo-review-trace-<sha>.json`, with each agent's messages and
@@ -408,6 +418,8 @@ measured.
   the analysis, so it is Java 25 or newer too, and the project's toolchains still compile and test the code on the Java
   they ask for, Java 21 or newer, since codiqo's test agent runs in its test JVMs.
 - Maven 3.10 or newer, or Gradle 9.1 or newer (the first Gradle release that runs on Java 25).
+- Under Maven with the review on, the Eclipse JDT language server imports the commit before its tests and stays
+  running through them, so it can answer the review agents: allow about 1.5 GB more memory than the build alone needs.
 - The `opencode` executable on the `PATH` for the AI review (`npm install -g @opencode/cli`; the GitHub Action
   installs it for you).
 - A Codiqo account: [codiqo.io](https://codiqo.io).

@@ -856,8 +856,15 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             }
             args.setLocalRepositoryDir(localRepository);
 
-            FileUtils.deleteQuietly(args.getMavenUserSettings());
-            args.setMavenUserSettings(writeLocalRepositorySettings(localRepository));
+            /**
+             * The test run keeps the compile run's settings file, which names the same local repository: the language
+             * server imports the work tree between the two runs and was started with that file, which m2e reads again
+             * whenever it resolves, and a file deleted under it would leave m2e on the user's own settings.
+             */
+            if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, Objects.isNull(args.getMavenUserSettings()) })) {
+                FileUtils.deleteQuietly(args.getMavenUserSettings());
+                args.setMavenUserSettings(writeLocalRepositorySettings(localRepository));
+            }
             request.setLocalRepositoryDirectory(localRepository);
 
             props.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(ts));
@@ -1524,45 +1531,43 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
         return hiding;
     }
     @SuppressWarnings("deprecation")
-    protected void purgeNonJavaSourceJars(RunArgs args) throws IOException {
+    protected void purgeNonJavaSourceJars(RunArgs args, Collection<MavenProject> projects) throws IOException {
         List<String> exclusions = Splitter.on(',').trimResults().omitEmptyStrings().splitToList(StringUtils.defaultString(jdtSourceExclusions));
         if (CollectionUtils.isNotEmpty(exclusions)) {
             LocalRepositoryManager localRepoManager = mavenSession.getRepositorySession().getLocalRepositoryManager();
             AtomicInteger purged = new AtomicInteger();
 
-            for (ProjectSpec prj : args.getProjects()) {
-                if (prj instanceof MavenProjectSpec mvn) {
-                    mvn.getArtifacts().keySet().forEach(artifact -> {
-                        boolean matches = exclusions.stream().anyMatch(prefix -> artifact.getGroupId().startsWith(prefix));
-                        if (matches) {
-                            for (;;) {
-                                try {
-                                    DefaultArtifact sources = new DefaultArtifact(
-                                            artifact.getGroupId(),
-                                            artifact.getArtifactId(),
-                                            SOURCES_CLASSIFIER,
-                                            JAR_EXTENSION,
-                                            artifact.getVersion());
-                                    File sourceJar = new File(
-                                            localRepoManager.getRepository().getBasedir(),
-                                            localRepoManager.getPathForLocalArtifact(sources));
-                                    if (sourceJar.exists()) {
-                                        getLog().info("purging source JAR: " + sourceJar.getAbsolutePath());
-                                        if (sourceJar.delete()) {
-                                            purged.incrementAndGet();
-                                        } else {
-                                            getLog().warn("could not delete source JAR " + sourceJar.getAbsolutePath()
-                                                    + " — the language server may hang resolving it");
-                                        }
+            for (MavenProject prj : projects) {
+                prj.getArtifacts().forEach(artifact -> {
+                    boolean matches = exclusions.stream().anyMatch(prefix -> artifact.getGroupId().startsWith(prefix));
+                    if (matches) {
+                        for (;;) {
+                            try {
+                                DefaultArtifact sources = new DefaultArtifact(
+                                        artifact.getGroupId(),
+                                        artifact.getArtifactId(),
+                                        SOURCES_CLASSIFIER,
+                                        JAR_EXTENSION,
+                                        artifact.getVersion());
+                                File sourceJar = new File(
+                                        localRepoManager.getRepository().getBasedir(),
+                                        localRepoManager.getPathForLocalArtifact(sources));
+                                if (sourceJar.exists()) {
+                                    getLog().info("purging source JAR: " + sourceJar.getAbsolutePath());
+                                    if (sourceJar.delete()) {
+                                        purged.incrementAndGet();
+                                    } else {
+                                        getLog().warn("could not delete source JAR " + sourceJar.getAbsolutePath()
+                                                + " — the language server may hang resolving it");
                                     }
-                                    return;
-                                } catch (Exception err) {
-                                    ExceptionUtils.wrapAndThrow(err);
                                 }
+                                return;
+                            } catch (Exception err) {
+                                ExceptionUtils.wrapAndThrow(err);
                             }
                         }
-                    });
-                }
+                    }
+                });
             }
 
             if (purged.get() > 0) {

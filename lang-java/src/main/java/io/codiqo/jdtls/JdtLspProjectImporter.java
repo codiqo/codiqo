@@ -15,6 +15,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -31,18 +33,23 @@ import org.eclipse.lsp4j.CallHierarchyIncomingCallsParams;
 import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCall;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCallsParams;
+import org.eclipse.lsp4j.CallHierarchyPrepareParams;
 import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.DocumentSymbolParams;
 import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
+import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
+import org.eclipse.lsp4j.SemanticTokens;
+import org.eclipse.lsp4j.SemanticTokensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TypeDefinitionParams;
 import org.eclipse.lsp4j.WorkspaceSymbol;
 import org.eclipse.lsp4j.WorkspaceSymbolParams;
+import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.eclipse.lsp4j.services.TextDocumentService;
 import org.eclipse.lsp4j.services.WorkspaceService;
@@ -72,10 +79,13 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String JAVA_EXTENSION = "java";
     /** declared by codiqo-jdtls-extension's plugin.xml; renaming it there without here fails every analysis at import */
     private static final String SOURCES_ONLY_CALLERS_COMMAND = "codiqo.callHierarchy.sourcesOnly";
+    /** declared by codiqo-jdtls-extension's plugin.xml, as the command above */
+    private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
 
     private final CompletableFuture<JdtLspClient> clientFuture = new CompletableFuture<>();
     private final AtomicReference<JdtLspClient> curr = new AtomicReference<>();
+    private final AtomicBoolean closed = new AtomicBoolean();
     private final LogFactory logFactory;
     private final Log log;
     private final RunArgs args;
@@ -90,23 +100,58 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         this.args = Objects.requireNonNull(args);
         this.fetch = fetch;
     }
+    /**
+     * The import, then the projects the build described: those are known only once the build's tests ran (a module's
+     * coverage file among them), while the import reads only the work tree, so a build can import before its tests
+     * and the analysis reuses that import here. The caller search is limited again once the shadowing projects are
+     * gone, since the extension builds its scope from the projects present when it runs; the import's own limit is
+     * what the review's questions are answered with until then.
+     */
     @Override
     public void load() {
-        StopWatch stopWatch = StopWatch.createStarted();
         for (;;) {
             try {
-                start();
-
-                JdtLspClient c = getClient();
-                c.initialize();
-                c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                importWorkTree();
                 detachShadowingProjects();
                 limitCallerSearchesToSources();
-                stopWatch.stop();
-                log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
                 return;
             } catch (Throwable err) {
                 ExceptionUtils.wrapAndThrow(err);
+            }
+        }
+    }
+    /** starts jdt.ls and waits until it imported the work tree, once: a later call finds it imported */
+    public void importWorkTree() {
+        if (Objects.isNull(jdt)) {
+            StopWatch stopWatch = StopWatch.createStarted();
+            for (;;) {
+                try {
+                    start();
+
+                    JdtLspClient c = getClient();
+                    c.initialize();
+                    try {
+                        c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                    } catch (TimeoutException err) {
+                        throw named(err, "jdt.ls did not report the work tree imported within " + args.getImportTimeout());
+                    }
+                    awaitWorkspaceInitialization();
+                    limitCallerSearchesToSources();
+                    stopWatch.stop();
+                    log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
+                    return;
+                } catch (Throwable err) {
+                    /**
+                     * A server that could not import is stopped at once: a commit's run imports before its tests, and
+                     * a server left importing would hold its memory and CPU through the test run for nothing.
+                     */
+                    try {
+                        close();
+                    } catch (IOException closing) {
+                        err.addSuppressed(closing);
+                    }
+                    ExceptionUtils.wrapAndThrow(err);
+                }
             }
         }
     }
@@ -206,6 +251,19 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return uris;
     }
     /**
+     * Waits until jdt.ls has initialized the imported workspace, which it goes on doing after it reported ServiceReady:
+     * the import ends only then, since queries asked earlier found projects still being configured, and the POMs
+     * relaxed for the import were given back while m2e still read them (see codiqo-jdtls-extension's
+     * WorkspaceInitialization). An initialization that outlasts the import timeout fails the import.
+     */
+    private void awaitWorkspaceInitialization() throws Exception {
+        Object initialized = executeCommand(AWAIT_INITIALIZATION_COMMAND, List.of(args.getImportTimeout().toMillis()), args.getImportTimeout().plus(args.getLspQueryTimeout()));
+        if (BooleanUtils.toBoolean(String.valueOf(initialized))) {
+            return;
+        }
+        throw new TimeoutException("jdt.ls did not finish initializing the imported workspace within " + args.getImportTimeout());
+    }
+    /**
      * Restricts the server's call hierarchy searches to the workspace's own source folders (SourcesOnlyCallerSearch in
      * codiqo-jdtls-extension). Its default scope is every library jar and the JDK too, and a class file JDT cannot
      * resolve failed the search: scala-library 2.13 on a test classpath turned every one-argument apply(..) lookup
@@ -285,6 +343,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return service.resolveWorkspaceSymbol(query);
     }
     @Override
+    public CompletableFuture<List<CallHierarchyItem>> prepareCallHierarchy(Location location) {
+        TextDocumentService service = getLangServer().getTextDocumentService();
+        CallHierarchyPrepareParams params = new CallHierarchyPrepareParams(new TextDocumentIdentifier(location.getUri()), location.getRange().getStart());
+        return service.prepareCallHierarchy(params);
+    }
+    @Override
     public CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item) {
         TextDocumentService service = getLangServer().getTextDocumentService();
         CallHierarchyIncomingCallsParams params = new CallHierarchyIncomingCallsParams(item);
@@ -302,17 +366,14 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         DefinitionParams params = new DefinitionParams();
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
-        return service.definition(params).thenApply(either -> {
-            Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
-            Validate.isTrue(BooleanUtils.isFalse(either.isRight()));
-            return either.getLeft();
-        });
+        return locations(service.definition(params));
     }
     @Override
     public CompletableFuture<List<? extends Location>> references(Location location) {
         TextDocumentService service = getLangServer().getTextDocumentService();
         ReferenceParams params = new ReferenceParams();
-        params.setContext(new ReferenceContext(true));
+        /** the declaration is no reference: with it, a symbol nothing uses would read as used once */
+        params.setContext(new ReferenceContext(false));
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
         return service.references(params);
@@ -323,11 +384,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         ImplementationParams params = new ImplementationParams();
         params.setTextDocument(new TextDocumentIdentifier(location.getUri()));
         params.setPosition(location.getRange().getStart());
-        return service.implementation(params).thenApply(either -> {
-            Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
-            Validate.isTrue(BooleanUtils.isFalse(either.isRight()));
-            return either.getLeft();
-        });
+        return locations(service.implementation(params));
+    }
+    @Override
+    public CompletableFuture<SemanticTokens> semanticTokens(String uri) {
+        return getLangServer().getTextDocumentService().semanticTokensFull(new SemanticTokensParams(new TextDocumentIdentifier(uri)));
     }
     @Override
     public CompletableFuture<List<? extends Location>> typeDefinition(Location location) {
@@ -341,6 +402,15 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             return either.getLeft();
         });
     }
+    /**
+     * jdt.ls answers {@code java/classFileContents} with the class's attached source, or with what its content provider
+     * makes of the class file when no source jar sits beside the library in the local repository: the declarations and
+     * their bytecode, which still name every signature.
+     */
+    @Override
+    public CompletableFuture<String> classFileContents(String uri) {
+        return getClient().jdt().classFileContents(new TextDocumentIdentifier(uri));
+    }
     @Override
     public CompletableFuture<List<DocumentSymbol>> documentSymbol(String uri) {
         TextDocumentService service = getLangServer().getTextDocumentService();
@@ -352,22 +422,33 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             return either.getRight();
         }).collect(Collectors.toList()));
     }
+    /** whether the server this started has exited: killed, crashed or closed */
+    public boolean hasExited() {
+        return Objects.nonNull(jdt) && BooleanUtils.negate(jdt.isAlive());
+    }
+    /** closes once: a failed import closes the server before the registry that owns it does */
     @Override
     public void close() throws IOException {
-        try {
-            JdtLspClient toClose = curr.get();
-            if (Objects.nonNull(toClose)) {
-                toClose.close();
-            }
-        } finally {
+        if (closed.compareAndSet(false, true)) {
             try {
-                if (Objects.nonNull(jdt)) {
-                    jdt.close();
+                JdtLspClient toClose = curr.get();
+                if (Objects.nonNull(toClose)) {
+                    if (hasExited()) {
+                        toClose.release();
+                    } else {
+                        toClose.close();
+                    }
                 }
             } finally {
-                if (Objects.nonNull(serverSocket)) {
-                    serverSocket.close();
-                    log.info("disposed server socket on port: " + port);
+                try {
+                    if (Objects.nonNull(jdt)) {
+                        jdt.close();
+                    }
+                } finally {
+                    if (Objects.nonNull(serverSocket)) {
+                        serverSocket.close();
+                        log.info("disposed server socket on port: " + port);
+                    }
                 }
             }
         }
@@ -376,6 +457,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         for (;;) {
             try {
                 return clientFuture.get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+            } catch (TimeoutException err) {
+                ExceptionUtils.wrapAndThrow(named(err, "jdt.ls did not connect within " + args.getImportTimeout()));
             } catch (Exception err) {
                 ExceptionUtils.wrapAndThrow(err);
             }
@@ -387,6 +470,38 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     /**
      * a file that declares a type, so an empty symbol list can only mean the language server cannot see it
      */
+    /**
+     * The locations of a definition or implementation answer. jdt.ls answers null when nothing at the position can be
+     * searched from (a file outside every project it imported, a name the compiler did not resolve), which stays null
+     * for the caller to explain. Cancelling the answer cancels the request: lsp4j sends {@code $/cancelRequest} only for
+     * the future its endpoint returned, so a caller that stopped waiting would otherwise leave jdt.ls searching while
+     * the next questions queue behind it.
+     */
+    private static CompletableFuture<List<? extends Location>> locations(CompletableFuture<Either<List<? extends Location>, List<? extends LocationLink>>> asked) {
+        CompletableFuture<List<? extends Location>> toReturn = asked.thenApply(either -> {
+            if (Objects.isNull(either)) {
+                return null;
+            }
+            Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
+            return either.getLeft();
+        });
+        toReturn.whenComplete((answer, err) -> {
+            if (toReturn.isCancelled()) {
+                asked.cancel(true);
+            }
+        });
+        return toReturn;
+    }
+    /**
+     * A timeout that says what timed out. CompletableFuture's own carries no message, and the halt and the review's
+     * agents read the root cause's, which read "TimeoutException: " and nothing else; the original is kept as
+     * suppressed, for its stack, rather than as the cause, which would be the root cause again.
+     */
+    private static TimeoutException named(TimeoutException bare, String message) {
+        TimeoutException toReturn = new TimeoutException(message);
+        toReturn.addSuppressed(bare);
+        return toReturn;
+    }
     private static Optional<File> probeSourceFile(File root) throws IOException {
         try (Stream<File> files = FileUtils.streamFiles(root, true, JAVA_EXTENSION)) {
             return files.filter(file -> !TYPELESS_SOURCES.contains(file.getName())).filter(file -> FileUtils.sizeOf(file) > 0).findFirst();

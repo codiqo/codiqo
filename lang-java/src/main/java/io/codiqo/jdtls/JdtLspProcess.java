@@ -62,6 +62,7 @@ public class JdtLspProcess implements Closeable {
     private final CompletableFuture<Integer> exitFuture = new CompletableFuture<>();
     private final Log log;
     private final JavaProcess process;
+    private final Process fork;
     private final File dataDir;
     private final Path configDir;
     private final Map<String, Object> runtime;
@@ -215,7 +216,7 @@ public class JdtLspProcess implements Closeable {
         ProcessBuilder builder = new ProcessBuilder(cmd).directory(tempDir.toFile()).inheritIO();
         builder.environment().put("CLIENT_HOST", "localhost");
         builder.environment().put("CLIENT_PORT", String.valueOf(port));
-        Process fork = builder.start();
+        this.fork = builder.start();
         this.process = Processes.newJavaProcess(fork);
 
         fork.onExit().thenAccept(p -> exitFuture.complete(p.exitValue()));
@@ -225,6 +226,10 @@ public class JdtLspProcess implements Closeable {
     }
     public CompletableFuture<Integer> onExit() {
         return exitFuture;
+    }
+    /** asked of the process itself, which knows of its exit before onExit() completes, on a thread of its own */
+    public boolean isAlive() {
+        return fork.isAlive();
     }
     public Map<String, Object> getRuntime() {
         return runtime;

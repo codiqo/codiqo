@@ -31,6 +31,7 @@ import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
@@ -296,7 +297,7 @@ class CommitRunTest {
         RunArgs args = args(commit("src/main/java/a/A.java", "class A { void broken( }"));
         build.compile = () -> authorsFailure();
 
-        return run(args, (runArgs, codiqo, logFactory) -> {
+        return run(args, (runArgs, codiqo, navigation, logFactory) -> {
             reviewsStarted.incrementAndGet();
             return LocalReviewRun.of(BackgroundReview.start(() -> verdict), List.of(), logFactory);
         }).run();
@@ -304,7 +305,7 @@ class CommitRunTest {
     /** a revert whose build broke, as a review would score it: the revert gate comes before the review's verdict */
     private CommitOutcome revertReviewed(RunArgs args) {
         build.compile = () -> authorsFailure();
-        return run(args, (runArgs, codiqo, logFactory) -> {
+        return run(args, (runArgs, codiqo, navigation, logFactory) -> {
             reviewsStarted.incrementAndGet();
             return LocalReviewRun.of(BackgroundReview.start(() -> new ReviewVerdict.CodiqoFailure(new IOException("the review was not to be joined"))), List.of(), logFactory);
         }).run();
@@ -320,7 +321,7 @@ class CommitRunTest {
                 .setSign(false)
                 .call();
     }
-    private LocalReviewRun noReview(RunArgs args, CodiqoServer codiqo, LogFactory logFactory) {
+    private LocalReviewRun noReview(RunArgs args, CodiqoServer codiqo, Optional<CodeNavigation> navigation, LogFactory logFactory) {
         reviewsStarted.incrementAndGet();
         throw new IllegalStateException("no review was to start");
     }
@@ -374,6 +375,14 @@ class CommitRunTest {
         public BuildVerdict compile() throws Exception {
             compiled++;
             return compile.call();
+        }
+        @Override
+        public BuildVerdict modules() {
+            throw new UnsupportedOperationException("the full analysis starts the language server");
+        }
+        @Override
+        public AutoCloseable importable() {
+            throw new UnsupportedOperationException("the full analysis starts the language server");
         }
         @Override
         public BuildVerdict test() {

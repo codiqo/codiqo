@@ -1,13 +1,20 @@
 package io.codiqo.maven;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+import java.util.List;
+import java.util.stream.Stream;
 
 import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.junit.jupiter.api.Test;
@@ -39,6 +46,68 @@ class OutOfModuleResourcesTest {
         relax();
 
         assertTrue(read(pom).contains("<directory>" + NEUTRALISED + "</directory>"), read(pom));
+    }
+    /** relaxed only while the language server imports: the tests then build the work tree from the commit's own POMs */
+    @Test
+    void closingGivesEveryRelaxedPomBackAsItWas() throws Exception {
+        Path pom = writeModulePom("core", """
+                  <build>
+                    <resources>
+                      <resource>
+                        <directory>../shared/resources</directory>
+                      </resource>
+                    </resources>
+                  </build>
+                """);
+        byte[] original = Files.readAllBytes(pom);
+        FileTime earlier = FileTime.from(Instant.parse("2026-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(pom, earlier);
+
+        try (AutoCloseable relaxed = new OutOfModuleResources(new SystemStreamLog()).relax(new File(workTree.toString()))) {
+            assertTrue(read(pom).contains("<directory>" + NEUTRALISED + "</directory>"), read(pom));
+        }
+
+        assertArrayEquals(original, Files.readAllBytes(pom));
+        assertEquals(earlier, Files.getLastModifiedTime(pom));
+    }
+    /** a POM that cannot be given back leaves none of the others relaxed, and stays recorded for the build to give back before the tests */
+    @Test
+    void aPomThatCouldNotBeGivenBackIsWrittenByTheNextCall() throws Exception {
+        String escaping = """
+                  <build>
+                    <resources>
+                      <resource>
+                        <directory>../shared/resources</directory>
+                      </resource>
+                    </resources>
+                  </build>
+                """;
+        writeModulePom("core", escaping);
+        writeModulePom("web", escaping);
+        List<Path> poms;
+        try (Stream<Path> walked = Files.walk(workTree)) {
+            poms = walked.filter(path -> path.endsWith("pom.xml")).toList();
+        }
+        Path broken = poms.getFirst();
+        Path other = poms.getLast();
+        byte[] brokenOriginal = Files.readAllBytes(broken);
+        byte[] original = Files.readAllBytes(other);
+
+        OutOfModuleResources resources = new OutOfModuleResources(new SystemStreamLog());
+        AutoCloseable relaxed = resources.relax(new File(workTree.toString()));
+        /** a directory where the first POM given back was cannot be written as a file, whoever runs the test */
+        Files.delete(broken);
+        Files.createDirectory(broken);
+
+        assertThrows(IOException.class, relaxed::close);
+        assertArrayEquals(original, Files.readAllBytes(other), "the other POMs are given back all the same");
+
+        Files.writeString(other, "edited once given back");
+        Files.delete(broken);
+        resources.giveBack();
+
+        assertArrayEquals(brokenOriginal, Files.readAllBytes(broken), "the build gives it back before the tests");
+        assertEquals("edited once given back", Files.readString(other), "a POM given back is not written again");
     }
     @Test
     void escapingDirectoryOnASingleCompactLineIsRepointedToo() throws Exception {

@@ -8,6 +8,7 @@ import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCall;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.Location;
+import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.WorkspaceSymbol;
 
 public interface Lsp4jQuery {
@@ -17,7 +18,12 @@ public interface Lsp4jQuery {
     CompletableFuture<List<? extends Location>> references(Location location);
     CompletableFuture<List<? extends Location>> implementation(Location location);
     CompletableFuture<List<? extends Location>> typeDefinition(Location location);
+    /** every name the compiler resolved in the file, where it is written, as LSP encodes them: five numbers each */
+    CompletableFuture<SemanticTokens> semanticTokens(String uri);
     CompletableFuture<List<DocumentSymbol>> documentSymbol(String uri);
+    CompletableFuture<List<CallHierarchyItem>> prepareCallHierarchy(Location location);
     CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item);
     CompletableFuture<List<CallHierarchyOutgoingCall>> callHierarchyOutgoingCalls(CallHierarchyItem item);
+    /** the source of a class the build reads from a library, named by the {@code jdt://contents/...} URI a query returned */
+    CompletableFuture<String> classFileContents(String uri);
 }

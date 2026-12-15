@@ -31,7 +31,7 @@ class OpenCodeReviewConfigTest {
         args.setReviewCoordinatorModel("coordinator-model");
         args.setReviewReviewerModel("reviewer-model");
 
-        ObjectNode config = OpenCodeReviewConfig.build(args, endpoint("http://127.0.0.1:9/v1", null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE);
+        ObjectNode config = OpenCodeReviewConfig.build(args, endpoint("http://127.0.0.1:9/v1", null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false);
 
         JsonNode provider = config.path("providers").path(OpenCodeReviewConfig.PROVIDER);
         assertEquals("http://127.0.0.1:9/v1", provider.path("settings").path("baseURL").asString());
@@ -47,7 +47,7 @@ class OpenCodeReviewConfigTest {
     /** every review goes through the relay, so the provider always gets the relay's secret as its key */
     @Test
     void theProviderIsGivenTheRelaysSecret() throws Exception {
-        JsonNode settings = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LLM_PROXY_URL, "relay-secret"), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE)
+        JsonNode settings = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LLM_PROXY_URL, "relay-secret"), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false)
                 .path("providers").path(OpenCodeReviewConfig.PROVIDER).path("settings");
 
         assertEquals("relay-secret", settings.path("apiKey").asString());
@@ -55,7 +55,7 @@ class OpenCodeReviewConfigTest {
     /** no review session reaches the point where compaction would use a summary written in the background */
     @Test
     void noSummaryIsWrittenInTheBackground() {
-        ObjectNode config = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LLM_PROXY_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE);
+        ObjectNode config = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LLM_PROXY_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false);
 
         assertTrue(config.path("compaction").path("background").isBoolean());
         assertFalse(config.path("compaction").path("background").asBoolean());
@@ -248,7 +248,7 @@ class OpenCodeReviewConfigTest {
      */
     @Test
     void theAgentsReachTheAnswersServerWithItsSecret() {
-        JsonNode server = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE)
+        JsonNode server = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false)
                 .path("mcp").path("servers").path(ReviewAnswers.SERVER);
 
         assertEquals("remote", server.path("type").asString());
@@ -265,6 +265,27 @@ class OpenCodeReviewConfigTest {
         assertEquals(List.of("codiqo_submit_review"), allowedAnswerTools(agents.path(OpenCodeReviewConfig.REVIEWER)));
         assertEquals(List.of("codiqo_reviewer_reports", "codiqo_submit_answer", "codiqo_submit_labels", "codiqo_submit_triage"),
                 allowedAnswerTools(agents.path(OpenCodeReviewConfig.COORDINATOR)));
+    }
+    /** with a navigation every agent may ask it and is told how; without one no prompt mentions the tools */
+    @Test
+    void bothAgentsMayAskTheNavigationWhenTheReviewHasOne() {
+        RunArgs args = new RunArgs();
+        JsonNode agents = OpenCodeReviewConfig.build(args, endpoint(args.getReviewBaseUrl(), null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, true).path("agents");
+
+        List<String> navigation = List.of("codiqo_find_callers", "codiqo_find_references", "codiqo_find_implementations", "codiqo_find_definition");
+        for (String agent : List.of(OpenCodeReviewConfig.REVIEWER, OpenCodeReviewConfig.COORDINATOR)) {
+            assertTrue(allowedAnswerTools(agents.path(agent)).containsAll(navigation), agent);
+            String prompt = agents.path(agent).path("system").asString();
+            assertTrue(prompt.contains("CODE NAVIGATION. codiqo_find_callers, codiqo_find_references, codiqo_find_implementations and codiqo_find_definition answer"), prompt);
+            /** a paragraph of its own, as the tools paragraph it follows: the template's last line once ran into the next */
+            assertTrue(prompt.contains("rather than stop using these tools.\n\n"), prompt);
+        }
+
+        JsonNode without = build(args, StringUtils.EMPTY);
+        for (String agent : List.of(OpenCodeReviewConfig.REVIEWER, OpenCodeReviewConfig.COORDINATOR)) {
+            assertTrue(allowedAnswerTools(without.path(agent)).stream().noneMatch(navigation::contains), agent);
+            assertFalse(without.path(agent).path("system").asString().contains("codiqo_find_"), agent);
+        }
     }
     /** every prompt that is answered names its tool and how many refused calls it gets */
     @Test
@@ -309,17 +330,17 @@ class OpenCodeReviewConfigTest {
         assertEquals(List.of(), tags.getFunctional());
     }
     private static String coordinator(RunArgs args, ReviewTags tags) {
-        return OpenCodeReviewConfig.build(args, endpoint(args.getReviewBaseUrl(), null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, tags)
+        return OpenCodeReviewConfig.build(args, endpoint(args.getReviewBaseUrl(), null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, tags, false)
                 .path("agents").path(OpenCodeReviewConfig.COORDINATOR).path("system").asString();
     }
     private static JsonNode build(RunArgs args, String conventionGuidance) {
-        return OpenCodeReviewConfig.build(args, endpoint(args.getReviewBaseUrl(), null), ANSWERS, conventionGuidance, NAMING_RULES, ReviewTags.NONE).path("agents");
+        return OpenCodeReviewConfig.build(args, endpoint(args.getReviewBaseUrl(), null), ANSWERS, conventionGuidance, NAMING_RULES, ReviewTags.NONE, false).path("agents");
     }
     /** the agents' prompts decide what a review finds, so each shape of them is pinned whole */
     @Test
     void theAgentPromptsAreRenderedExactly() throws Exception {
-        JsonNode bare = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE).path("agents");
-        JsonNode guided = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, "\n### AGENTS.md\n\nPrefer Optional over null returns.\n", NAMING_RULES, ReviewTags.NONE)
+        JsonNode bare = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false).path("agents");
+        JsonNode guided = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, "\n### AGENTS.md\n\nPrefer Optional over null returns.\n", NAMING_RULES, ReviewTags.NONE, false)
                 .path("agents");
 
         GoldenText.assertMatches("opencode-coordinator", bare.path(OpenCodeReviewConfig.COORDINATOR).path("system").asString());

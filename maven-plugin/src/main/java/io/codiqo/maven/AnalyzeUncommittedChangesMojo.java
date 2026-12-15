@@ -191,6 +191,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
                         server::projectTags,
                         List::of,
                         DefaultLanguageProcessors.reviewLanguages(),
+                        Optional.empty(),
                         new MavenLogFactory(getLog()));
                 getLog().info("local review of the uncommitted changes started next to the analysis");
             } else {
@@ -209,7 +210,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
      * reactor, so nothing is built or forked here.
      */
     private Optional<SubmissionContext> analyse(RunArgs args) throws Exception {
-        purgeNonJavaSourceJars(args);
+        purgeNonJavaSourceJars(args, reactors);
 
         LogFactory logFactory = new MavenLogFactory(getLog());
         Path workTree = args.getGit().getWorkTree().toPath().normalize();

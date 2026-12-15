@@ -30,6 +30,7 @@ import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
+import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.llm.client.LlmJson;
 import io.codiqo.llm.schema.LlmScoringResponse;
@@ -79,6 +80,8 @@ public class LocalReviewer {
     private final List<ReviewLanguage> languages;
     private final Log log;
     private final ReviewAgents agents;
+    /** the language's answers about the code, which the agents get as {@link NavigationTool}s when the review has them */
+    private final Optional<CodeNavigation> navigation;
     /**
      * The relay of the review, set once its agents are prompted and read by a caller that stopped waiting for the review
      * ({@link #timedOut}). Until then no agent can have lost an answer, so a review that ran out of time before it was
@@ -86,6 +89,15 @@ public class LocalReviewer {
      */
     private final AtomicReference<LlmRelay> promptedRelay = new AtomicReference<>();
 
+    /**
+     * A review whose agents read the code through files and git alone. codiqo-backend's test of a review through its
+     * LLM proxy builds one, against the engine snapshot that was published last: a change to this signature fails that
+     * test's compilation on every backend branch the moment the snapshot is published, before a backend change could
+     * follow it.
+     */
+    public LocalReviewer(RunArgs args, ReviewEndpoint endpoint, String conventionGuidance, ReviewTags tags, List<PreviousFinding> previousFindings, List<ReviewLanguage> languages, Log log) {
+        this(args, endpoint, conventionGuidance, tags, previousFindings, languages, Optional.empty(), log);
+    }
     public LocalReviewer(
             RunArgs args,
             ReviewEndpoint endpoint,
@@ -93,16 +105,20 @@ public class LocalReviewer {
             ReviewTags tags,
             List<PreviousFinding> previousFindings,
             List<ReviewLanguage> languages,
+            Optional<CodeNavigation> navigation,
             Log log) {
-        this(args, endpoint, previousFindings, languages, log, openCode(args, Objects.requireNonNull(conventionGuidance), Objects.requireNonNull(tags), log));
+        this(args, endpoint, previousFindings, languages, navigation, log,
+                openCode(args, Objects.requireNonNull(conventionGuidance), Objects.requireNonNull(tags), navigation.isPresent(), log));
     }
     /**
      * A reviewer whose agents are the given ones, a script that stands in for OpenCode in a test of a whole review. The
      * convention guidance and the project's tags are not taken: only OpenCode's agents are configured with them.
      */
     @VisibleForTesting
-    public LocalReviewer(RunArgs args, ReviewEndpoint endpoint, List<PreviousFinding> previousFindings, List<ReviewLanguage> languages, Log log, ReviewAgents agents) {
+    public LocalReviewer(RunArgs args, ReviewEndpoint endpoint, List<PreviousFinding> previousFindings, List<ReviewLanguage> languages, Optional<CodeNavigation> navigation, Log log,
+            ReviewAgents agents) {
         this.args = Objects.requireNonNull(args);
+        this.navigation = Objects.requireNonNull(navigation);
         this.endpoint = Objects.requireNonNull(endpoint);
         this.previousFindings = List.copyOf(previousFindings);
         this.languages = List.copyOf(languages);
@@ -122,7 +138,7 @@ public class LocalReviewer {
     public ReviewVerdict reviewThenFollowUp(Path directory, String commit, Optional<BuildSource<ReviewUnit>> units, Optional<BuildSource<StaticFinding>> findings) {
         try {
             ReviewTarget target = target(directory, commit);
-            try (LlmRelay relay = LlmRelay.start(args, endpoint, log); ReviewAnswers answers = ReviewAnswers.start(args, log)) {
+            try (LlmRelay relay = LlmRelay.start(args, endpoint, log); ReviewAnswers answers = ReviewAnswers.start(args, navigation, log)) {
                 try {
                     return runReview(target.getWorkTree(), target.getSha(), target.getNamingRules(), relay, answers, units, findings);
                 } catch (IOException | RuntimeException err) {
@@ -498,9 +514,9 @@ public class LocalReviewer {
         answer.remove(BLOCK_CATEGORIES);
         return COORDINATOR_ANSWER.treeToValue(answer, LlmScoringResponse.class);
     }
-    private static ReviewAgents openCode(RunArgs args, String conventionGuidance, ReviewTags tags, Log log) {
+    private static ReviewAgents openCode(RunArgs args, String conventionGuidance, ReviewTags tags, boolean navigation, Log log) {
         return (workTree, model, answers, namingRules) -> OpenCodeSessions.start(
-                args, OpenCodeReviewConfig.build(args, model, answers, conventionGuidance, namingRules, tags), workTree, log);
+                args, OpenCodeReviewConfig.build(args, model, answers, conventionGuidance, namingRules, tags, navigation), workTree, log);
     }
     /**
      * Why a session gave no answer through its tool, settled in this order. An accepted answer stands whatever the turn

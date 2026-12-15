@@ -23,6 +23,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.testing.TestRun;
 import io.codiqo.api.testing.TestRuns;
 import io.codiqo.client.ApiException;
@@ -47,6 +48,7 @@ import io.codiqo.submit.SubmissionAssembly;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.hotspots.HotspotSnapshots;
 import io.codiqo.submit.review.LocalReviewRun;
+import io.codiqo.submit.review.PendingNavigation;
 import io.codiqo.util.Fetch;
 import io.codiqo.util.Interrupts;
 import io.codiqo.util.JGit;
@@ -179,7 +181,7 @@ public final class CommitRun {
             if (args.isSkipOnBuildFailure()) {
                 Optional<LocalReviewRun> review = Optional.empty();
                 if (failed.isAuthors()) {
-                    review = startReview();
+                    review = startReview(Optional.empty());
                 }
                 try {
                     return degraded(failed, review);
@@ -190,72 +192,178 @@ public final class CommitRun {
             throw untolerated(failed);
         }
 
-        /** the language server the full analysis needs is downloaded before the review is paid for */
+        /**
+         * One language server serves the review and the analysis. It imports the work tree between the compile run and
+         * the test run, so the review, which starts beside it, can ask it where code is called and declared while the
+         * tests run; the analysis later reuses the import. A commit whose tests pass spends no more time on it than when
+         * the analysis imported after the tests, but the server now holds its memory through the test run, beside the
+         * build's JVMs, and answers the agents' questions while the tests run. The server is downloaded before the
+         * review is paid for.
+         */
         try (Fetch fetch = new Fetch(args)) {
-            fetch.downloadJdtls(logFactory, args);
+            LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch);
+            try {
+                return analyseCompiled((BuildVerdict.Passed) compiled, fetch, registry);
+            } finally {
+                closeLanguages(registry);
+            }
         }
+    }
+    /** the full analysis of a commit that compiled, with the one language server the review and the analysis share */
+    private CommitOutcome analyseCompiled(BuildVerdict.Passed compiled, Fetch fetch, LanguageProcessors registry) throws Exception {
+        fetch.downloadJdtls(logFactory, args);
 
-        Optional<LocalReviewRun> review = startReview();
+        PendingNavigation navigation = new PendingNavigation(args.getLspQueryTimeout());
+        Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
         try {
-            BuildVerdict tested = build.test();
             /**
-             * No skipOnBuildFailure check here: Maven's test fork raises an untolerated failure itself, as it does for its
-             * compile, and what fails after a test run that passed, the host building the module models, was always
-             * degraded or excluded whatever the setting. Refused here, such a commit was deferred and rebuilt, and
-             * its review paid for again, on every scheduled run.
+             * No skipOnBuildFailure check on the modules or the tests: Maven's test fork raises an untolerated failure
+             * itself, as it does for its compile, and a failure of the host building the module models was always
+             * degraded or excluded whatever the setting. Refused here, such a commit was deferred and rebuilt, and its
+             * review paid for again, on every scheduled run. The navigation is settled before the tests, so the
+             * degraded path never waits for a review whose questions wait for an import that never comes. Modules
+             * that could not be read are reported only once the tests passed: a test run that failed scored the
+             * commit as its author's broken build before the modules were read ahead of it, and still does. A failure
+             * on Codiqo's side ahead of the tests, reading the modules or readying the work tree for the import, is held
+             * until the tests passed, as a failed import is, for the same reason.
              */
+            Optional<Exception> failedAhead = Optional.empty();
+            BuildVerdict modules = BuildVerdict.passed(Optional.empty());
+            try {
+                modules = build.modules();
+            } catch (Exception err) {
+                failedAhead = Optional.of(held(err));
+            }
+            if (BooleanUtils.or(new boolean[] { failedAhead.isPresent(), modules instanceof BuildVerdict.Failed })) {
+                navigation.notImported("the commit's modules could not be read, so the language server did not import the work tree");
+            } else if (review.isPresent()) {
+                /** without a review nothing would ask before the analysis, which imports after the tests then */
+                failedAhead = importWorkTree(registry, navigation);
+            }
+
+            BuildVerdict tested = build.test();
             if (tested instanceof BuildVerdict.Failed failed) {
                 return degraded(failed, review);
             }
+            if (modules instanceof BuildVerdict.Failed failed) {
+                return degraded(failed, review);
+            }
+            if (failedAhead.isPresent()) {
+                throw failedAhead.get();
+            }
             BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
-            return analyseInFull(review, passed.getTestRun().map(run -> testRun(run, ((BuildVerdict.Passed) compiled).getTook(), passed.getTook())));
+            return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, compiled.getTook(), passed.getTook())));
         } finally {
+            navigation.notImported("the run ended before the language server imported the work tree");
             close(review);
         }
     }
-    private CommitOutcome analyseInFull(Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
+    /**
+     * The import, while the build has the work tree ready for it, and then the review's questions answered from it. A
+     * failed import costs the review its navigation and nothing else until the analysis needs the import: a commit whose
+     * tests then fail is scored as degraded, as it was when the analysis imported only after a test run that passed,
+     * and one whose tests pass fails as that import would have. An interrupt is the run being stopped and goes on at
+     * once. Readying the work tree and giving it back are the run's own steps, never the import's: a POM that could not be
+     * given back fails the run before the tests build it.
+     */
+    private Optional<Exception> importWorkTree(LanguageProcessors registry, PendingNavigation navigation) throws Exception {
+        log.info(MemoryReport.snapshot("before language server load"));
+        AutoCloseable importable;
+        try {
+            importable = build.importable();
+        } catch (Exception err) {
+            return notImported(navigation, held(err));
+        }
+
+        Optional<Exception> failed = Optional.empty();
+        try {
+            registry.importWorkTree();
+        } catch (Exception err) {
+            failed = Optional.of(held(err));
+        } finally {
+            importable.close();
+        }
+        if (failed.isPresent()) {
+            return notImported(navigation, failed.get());
+        }
+        log.info(MemoryReport.snapshot("after language server load"));
+
+        Optional<CodeNavigation> imported = registry.navigation();
+        if (imported.isPresent()) {
+            navigation.imported(imported.get());
+        } else {
+            navigation.notImported("no language of this commit has a model of its code");
+        }
+        return Optional.empty();
+    }
+    /** the review's navigation told why there is none, and the failure that left it without one, held for the run */
+    private Optional<Exception> notImported(PendingNavigation navigation, Exception failed) {
+        String cause = ExceptionUtils.getRootCauseMessage(failed);
+        log.warn("commit %s: the language server could not import the work tree, so the review reads the code without it: %s", args.getCommitId(), cause);
+        navigation.notImported("the language server could not import the work tree: " + cause);
+        return Optional.of(failed);
+    }
+    /**
+     * The language servers are closed once the commit's outcome is recorded, and a server that cannot shut down, one
+     * killed during the test run among them, is logged: it serves nothing more, and its failure would otherwise replace
+     * that outcome with a halt.
+     */
+    private void closeLanguages(LanguageProcessors registry) {
+        try {
+            registry.close();
+        } catch (IOException | RuntimeException err) {
+            log.warn("commit %s: the language servers did not shut down: %s", args.getCommitId(), ExceptionUtils.getRootCauseMessage(err));
+        }
+    }
+    private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
         try (ClassGraphSpec scan = build.projects()) {
-            try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
-                log.info(MemoryReport.snapshot("before language server load"));
+            /**
+             * The work tree is readied for the language server again while it loads: the import that ran before the
+             * tests saw the relaxed POMs, and m2e configures a module again from its POM when the load detaches a
+             * project, which the POM given back for the tests would break (m2e-core#1790). A run without a review
+             * imports here. The POMs are given back before anything is sent, so the review's agents, which read the
+             * same work tree, see the commit's own POMs while the analysis runs, and a POM that could not be given back
+             * fails the run before an outcome is recorded.
+             */
+            try (AutoCloseable importable = build.importable()) {
                 registry.load();
-                log.info(MemoryReport.snapshot("after language server load"));
-                CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
-
-                Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
-                if (excluded.isPresent()) {
-                    return excludedWithDiff(analysis, excluded.get());
-                }
-
-                IndexingSummary index = registry.index(analysis);
-                log.info(MemoryReport.snapshot("after index"));
-                registry.identifyAffectedSymbols(index, analysis);
-                /**
-                 * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
-                 * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
-                 * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
-                 * a commit whose agent did not attach to eight modules was scored with penalties only.
-                 */
-                registry.collectAndCapture(index, analysis);
-                log.info(MemoryReport.snapshot("after coverage capture"));
-
-                SubmissionContext ctx = context(index, analysis);
-                build.populateProjectModel(ctx);
-                SubmissionAssembly.full(ctx, build::printSummary);
-                testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);
-                output.accept(ctx);
-
-                CommitOutcome toReturn;
-                if (analysis.isRevertCommit()) {
-                    toReturn = excludedRevert(ctx, CompileFailure.none());
-                } else {
-                    toReturn = judged(review, ctx);
-                }
-                /** runs once the commit's own outcome is settled, and only a failure of the run's own skips it */
-                if (BooleanUtils.or(new boolean[] { toReturn instanceof CommitOutcome.Submitted, toReturn instanceof CommitOutcome.Excluded })) {
-                    reportHotspots(ctx);
-                }
-                return toReturn;
             }
+            CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
+
+            Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
+            if (excluded.isPresent()) {
+                return excludedWithDiff(analysis, excluded.get());
+            }
+
+            IndexingSummary index = registry.index(analysis);
+            log.info(MemoryReport.snapshot("after index"));
+            registry.identifyAffectedSymbols(index, analysis);
+            /**
+             * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
+             * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
+             * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
+             * a commit whose agent did not attach to eight modules was scored with penalties only.
+             */
+            registry.collectAndCapture(index, analysis);
+            log.info(MemoryReport.snapshot("after coverage capture"));
+
+            SubmissionContext ctx = context(index, analysis);
+            build.populateProjectModel(ctx);
+            SubmissionAssembly.full(ctx, build::printSummary);
+            testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);
+            output.accept(ctx);
+
+            CommitOutcome toReturn;
+            if (analysis.isRevertCommit()) {
+                toReturn = excludedRevert(ctx, CompileFailure.none());
+            } else {
+                toReturn = judged(review, ctx);
+            }
+            /** runs once the commit's own outcome is settled, and only a failure of the run's own skips it */
+            if (BooleanUtils.or(new boolean[] { toReturn instanceof CommitOutcome.Submitted, toReturn instanceof CommitOutcome.Excluded })) {
+                reportHotspots(ctx);
+            }
+            return toReturn;
         } finally {
             closeProjects();
         }
@@ -392,11 +500,11 @@ public final class CommitRun {
      * Only a commit that changes a file the analysis reads is reviewed: the review spends the organization's model
      * budget through the proxy, which a commit the analysis then excludes has no use for.
      */
-    private Optional<LocalReviewRun> startReview() throws Exception {
+    private Optional<LocalReviewRun> startReview(Optional<CodeNavigation> navigation) throws Exception {
         boolean analyzable = CommitExclusions.hasAnalyzableFile(JGit.changedFileNames(args.getGit(), args.getCommitId()), DefaultLanguageProcessors.supportedExtensions());
         Optional<LocalReviewRun> toReturn = Optional.empty();
         if (BooleanUtils.and(new boolean[] { args.isReviewEnabled(), analyzable })) {
-            toReturn = Optional.of(reviews.start(args, server, logFactory));
+            toReturn = Optional.of(reviews.start(args, server, navigation, logFactory));
             log.info("local review of %s started next to the analysis", args.getCommitId());
         }
         return toReturn;
@@ -497,6 +605,13 @@ public final class CommitRun {
                 log.warn("failed to close project spec %s: %s", spec, err.getMessage());
             }
         }
+    }
+    /** a failure on Codiqo's side ahead of the tests, held until they passed; an interrupt is the run being stopped */
+    private static Exception held(Exception err) throws Exception {
+        if (BooleanUtils.or(new boolean[] { Thread.currentThread().isInterrupted(), ExceptionUtils.indexOfType(err, InterruptedException.class) >= 0 })) {
+            throw err;
+        }
+        return err;
     }
     /** cancels a review still running, whose interrupt makes it stop its OpenCode server and delete the server's home */
     private static void close(Optional<LocalReviewRun> review) throws InterruptedException {
