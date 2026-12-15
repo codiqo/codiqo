@@ -56,7 +56,7 @@ public class TimeMachineVersionResolver implements VersionResolver {
     public VersionResult resolveVersion(RepositorySystemSession session, VersionRequest request) throws VersionResolutionException {
         Optional<Instant> targetOpt = TimeMachineConfig.targetTimestamp();
         Artifact artifact = request.getArtifact();
-        if (targetOpt.isEmpty() || !artifact.isSnapshot() || resolvedByWorkspace(session, artifact)) {
+        if (targetOpt.isEmpty() || TimeMachineConfig.latestSnapshots() || !artifact.isSnapshot() || resolvedByWorkspace(session, artifact)) {
             return delegate.resolveVersion(session, request);
         }
         Instant commitTimestamp = targetOpt.get();

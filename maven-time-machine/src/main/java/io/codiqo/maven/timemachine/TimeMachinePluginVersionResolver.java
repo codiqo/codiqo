@@ -79,6 +79,10 @@ import lombok.extern.slf4j.Slf4j;
  * resolves as without the time-machine, with a warning: the build then uses what it would have used before this
  * resolver existed, never fails because of it.
  *
+ * <p>It pins in the build that falls back to the latest snapshots too ({@link TimeMachineConfig#PROP_LATEST_SNAPSHOTS}):
+ * a snapshot repository that keeps no old snapshots sends every older commit to that build, and without the pin there
+ * Spring AI's commits from before 3.7.0 build with 3.7.0 and fail its stricter rule.
+ *
  * <p>A version the POM declares, a version range or RELEASE/LATEST of a dependency or plugin, and a plugin that only
  * the local repository lists are not affected. Verified on Maven 3.9.12, 3.9.16 and 3.10.2. Any failure while picking,
  * a {@link LinkageError} from an older Maven's classes included, resolves the plugin as Maven resolves it.
