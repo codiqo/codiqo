@@ -76,7 +76,7 @@ public class SubmissionContext {
     private SampleMaxTracker constructorMaxTest = new SampleMaxTracker();
 
     public ModuleQualityTracker trackerFor(String moduleId) {
-        return qualityTrackers.computeIfAbsent(moduleId, key -> new ModuleQualityTracker());
+        return qualityTrackers.computeIfAbsent(moduleId, _ -> new ModuleQualityTracker());
     }
     public static SubmissionContext create(
             RunArgs args,

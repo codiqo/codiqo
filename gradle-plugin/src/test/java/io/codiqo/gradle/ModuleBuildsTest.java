@@ -531,7 +531,7 @@ class ModuleBuildsTest {
         if (java) {
             JavaPluginExtension extension = mock(JavaPluginExtension.class);
             SourceSetContainer container = mock(SourceSetContainer.class);
-            when(container.iterator()).thenAnswer(invocation -> sourceSets.iterator());
+            when(container.iterator()).thenAnswer(_ -> sourceSets.iterator());
             when(extension.getSourceSets()).thenReturn(container);
             when(extensions.findByType(JavaPluginExtension.class)).thenReturn(extension);
         }
@@ -547,7 +547,7 @@ class ModuleBuildsTest {
         when(toReturn.getAllSource()).thenReturn(source);
 
         TaskDependency dependencies = mock(TaskDependency.class);
-        when(dependencies.getDependencies(isNull())).thenAnswer(invocation -> builders);
+        when(dependencies.getDependencies(isNull())).thenAnswer(_ -> builders);
         FileCollection classes = mock(FileCollection.class);
         when(classes.getBuildDependencies()).thenReturn(dependencies);
         SourceSetOutput output = mock(SourceSetOutput.class);

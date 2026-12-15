@@ -24,7 +24,7 @@ import io.codiqo.api.logging.LogFactory;
  * submission rather than what a particular delta contained.
  */
 class StubAnalysis implements CommitAnalysis {
-    static final LogFactory LOGS = clazz -> new NoopLog();
+    static final LogFactory LOGS = _ -> new NoopLog();
 
     private final List<ExcludedCoverageClass> excluded = Lists.newArrayList();
 

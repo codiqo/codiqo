@@ -63,7 +63,7 @@ class OutOfModuleResourcesTest {
         FileTime earlier = FileTime.from(Instant.parse("2026-01-01T00:00:00Z"));
         Files.setLastModifiedTime(pom, earlier);
 
-        try (AutoCloseable relaxed = new OutOfModuleResources(new SystemStreamLog()).relax(new File(workTree.toString()))) {
+        try (AutoCloseable _ = new OutOfModuleResources(new SystemStreamLog()).relax(new File(workTree.toString()))) {
             assertTrue(read(pom).contains("<directory>" + NEUTRALISED + "</directory>"), read(pom));
         }
 

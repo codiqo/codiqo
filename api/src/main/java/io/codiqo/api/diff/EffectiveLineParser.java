@@ -65,7 +65,7 @@ public class EffectiveLineParser {
             if (kind == LineKind.DELETED) {
                 String trimmed = content.trim();
                 if (isEffective(trimmed, ineffective)) {
-                    toReturn.computeIfAbsent(newLine, k -> Lists.newArrayList()).add(trimmed);
+                    toReturn.computeIfAbsent(newLine, _ -> Lists.newArrayList()).add(trimmed);
                 }
             }
         });

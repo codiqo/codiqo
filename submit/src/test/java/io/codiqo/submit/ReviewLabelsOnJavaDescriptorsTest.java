@@ -202,7 +202,7 @@ class ReviewLabelsOnJavaDescriptorsTest {
     }
     private AnalysisSubmissionModel submission(Map<String, CodeUnitModel> units) {
         Map<String, List<CodeUnitModel>> byFile = Maps.newLinkedHashMap();
-        units.forEach((signature, unit) -> byFile.computeIfAbsent(paths.get(signature), file -> Lists.newArrayList()).add(unit));
+        units.forEach((signature, unit) -> byFile.computeIfAbsent(paths.get(signature), _ -> Lists.newArrayList()).add(unit));
 
         AnalysisSubmissionModel toReturn = new AnalysisSubmissionModel();
         byFile.forEach((path, fileUnits) -> toReturn.addFilesItem(new FileChangeModel().path(path).codeUnits(fileUnits)));

@@ -34,7 +34,7 @@ public class MojoSettings {
     private static final String EXPRESSION_END = "}";
 
     public RunArgs runArgs(Object mojo, MojoExecution execution) throws MojoExecutionException {
-        return runArgs(mojo, execution, defaults -> {
+        return runArgs(mojo, execution, _ -> {
         });
     }
     /**

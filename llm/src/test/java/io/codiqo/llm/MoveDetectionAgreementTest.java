@@ -101,7 +101,7 @@ class MoveDetectionAgreementTest {
                 proposed.add(to);
                 if (BooleanUtils.and(new boolean[] { !storedMoved.contains(from), !storedMoved.contains(to) })) {
                     String kind = kindOf(candidate.getContent());
-                    rejectedByKind.computeIfAbsent(kind, k -> Lists.newArrayList()).add(String.format(Locale.ROOT, "%s%s", candidate.getFromFile().equals(candidate.getToFile()) ? "same file   " : "cross-file  ",
+                    rejectedByKind.computeIfAbsent(kind, _ -> Lists.newArrayList()).add(String.format(Locale.ROOT, "%s%s", candidate.getFromFile().equals(candidate.getToFile()) ? "same file   " : "cross-file  ",
                             StringUtils.abbreviate(StringUtils.strip(candidate.getContent()), 100)));
                     if (candidate.getFromFile().equals(candidate.getToFile())) {
                         rejectedSameFile.merge(kind, 1, Integer::sum);

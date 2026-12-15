@@ -596,7 +596,7 @@ class JavaLanguageSpecParseTest {
     }
 
     private static class NoopLog implements Log {
-        private static final LogFactory FACTORY = clazz -> new NoopLog();
+        private static final LogFactory FACTORY = _ -> new NoopLog();
 
         @Override
         public boolean isLoggable(Level level) {

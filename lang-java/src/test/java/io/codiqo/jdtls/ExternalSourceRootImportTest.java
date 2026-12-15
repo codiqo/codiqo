@@ -222,7 +222,7 @@ class ExternalSourceRootImportTest {
     }
 
     private static class StdoutLog implements Log {
-        private static final LogFactory FACTORY = clazz -> new StdoutLog();
+        private static final LogFactory FACTORY = _ -> new StdoutLog();
 
         @Override
         public boolean isLoggable(Level level) {

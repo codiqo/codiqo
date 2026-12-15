@@ -19,7 +19,7 @@ class GitSupportTest {
 
     @Test
     void openRepositoryResolvesRepoFromBaseDirectory(@TempDir Path tempDir) throws Exception {
-        try (Git ignored = Git.init().setDirectory(tempDir.toFile()).call()) {
+        try (Git _ = Git.init().setDirectory(tempDir.toFile()).call()) {
             try (Repository repo = JGit.openRepository(tempDir.toFile())) {
                 assertNotNull(repo.getDirectory(),
                         "openRepository must point at the .git directory inside the given base directory");

@@ -76,7 +76,7 @@ class MavenBuildingRequestTest {
         systemProperties.setProperty("java.io.tmpdir", "/tmp/host");
         systemProperties.setProperty("os.detected.name", "osx");
 
-        DefaultRepositorySystemSession session = new DefaultRepositorySystemSession(handler -> false);
+        DefaultRepositorySystemSession session = new DefaultRepositorySystemSession(_ -> false);
         session.setSystemProperties(Map.of("java.version", "25.0.5", "java.vendor", "Oracle Corporation", "java.vendor.version", "Oracle-25.0.5", "os.name", "Mac OS X"));
         session.setCache(new DefaultRepositoryCache());
 

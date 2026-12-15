@@ -185,7 +185,7 @@ class LlmRelayTest {
     /** an ended login is not an unreachable proxy: 401 stops the agents instead of having them retry a 502 */
     @Test
     void aCredentialThatCannotBeRefreshedIsAnAuthenticationError() throws Exception {
-        try (LlmRelay ended = LlmRelay.start(relayArgs(), endpoint(RunArgs.loopbackUrl(upstream.getAddress().getPort()).encodedPath("/v1").build().toString(), header -> {
+        try (LlmRelay ended = LlmRelay.start(relayArgs(), endpoint(RunArgs.loopbackUrl(upstream.getAddress().getPort()).encodedPath("/v1").build().toString(), _ -> {
             throw new IOException("invalid_grant");
         }), new NoopLog())) {
             HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create(ended.getUrl() + "/models")).GET()

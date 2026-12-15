@@ -296,7 +296,7 @@ public class NormalizeSourcesMojo extends AbstractMojo {
                 for (Result result : results) {
                     Path path = result.getAfter().getSourcePath();
                     changedPaths.add(path);
-                    fileRecipeMap.computeIfAbsent(path, k -> Lists.newArrayList()).add(recipeName);
+                    fileRecipeMap.computeIfAbsent(path, _ -> Lists.newArrayList()).add(recipeName);
 
                     current = current.stream()
                             .map(sf -> sf.getSourcePath().equals(result.getBefore().getSourcePath()) ? result.getAfter() : sf)

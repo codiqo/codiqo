@@ -35,7 +35,7 @@ class LocalReviewVerdictTest {
     private static final String COMMIT = "1a2b3c4d";
     private static final Log LOG = new NoopLog();
     private static final String PROVIDER_ERRORS = "the LLM provider answered 429 12 times during the review";
-    private static final LogFactory LOGS = clazz -> LOG;
+    private static final LogFactory LOGS = _ -> LOG;
 
     /** the project's tag vocabulary is fetched on the review's thread, before a reviewer exists to settle anything */
     @Test

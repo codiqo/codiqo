@@ -99,7 +99,7 @@ public final class ReviewAnswers implements AutoCloseable {
      */
     private final Map<String, Integer> readAtAnswer = Maps.newConcurrentMap();
     /** the coordinator's sub-agents still running, as the review's agents report them; none until the agents are started */
-    private final AtomicReference<FailableFunction<String, Set<String>, IOException>> runningSubagents = new AtomicReference<>(sessionId -> Set.of());
+    private final AtomicReference<FailableFunction<String, Set<String>, IOException>> runningSubagents = new AtomicReference<>(_ -> Set.of());
     /** how long a coordinator's answer waits for its reviewers at most: the review's own timeout */
     private final Duration reviewTimeout;
     /** the language's answers about the code the {@link NavigationTool}s ask, when the review has them */
@@ -171,7 +171,7 @@ public final class ReviewAnswers implements AutoCloseable {
         AnswerTool tool = AnswerTool.byToolName(toolName).orElseThrow(() -> new IllegalArgumentException("unknown tool " + toolName));
         Slot<?> slot = slots.get(sessionId);
         if (BooleanUtils.and(new boolean[] { Objects.isNull(slot), anySession.containsKey(tool) })) {
-            slot = slots.computeIfAbsent(sessionId, created -> new Slot<>(tool, anySession.get(tool)));
+            slot = slots.computeIfAbsent(sessionId, _ -> new Slot<>(tool, anySession.get(tool)));
         }
         if (Objects.isNull(slot)) {
             return toolResult("Refused: nobody asked this session for " + tool.getOpenCodeName() + "; carry on with what you were asked.", true);
@@ -323,7 +323,7 @@ public final class ReviewAnswers implements AutoCloseable {
         if (BooleanUtils.or(new boolean[] { REVIEWS_TOOL.equals(name), AnswerTool.byToolName(name).isPresent() })) {
             return result(id, answerCall(sessionId, name, params.path("arguments")));
         }
-        Optional<NavigationTool> asked = NavigationTool.byToolName(name).filter(tool -> navigation.isPresent());
+        Optional<NavigationTool> asked = NavigationTool.byToolName(name).filter(_ -> navigation.isPresent());
         if (asked.isPresent()) {
             return result(id, navigate(sessionId, asked.get(), params.path("arguments")));
         }

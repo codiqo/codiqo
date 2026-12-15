@@ -65,7 +65,7 @@ public class EffectiveChangePopulator implements SubmissionPopulator {
                     if (trackDeleted) {
                         String trimmed = content.trim();
                         if (EffectiveLineParser.isEffective(trimmed, deletedIneffective)) {
-                            effectiveDeletedContents.computeIfAbsent(newLine, k -> Lists.newArrayList()).add(trimmed);
+                            effectiveDeletedContents.computeIfAbsent(newLine, _ -> Lists.newArrayList()).add(trimmed);
                         }
                     }
                 }

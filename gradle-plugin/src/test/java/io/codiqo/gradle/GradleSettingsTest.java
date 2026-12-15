@@ -63,7 +63,7 @@ class GradleSettingsTest {
             CodiqoExtension ext = new CodiqoExtension();
             FieldUtils.writeField(property, ext, typed(property, sample), true);
 
-            RunArgs bound = worker(GradleSettings.of(unset -> null, ext));
+            RunArgs bound = worker(GradleSettings.of(_ -> null, ext));
 
             assertEquals(read(field, boundAlone(name, sample)), read(field, bound), property.getName());
         }
@@ -114,7 +114,7 @@ class GradleSettingsTest {
 
         assertTrue(Strings.CS.contains(err.getMessage(), "codiqo.sourceHidden=ture"), err.getMessage());
         assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", "yes ")::get, "codiqo.sourceHidden", false));
-        assertTrue(GradleSettings.flag(unset -> null, "codiqo.sourceHidden", true), "an unset switch keeps the extension's value");
+        assertTrue(GradleSettings.flag(_ -> null, "codiqo.sourceHidden", true), "an unset switch keeps the extension's value");
         assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", StringUtils.EMPTY)::get, "codiqo.sourceHidden", true), "and so does a blank one");
     }
     /** an unset CI variable passes a blank property, which must neither hide the block's value nor clear the default */
@@ -134,7 +134,7 @@ class GradleSettingsTest {
         CodiqoExtension ext = new CodiqoExtension();
         ext.setExcludeAuthorEmails(StringUtils.EMPTY);
 
-        assertEquals(StringUtils.EMPTY, GradleSettings.runArgs(GradleSettings.of(unset -> null, ext)).getExcludeAuthorEmails());
+        assertEquals(StringUtils.EMPTY, GradleSettings.runArgs(GradleSettings.of(_ -> null, ext)).getExcludeAuthorEmails());
     }
     @Test
     void theNamesThePluginReadsAreSettings() {

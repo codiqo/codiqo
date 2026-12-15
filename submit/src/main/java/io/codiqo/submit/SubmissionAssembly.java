@@ -27,7 +27,7 @@ public class SubmissionAssembly {
 
     /** a fully indexed submission: coverage, static analysis and duplication were all captured. */
     public void full(SubmissionContext ctx) {
-        full(ctx, unused -> { });
+        full(ctx, _ -> { });
     }
     /** as {@link #full(SubmissionContext)}, with a hook between the populators and {@link #finish}. */
     public void full(SubmissionContext ctx, Consumer<SubmissionContext> afterPopulators) {

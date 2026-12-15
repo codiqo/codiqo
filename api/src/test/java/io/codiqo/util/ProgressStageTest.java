@@ -41,7 +41,7 @@ class ProgressStageTest {
         RunArgs args = argsWritingTo(tempDir.resolve("progress.tsv"));
 
         assertThrows(IllegalStateException.class, () -> {
-            try (ProgressStage stage = ProgressStage.start(args, "coverage")) {
+            try (ProgressStage _ = ProgressStage.start(args, "coverage")) {
                 throw new IllegalStateException("no exec file");
             }
         });

@@ -104,6 +104,6 @@ public final class LoopbackReceiver implements AutoCloseable {
                 .parameters()
                 .entrySet()
                 .stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getFirst(), (first, second) -> first, LinkedHashMap::new));
+                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getFirst(), (first, _) -> first, LinkedHashMap::new));
     }
 }

@@ -102,7 +102,7 @@ class FetchTest {
     void aFileWithItsDigestEntersTheCache(@TempDir Path cache) throws Exception {
         HttpServer server = servePart();
         try (Fetch fetch = new Fetch(new RunArgs(), cache)) {
-            Path downloaded = fetch.download(clazz -> new Quiet(), url(server), PART_SHA256);
+            Path downloaded = fetch.download(_ -> new Quiet(), url(server), PART_SHA256);
 
             assertArrayEquals(PART, Files.readAllBytes(downloaded));
         } finally {
@@ -139,7 +139,7 @@ class FetchTest {
         Files.write(cache.resolve(ARCHIVE), new byte[1]);
         HttpServer server = servePart();
         try (Fetch fetch = new Fetch(new RunArgs(), cache)) {
-            Path downloaded = fetch.download(clazz -> new Quiet(), url(server), PART_SHA256);
+            Path downloaded = fetch.download(_ -> new Quiet(), url(server), PART_SHA256);
 
             assertArrayEquals(PART, Files.readAllBytes(downloaded));
         } finally {
@@ -170,7 +170,7 @@ class FetchTest {
     }
     /** only a download that succeeded logs, so a failed one never asks for a logger */
     private static LogFactory logs() {
-        return clazz -> fail("a failed download logs nothing");
+        return _ -> fail("a failed download logs nothing");
     }
     private static final class Quiet implements Log {
         @Override

@@ -89,7 +89,7 @@ public abstract class CodiqoSubmitAnalysisTask extends DefaultTask {
          * task the analysis is ordered after has finished
          */
         BuildFailures.of(scheduledTasks, unresolvedClasspaths).ifPresent(failure -> {
-            getLogger().warn("codiqo: the build failed ({}{}), so the commit cannot be scored in full", failure.getCategory(), failure.getCompilerCrash().map(line -> ", the compiler crashed").orElse(StringUtils.EMPTY));
+            getLogger().warn("codiqo: the build failed ({}{}), so the commit cannot be scored in full", failure.getCategory(), failure.getCompilerCrash().map(_ -> ", the compiler crashed").orElse(StringUtils.EMPTY));
             payload.put("buildFailureDetail", failure.getDetail());
             payload.put("buildFailureCategory", failure.getCategory().getValue());
             failure.getCompilerCrash().ifPresent(line -> payload.put("compilerCrash", line));

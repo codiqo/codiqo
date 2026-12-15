@@ -226,7 +226,7 @@ public class JavaLanguageSpec implements LanguageSpec {
      * current one through {@link #current}.
      */
     private final AtomicReference<JdtLspProjectImporter> jdt = new AtomicReference<>();
-    private final Lsp4jQuery current = Reflection.newProxy(Lsp4jQuery.class, (proxy, method, arguments) -> {
+    private final Lsp4jQuery current = Reflection.newProxy(Lsp4jQuery.class, (_, method, arguments) -> {
         try {
             return method.invoke(jdt.get(), arguments);
         } catch (InvocationTargetException err) {
@@ -859,7 +859,7 @@ public class JavaLanguageSpec implements LanguageSpec {
             if (FilenameUtils.isExtension(sourceFile.getName(), pmdLanguage.getExtensions())) {
                 Optional<ProjectSpec> owner = args.owner(sourceFile);
                 if (owner.isPresent()) {
-                    filesByProject.computeIfAbsent(owner.get(), k -> Lists.newArrayList()).add(sourceFile);
+                    filesByProject.computeIfAbsent(owner.get(), _ -> Lists.newArrayList()).add(sourceFile);
                 } else {
                     orphans.add(sourceFile);
                 }
@@ -1168,7 +1168,7 @@ public class JavaLanguageSpec implements LanguageSpec {
             List<Declaration> candidates = byKeyNow.getOrDefault(old.getNameAndArity(), List.of());
             uniqueBest(old, candidates).ifPresent(candidate -> {
                 List<Declaration> rivals = leftoverBefore.stream().filter(other -> other.getNameAndArity().equals(old.getNameAndArity())).toList();
-                uniqueBest(candidate, rivals).filter(old::equals).ifPresent(confirmed -> pairs.put(old, candidate));
+                uniqueBest(candidate, rivals).filter(old::equals).ifPresent(_ -> pairs.put(old, candidate));
             });
         }
         leftoverBefore.removeAll(pairs.keySet());

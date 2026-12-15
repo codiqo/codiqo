@@ -438,7 +438,7 @@ class SourceHidingTest {
     @Test
     @EnabledIfSystemProperty(named = "codiqo.hiddenSource.submissions", matches = ".+")
     void realSubmissionsScoreAsTheirPlainSelves() throws Exception {
-        File[] files = new File(System.getProperty("codiqo.hiddenSource.submissions")).listFiles((dir, name) -> name.startsWith("codiqo-submission-"));
+        File[] files = new File(System.getProperty("codiqo.hiddenSource.submissions")).listFiles((_, name) -> name.startsWith("codiqo-submission-"));
         assertTrue(Objects.nonNull(files) && files.length > 0, "no codiqo-submission-* file found");
         for (File file : files) {
             LocalAssessmentScorer.Result plain = score(read(file));

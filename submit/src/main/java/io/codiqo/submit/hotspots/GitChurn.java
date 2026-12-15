@@ -65,7 +65,7 @@ public class GitChurn {
                         for (DiffEntry entry : formatter.scan(parent, commit)) {
                             String path = entry.getChangeType() == DiffEntry.ChangeType.DELETE ? entry.getOldPath() : entry.getNewPath();
                             String current = renamedTo.getOrDefault(path, path);
-                            counts.computeIfAbsent(current, k -> new MutableChurn()).add(recent, fix);
+                            counts.computeIfAbsent(current, _ -> new MutableChurn()).add(recent, fix);
 
                             if (entry.getChangeType() == DiffEntry.ChangeType.RENAME) {
                                 renamedTo.put(entry.getOldPath(), current);
