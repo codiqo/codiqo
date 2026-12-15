@@ -432,10 +432,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         if (closed.compareAndSet(false, true)) {
             try {
                 JdtLspClient toClose = curr.get();
-                if (BooleanUtils.and(new boolean[] { Objects.nonNull(toClose), hasExited() })) {
-                    toClose.release();
-                } else if (Objects.nonNull(toClose)) {
-                    toClose.close();
+                if (Objects.nonNull(toClose)) {
+                    if (hasExited()) {
+                        toClose.release();
+                    } else {
+                        toClose.close();
+                    }
                 }
             } finally {
                 try {
