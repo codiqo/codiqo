@@ -306,7 +306,7 @@ public final class ReviewAnswers implements AutoCloseable {
 
         if (navigation.isPresent()) {
             for (NavigationTool tool : NavigationTool.values()) {
-                tools.addObject().put("name", tool.getToolName()).put("description", tool.getDescription()).set("inputSchema", tool.inputSchema());
+                tools.addObject().put("name", tool.getToolName()).put("description", tool.getDescription()).set("inputSchema", NavigationTool.inputSchema());
             }
         }
         return toReturn;

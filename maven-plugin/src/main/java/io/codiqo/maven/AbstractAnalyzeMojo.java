@@ -110,8 +110,6 @@ import com.google.common.collect.Sets;
 
 import io.codiqo.api.BuildTool;
 import io.codiqo.api.ClassGraphSpec;
-import io.codiqo.api.MavenProjectSpec;
-import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.logging.Log;
