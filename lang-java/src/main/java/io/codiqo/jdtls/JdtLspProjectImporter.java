@@ -251,6 +251,19 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return uris;
     }
     /**
+     * Waits until jdt.ls has initialized the imported workspace, which it goes on doing after it reported ServiceReady:
+     * the import ends only then, since queries asked earlier found projects still being configured, and the POMs
+     * relaxed for the import were given back while m2e still read them (see codiqo-jdtls-extension's
+     * WorkspaceInitialization). An initialization that outlasts the import timeout fails the import.
+     */
+    private void awaitWorkspaceInitialization() throws Exception {
+        Object initialized = executeCommand(AWAIT_INITIALIZATION_COMMAND, List.of(args.getImportTimeout().toMillis()), args.getImportTimeout().plus(args.getLspQueryTimeout()));
+        if (BooleanUtils.toBoolean(String.valueOf(initialized))) {
+            return;
+        }
+        throw new TimeoutException("jdt.ls did not finish initializing the imported workspace within " + args.getImportTimeout());
+    }
+    /**
      * Restricts the server's call hierarchy searches to the workspace's own source folders (SourcesOnlyCallerSearch in
      * codiqo-jdtls-extension). Its default scope is every library jar and the JDK too, and a class file JDT cannot
      * resolve failed the search: scala-library 2.13 on a test classpath turned every one-argument apply(..) lookup
@@ -265,19 +278,6 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
      * margin, failing the whole import. The command itself answers instantly once dispatched, so once the larger wait
      * ends, an unknown command still fails the import here — after the index wait instead of before it.
      */
-    /**
-     * Waits until jdt.ls has initialized the imported workspace, which it goes on doing after it reported ServiceReady:
-     * the import ends only then, since queries asked earlier found projects still being configured, and the POMs
-     * relaxed for the import were given back while m2e still read them (see codiqo-jdtls-extension's
-     * WorkspaceInitialization). An initialization that outlasts the import timeout fails the import.
-     */
-    private void awaitWorkspaceInitialization() throws Exception {
-        Object initialized = executeCommand(AWAIT_INITIALIZATION_COMMAND, List.of(args.getImportTimeout().toMillis()), args.getImportTimeout().plus(args.getLspQueryTimeout()));
-        if (BooleanUtils.toBoolean(String.valueOf(initialized))) {
-            return;
-        }
-        throw new TimeoutException("jdt.ls did not finish initializing the imported workspace within " + args.getImportTimeout());
-    }
     private void limitCallerSearchesToSources() throws Exception {
         Number projects = (Number) executeCommand(SOURCES_ONLY_CALLERS_COMMAND, List.of(), args.getImportTimeout());
         log.info("call hierarchy searches limited to the sources of %d Java project(s)", projects.intValue());
