@@ -73,7 +73,8 @@ public enum NavigationTool {
         ObjectNode properties = toReturn.putObject("properties");
         properties.putObject("path").put("type", "string").put("description", "the file's path relative to the repository");
         properties.putObject("line").put("type", "integer").put("minimum", 1).put("description", "the line of the file the symbol is on, counted from 1");
-        properties.putObject("symbol").put("type", "string").put("description", "the symbol's name as written on that line, without its arguments");
+        properties.putObject("symbol").put("type", "string").put("description", "the symbol's name as written on that line, alone (`save`) or after its"
+                + " qualifier (`order.total`) when the line has that name more than once: no arguments, brackets or operators");
         toReturn.putArray("required").add("path").add("line").add("symbol");
         return toReturn;
     }

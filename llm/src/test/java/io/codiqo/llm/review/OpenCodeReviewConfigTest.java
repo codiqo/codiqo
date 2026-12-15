@@ -266,7 +266,6 @@ class OpenCodeReviewConfigTest {
         assertEquals(List.of("codiqo_reviewer_reports", "codiqo_submit_answer", "codiqo_submit_labels", "codiqo_submit_triage"),
                 allowedAnswerTools(agents.path(OpenCodeReviewConfig.COORDINATOR)));
     }
-    /** every prompt that is answered names its tool and how many refused calls it gets */
     /** with a navigation every agent may ask it and is told how; without one no prompt mentions the tools */
     @Test
     void bothAgentsMayAskTheNavigationWhenTheReviewHasOne() {
@@ -279,7 +278,7 @@ class OpenCodeReviewConfigTest {
             String prompt = agents.path(agent).path("system").asString();
             assertTrue(prompt.contains("CODE NAVIGATION. codiqo_find_callers, codiqo_find_references, codiqo_find_implementations and codiqo_find_definition answer"), prompt);
             /** a paragraph of its own, as the tools paragraph it follows: the template's last line once ran into the next */
-            assertTrue(prompt.contains("use grep and read the files instead.\n\n"), prompt);
+            assertTrue(prompt.contains("rather than stop using these tools.\n\n"), prompt);
         }
 
         JsonNode without = build(args, StringUtils.EMPTY);
@@ -288,6 +287,7 @@ class OpenCodeReviewConfigTest {
             assertFalse(without.path(agent).path("system").asString().contains("codiqo_find_"), agent);
         }
     }
+    /** every prompt that is answered names its tool and how many refused calls it gets */
     @Test
     void everyAnsweredPromptNamesItsToolAndItsAttempts() {
         RunArgs args = new RunArgs();
