@@ -16,6 +16,7 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.jacoco.core.tools.ExecFileLoader;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -307,6 +308,6 @@ public final class GradleCommitBuild implements CommitBuild {
      */
     private static boolean isBuildLogic(Path file) {
         String name = file.getFileName().toString();
-        return BooleanUtils.or(new boolean[] { FileKinds.isGradleBuildFile(name), StringUtils.equalsIgnoreCase(TOML, FilenameUtils.getExtension(name)) });
+        return BooleanUtils.or(new boolean[] { FileKinds.isGradleBuildFile(name), Strings.CI.equals(TOML, FilenameUtils.getExtension(name)) });
     }
 }

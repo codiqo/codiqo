@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.gradle.api.Action;
 import org.gradle.api.InvalidUserDataException;
 import org.gradle.api.Project;
@@ -508,7 +508,7 @@ class ModuleBuildsTest {
     private Project project(String path, File directory, boolean java, List<SourceSet> sourceSets) {
         Project toReturn = mock(Project.class);
         when(toReturn.getPath()).thenReturn(path);
-        when(toReturn.absoluteProjectPath(anyString())).thenAnswer(invocation -> StringUtils.removeEnd(path, ":") + ":" + invocation.getArgument(0));
+        when(toReturn.absoluteProjectPath(anyString())).thenAnswer(invocation -> Strings.CS.removeEnd(path, ":") + ":" + invocation.getArgument(0));
         TaskCollection<AbstractCompile> compileTasks = mock(TaskCollection.class);
         TaskContainer tasks = mock(TaskContainer.class);
         when(tasks.withType(AbstractCompile.class)).thenReturn(compileTasks);
@@ -571,7 +571,7 @@ class ModuleBuildsTest {
     }
     /** the task, as a task of the project with its name */
     private static Task in(Task task, Project project, String name) {
-        String path = StringUtils.removeEnd(project.getPath(), ":") + ":" + name;
+        String path = Strings.CS.removeEnd(project.getPath(), ":") + ":" + name;
         when(task.getProject()).thenReturn(project);
         when(task.getPath()).thenReturn(path);
         return task;
