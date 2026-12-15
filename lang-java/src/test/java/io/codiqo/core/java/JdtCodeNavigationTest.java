@@ -260,16 +260,6 @@ class JdtCodeNavigationTest {
         assertTrue(declared.getFirst().getPlace().startsWith("java.lang.StringBuilder ("), declared.getFirst().getPlace());
         assertTrue(declared.getFirst().getExcerpt().lines().skip(DEFINITION_CONTEXT).findFirst().orElseThrow().contains(" append(String "), declared.getFirst().getExcerpt());
     }
-    /** source and a class file's disassembly name a parameter's type alike once both are reduced to simple names */
-    @Test
-    void aSignaturesParameterTypesAreTheirSimpleNames() {
-        assertEquals(Optional.of(List.of("String")), JdtCodeNavigation.parameterTypes("StringBuilder java.lang.StringBuilder.append(String str)", "append"));
-        assertEquals(Optional.of(List.of("String")), JdtCodeNavigation.parameterTypes("public java.lang.StringBuilder append(java.lang.String arg0);", "append"));
-        assertEquals(Optional.of(List.of("CharSequence", "int", "int")), JdtCodeNavigation.parameterTypes("public StringBuilder append(CharSequence s,\n int start, int end) {", "append"));
-        assertEquals(Optional.of(List.of("Map", "Object[]")), JdtCodeNavigation.parameterTypes("static <K, V> void put(final @Nullable Map<K, List<V>> map, Object... values)", "put"));
-        assertEquals(Optional.of(List.of()), JdtCodeNavigation.parameterTypes("java.lang.StringBuilder.StringBuilder()", "StringBuilder"));
-        assertEquals(Optional.empty(), JdtCodeNavigation.parameterTypes("int length", "length"));
-    }
     /** the analysis holds the language server while it searches it, and a question waits until it is done */
     @Test
     void aQuestionWaitsWhileTheAnalysisSearches() throws Exception {
@@ -399,10 +389,11 @@ class JdtCodeNavigationTest {
     @Test
     void aSymbolTheFileDoesNotHoldIsNamedWithTheLine() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Orders.java", 4, "leftPad"));
-        assertEquals("`leftPad` is nowhere in the code of " + SOURCES + "Orders.java; line 4 reads: public void cancel(Refunds refunds) {", err.getMessage());
+        assertEquals("`leftPad` is no name the compiler resolves in " + SOURCES + "Orders.java; line 4 reads: public void cancel(Refunds refunds) {: grep the repository for it instead",
+                err.getMessage());
 
         err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Orders.java", 60, "leftPad"));
-        assertEquals("`leftPad` is nowhere in the code of " + SOURCES + "Orders.java; it has 7 lines", err.getMessage());
+        assertEquals("`leftPad` is no name the compiler resolves in " + SOURCES + "Orders.java; it has 7 lines: grep the repository for it instead", err.getMessage());
     }
     @Test
     void aFileOutsideTheRepositoryIsRefused() {

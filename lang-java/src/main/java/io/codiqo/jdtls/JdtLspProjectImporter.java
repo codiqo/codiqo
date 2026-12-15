@@ -38,13 +38,13 @@ import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.DocumentSymbolParams;
 import org.eclipse.lsp4j.ExecuteCommandParams;
-import org.eclipse.lsp4j.Hover;
-import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
+import org.eclipse.lsp4j.SemanticTokens;
+import org.eclipse.lsp4j.SemanticTokensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TypeDefinitionParams;
 import org.eclipse.lsp4j.WorkspaceSymbol;
@@ -387,9 +387,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return locations(service.implementation(params));
     }
     @Override
-    public CompletableFuture<Hover> hover(Location location) {
-        TextDocumentService service = getLangServer().getTextDocumentService();
-        return service.hover(new HoverParams(new TextDocumentIdentifier(location.getUri()), location.getRange().getStart()));
+    public CompletableFuture<SemanticTokens> semanticTokens(String uri) {
+        return getLangServer().getTextDocumentService().semanticTokensFull(new SemanticTokensParams(new TextDocumentIdentifier(uri)));
     }
     @Override
     public CompletableFuture<List<? extends Location>> typeDefinition(Location location) {
