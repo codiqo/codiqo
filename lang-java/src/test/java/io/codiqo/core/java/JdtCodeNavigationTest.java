@@ -147,6 +147,64 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    /** a field a parameter of the same name hides, and a constructor called and referred to */
+    private static final String TALLY = """
+            package com.example;
+
+            import java.util.function.Supplier;
+
+            public class Tally {
+                private int value;
+
+                public Tally() {
+                }
+                public int plus(int value) {
+                    return value + this.value;
+                }
+                public Supplier<Tally> fresh() {
+                    Tally direct = new Tally();
+                    return Tally::new;
+                }
+                public String label() {
+                    return "tally";
+                }
+                public void set(int value) {
+                    this.value = value;
+                }
+            }
+            """;
+    /**
+     * lines calling two methods of one name, one of them through a longer name or qualifier that ends in the same text
+     * ({@code other.tally} is a Shelf, {@code other.held} a Tally), and a method whose own line has neither
+     */
+    private static final String SHELF = """
+            package com.example;
+
+            public class Shelf {
+                public String label() {
+                    return "shelf";
+                }
+                public boolean sameAsSub(Shelf subtally, Tally tally) {
+                    return subtally.label().equals(tally.label());
+                }
+                public boolean sameAsOther(Shelf other, Tally tally) {
+                    return other.tally.label().equals(tally.label());
+                }
+                public boolean otherOnly(Shelf other) {
+                    return label().equals(other.held.label());
+                }
+                public String ownLabel(Tally tally) {
+                    String label = label();
+                    return label + tally.label();
+                }
+                public boolean subOnly(Shelf subtally, Tally tally) {
+                    boolean sub = subtally.label().isEmpty();
+                    return sub && tally.label().isEmpty();
+                }
+                private Shelf tally;
+                private Tally held;
+            }
+            """;
     /** a test source that calls and names Orders */
     private static final String ORDERS_CHECK = """
             package com.example;
@@ -187,6 +245,8 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Broken.java"), BROKEN);
         Files.writeString(pkg.resolve("Chain.java"), CHAIN);
         Files.writeString(pkg.resolve("Prices.java"), PRICES);
+        Files.writeString(pkg.resolve("Tally.java"), TALLY);
+        Files.writeString(pkg.resolve("Shelf.java"), SHELF);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -226,7 +286,7 @@ class JdtCodeNavigationTest {
     }
     @Test
     void aDefinitionShowsTheCodeAroundTheDeclaration() throws Exception {
-        List<CodeReference> declared = navigation.definitions(SOURCES + "Orders.java", 5, "refund(String)").getPlaces();
+        List<CodeReference> declared = navigation.definitions(SOURCES + "Orders.java", 5, "refunds.refund").getPlaces();
 
         assertEquals(List.of(SOURCES + "Refunds.java:4"), places(declared));
         assertTrue(declared.getFirst().getExcerpt().contains("4:     void refund(String order);"), declared.getFirst().getExcerpt());
@@ -318,22 +378,25 @@ class JdtCodeNavigationTest {
     void aMethodNothingOverridesHasNoImplementations() throws Exception {
         assertEquals(List.of(), places(navigation.implementations(SOURCES + "Batch.java", 5, "card.refund").getPlaces()));
     }
-    /** the name on the line asked about answers before its qualified form further away, which is another overload */
+    /** the name on the line asked about answers before the same name further away, which is another overload */
     @Test
-    void theNameOnTheLineAskedAboutAnswersBeforeAQualifiedOneFurtherAway() throws Exception {
-        CodeAnswer answer = navigation.definitions(SOURCES + "Prices.java", 4, "Prices.format");
+    void theNameOnTheLineAskedAboutAnswersBeforeOneFurtherAway() throws Exception {
+        CodeAnswer answer = navigation.definitions(SOURCES + "Prices.java", 4, "format");
 
         assertEquals(4, answer.getLine());
         assertEquals(List.of(SOURCES + "Prices.java:4"), places(answer.getPlaces()));
     }
-    /** a call chain copied from the diff is answered for its last member, not for the first one written */
+    /**
+     * a symbol that is no name, alone or qualified, is refused with how to ask: the text of a call or a condition does not
+     * say which of its names the agent means
+     */
     @Test
-    void aCallChainIsAnsweredForItsLastMember() throws Exception {
-        List<CodeReference> declared = navigation.definitions(SOURCES + "Chain.java", 5, "String.valueOf(value).trim").getPlaces();
-
-        assertEquals(1, declared.size());
-        assertTrue(declared.getFirst().getPlace().startsWith("java.lang.String ("), declared.getFirst().getPlace());
-        assertTrue(declared.getFirst().getExcerpt().lines().skip(DEFINITION_CONTEXT).findFirst().orElseThrow().contains(" trim("), declared.getFirst().getExcerpt());
+    void aSymbolThatIsNoNameIsRefusedWithHowToAsk() {
+        for (String symbol : List.of("String.valueOf(value).trim", "Tally::new", "new Tally", "at < tallies.length && tallies[at].plus(1) > 0")) {
+            IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Chain.java", 5, symbol));
+            assertEquals("`" + symbol + "` is no name: give the symbol's name as written on the line, alone (`save`) or after its qualifier"
+                    + " (`order.total`), without arguments, brackets or operators", err.getMessage());
+        }
     }
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test
@@ -346,6 +409,58 @@ class JdtCodeNavigationTest {
     @Test
     void aQualifiedNameIsTheMemberItQualifies() throws Exception {
         assertEquals(List.of(SOURCES + "Batch.java:4"), places(navigation.definitions(SOURCES + "Ledger.java", 5, "batch.run").getPlaces()));
+    }
+    /** jdt.ls gives a keyword no semantic token, so a name qualified with this is still the field, not the parameter before it */
+    @Test
+    void aNameQualifiedWithThisIsTheField() throws Exception {
+        assertEquals(List.of(SOURCES + "Tally.java:6"), places(navigation.definitions(SOURCES + "Tally.java", 11, "this.value").getPlaces()));
+    }
+    /**
+     * a qualified name is taken where the line asked about writes it, as a whole expression before as the end of a longer
+     * qualifier and never inside a longer name, and from the nearest line that writes it only when the line asked about
+     * does not have the name; a name asked alone is taken where it comes first
+     */
+    @Test
+    void aQualifiedNameIsTakenWhereALineWritesIt() throws Exception {
+        assertEquals(List.of(SOURCES + "Tally.java:17"), places(navigation.definitions(SOURCES + "Shelf.java", 8, "tally.label").getPlaces()));
+        assertEquals(List.of(SOURCES + "Tally.java:17"), places(navigation.definitions(SOURCES + "Shelf.java", 11, "tally.label").getPlaces()));
+        assertEquals(List.of(SOURCES + "Tally.java:17"), places(navigation.definitions(SOURCES + "Shelf.java", 14, "held.label").getPlaces()));
+        assertEquals(List.of(SOURCES + "Tally.java:6"), places(navigation.definitions(SOURCES + "Tally.java", 21, "value").getPlaces()));
+
+        CodeAnswer moved = navigation.definitions(SOURCES + "Shelf.java", 16, "tally.label");
+        assertEquals(18, moved.getLine());
+        assertEquals(List.of(SOURCES + "Tally.java:17"), places(moved.getPlaces()));
+    }
+    /**
+     * a qualified name the line asked about has only in another form is refused with the forms it writes, rather than
+     * answered for the parameter there or for the farther line that writes it, which can be another overload
+     */
+    @Test
+    void aQualifiedNameTheLineWritesOtherwiseIsRefusedWithItsForms() {
+        String ask = ": ask about it as that line writes it";
+        assertEquals("`Prices.format` is not written on line 4 of " + SOURCES + "Prices.java, which has `format`" + ask,
+                assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Prices.java", 4, "Prices.format")).getMessage());
+        assertEquals("`this.value` is not written on line 10 of " + SOURCES + "Tally.java, which has `value`" + ask,
+                assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Tally.java", 10, "this.value")).getMessage());
+        assertEquals("`tally.label` is not written on line 21 of " + SOURCES + "Shelf.java, which has `subtally.label`" + ask,
+                assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 21, "tally.label")).getMessage());
+        assertEquals("`Tally.label` is not written on line 8 of " + SOURCES + "Shelf.java, which has `subtally.label` and `tally.label`" + ask,
+                assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 8, "Tally.label")).getMessage());
+    }
+    /** a qualified name no line writes is refused with how to ask, and a line before the file's first is no line */
+    @Test
+    void aNameNoLineHasIsRefused() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 16, "nowhere.label"));
+        assertEquals("`nowhere.label` is no name the compiler resolves in " + SOURCES + "Shelf.java; line 16 reads: public String ownLabel(Tally tally) {:"
+                + " no line writes it so; ask on a line that has the name, as that line writes it, or grep the repository for it", err.getMessage());
+
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 0, "nowhere"));
+        assertEquals("`nowhere` is no name the compiler resolves in " + SOURCES + "Shelf.java; it has 26 lines: grep the repository for it instead", err.getMessage());
+    }
+    /** a constructor is asked about by its class's name where it is declared, and its callers include a reference to it */
+    @Test
+    void aConstructorsCallersIncludeAReferenceToIt() throws Exception {
+        assertEquals(List.of(SOURCES + "Tally.java:14", SOURCES + "Tally.java:15"), places(navigation.callers(SOURCES + "Tally.java", 8, "Tally").getPlaces()));
     }
     /** the binding at a word inside a string or a comment is no binding at all, so the first word in the code answers */
     @Test

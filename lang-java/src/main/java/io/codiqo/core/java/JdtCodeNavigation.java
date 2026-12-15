@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -18,11 +19,14 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.Lock;
+import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -68,10 +72,17 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final int MAX_LINE_LENGTH = 240;
     /** the numbers LSP encodes each semantic token with: line delta, start delta, length, type, modifiers */
     private static final int SEMANTIC_TOKEN_SIZE = 5;
-    private static final Pattern NAME = Pattern.compile("\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*");
-    /** the brackets of an argument or type-argument list an agent copies with a name: {@code findById(id)}, {@code List<String>} */
-    private static final CharMatcher OPENING_BRACKETS = CharMatcher.anyOf("(<[");
-    private static final CharMatcher CLOSING_BRACKETS = CharMatcher.anyOf(")>]");
+    /**
+     * The symbol a question searches from: a name as written on the line, alone ({@code save}) or after its dotted
+     * qualifier ({@code order.total}, {@code this.value}), which picks the name where the line has it more than once.
+     * Any other text (a call with its arguments, a condition, a constructor reference) is refused with how to ask: which
+     * of its names the agent means cannot be read from code text, where a comparison's {@code <} looks like a type
+     * argument's, and a guess answers for another symbol without saying so.
+     */
+    private static final Pattern QUALIFIED_NAME = Pattern.compile(
+            "(?:\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*+\\.)*+(?<name>\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*+)");
+    private static final String NAME_GROUP = "name";
+    private static final CharMatcher NAME_PART = CharMatcher.forPredicate(Character::isJavaIdentifierPart);
 
     private final Lsp4jQuery jdt;
     /** the work tree as jdt.ls was initialized with it, so the URIs sent name files the way its workspace does */
@@ -211,8 +222,13 @@ public class JdtCodeNavigation implements CodeNavigation {
      * The position of the name the agent asked about, among the names the compiler resolved in the file (its semantic
      * tokens), which leaves out every word of a string or a comment: on the line the agent named or on the nearest line
      * that holds it, the line before ahead of the line after, since an agent counts lines from a diff's hunk or another
-     * version of the file (see {@link CodeAnswer}). On each line the name written right after its qualifier
-     * ({@code person.name}) is taken first, so a local variable of the same name does not answer for the accessor.
+     * version of the file (see {@link CodeAnswer}). The line asked about answers whenever it has the name: a name asked
+     * alone is the first of its names there (the field of {@code this.value = value}, but the parameter of
+     * {@code value + this.value}), and a qualified one is taken where that line writes it (see {@link #written}). A
+     * qualified name the line has only in another form is refused with the forms it writes: on the line that declares
+     * {@code format(int)}, {@code Prices.format} is written further on only as a call of another overload, and on
+     * {@code plus(int value)}, {@code this.value} only on the next line, so taking either would answer for another
+     * symbol. Only a line without the name sends the question to the nearest line that has it, or that writes it.
      */
     private Location locate(String path, int line, String symbol) throws IOException {
         Path root = workTree.toRealPath();
@@ -220,35 +236,51 @@ public class JdtCodeNavigation implements CodeNavigation {
         if (Files.isRegularFile(file) && file.toRealPath().startsWith(root)) {
             String uri = workTree.resolve(root.relativize(file.toRealPath())).toUri().toString();
             List<String> lines = FileUtils.readLines(file.toFile(), StandardCharsets.UTF_8);
-            List<String> names = namesOutsideBrackets(symbol);
-            if (names.isEmpty()) {
-                throw new IllegalArgumentException("`" + symbol + "` names no symbol: give its name as written on the line");
-            }
+            String quote = StringUtils.trimToEmpty(symbol);
+            String name = nameOf(quote);
 
             ListMultimap<Integer, Range> resolved = resolvedNames(uri, path);
-            String name = names.getLast();
             int center = line - 1;
-            for (int distance = 0; distance <= Math.max(center, lines.size() - 1 - center); distance++) {
-                for (int index : new int[] { center - distance, center + distance }) {
-                    Optional<Range> found = named(resolved.get(index), lines, name, names);
-                    if (found.isPresent()) {
-                        return new Location(uri, found.get());
-                    }
-                }
+            boolean qualified = quote.length() > name.length();
+            IntFunction<Optional<Range>> lookup = index -> named(resolved.get(index), lines, name).findFirst();
+            if (qualified) {
+                lookup = index -> written(resolved.get(index), lines, quote, name);
+            }
+
+            List<Range> onLine = named(resolved.get(center), lines, name).toList();
+            Optional<Range> found;
+            if (CollectionUtils.isNotEmpty(onLine)) {
+                found = lookup.apply(center);
+            } else {
+                found = nearest(center, lines.size(), lookup);
+            }
+            if (found.isPresent()) {
+                return new Location(uri, found.get());
+            }
+
+            if (CollectionUtils.isNotEmpty(onLine)) {
+                String forms = onLine.stream().map(range -> writtenAs(range, lines)).distinct().map(form -> "`" + form + "`").collect(Collectors.joining(" and "));
+                throw new IllegalArgumentException("`" + quote + "` is not written on line " + line + " of " + path + ", which has " + forms
+                        + ": ask about it as that line writes it");
             }
 
             String asked = "; it has " + lines.size() + " lines";
-            if (line <= lines.size()) {
+            if (BooleanUtils.and(new boolean[] { line >= 1, line <= lines.size() })) {
                 asked = "; line " + line + " reads: " + StringUtils.abbreviate(lines.get(center).strip(), MAX_LINE_LENGTH);
             }
-            throw new IllegalArgumentException("`" + name + "` is no name the compiler resolves in " + path + asked + ": grep the repository for it instead");
+
+            String advice = "grep the repository for it instead";
+            if (qualified) {
+                advice = "no line writes it so; ask on a line that has the name, as that line writes it, or grep the repository for it";
+            }
+            throw new IllegalArgumentException("`" + quote + "` is no name the compiler resolves in " + path + asked + ": " + advice);
         }
         throw new IllegalArgumentException(path + " is not a file of the repository");
     }
     /** the names the compiler resolved in the file, by line; jdt.ls answers null for a file outside every project */
     private ListMultimap<Integer, Range> resolvedNames(String uri, String path) throws IOException {
         SemanticTokens tokens = await(jdt.semanticTokens(uri));
-        List<Integer> data = searched(Optional.ofNullable(tokens).map(SemanticTokens::getData).orElse(null), path);
+        List<Integer> data = Optional.ofNullable(tokens).map(SemanticTokens::getData).orElseThrow(() -> notSearched(path));
 
         ListMultimap<Integer, Range> toReturn = MultimapBuilder.hashKeys().arrayListValues().build();
         int line = 0;
@@ -326,24 +358,40 @@ public class JdtCodeNavigation implements CodeNavigation {
      */
     private static <T> List<T> searched(List<T> found, String path) throws IOException {
         if (Objects.isNull(found)) {
-            throw new IOException("the language server cannot search from that name in " + path
-                    + ": the file is outside every project it imported, or the name does not resolve to what this question searches from"
-                    + " (callers need a method or a constructor)");
+            throw notSearched(path);
         }
         return found;
     }
-    /** the name on the line, right after its qualifier first, then alone */
-    private static Optional<Range> named(List<Range> onLine, List<String> lines, String name, List<String> names) {
-        Optional<String> qualifier = Optional.empty();
-        if (names.size() > 1) {
-            qualifier = Optional.of(names.get(names.size() - 2));
-        }
-        for (int index = 1; index < onLine.size(); index++) {
-            if (BooleanUtils.and(new boolean[] { name.equals(text(onLine.get(index), lines)), qualifier.equals(Optional.of(text(onLine.get(index - 1), lines))) })) {
-                return Optional.of(onLine.get(index));
+    private static IOException notSearched(String path) {
+        return new IOException("the language server cannot search from that name in " + path
+                + ": the file is outside every project it imported, or the name does not resolve to what this question searches from"
+                + " (callers need a method or a constructor)");
+    }
+    /**
+     * The qualified name where the line writes it, as a whole expression before as the end of a longer qualifier:
+     * {@code tally.label} is the one of {@code tally.label()} before the one of {@code other.tally.label()}, and the
+     * {@code audit.save} of {@code this.audit.save(entry)}; never inside a longer name, as in {@code subtally.label}.
+     */
+    private static Optional<Range> written(List<Range> onLine, List<String> lines, String quote, String name) {
+        return named(onLine, lines, name)
+                .filter(range -> writtenBefore(range, lines, quote).filter(NAME_PART::matchesNoneOf).isPresent())
+                .min(Comparator.comparing(range -> writtenBefore(range, lines, quote).filter("."::equals).isPresent()));
+    }
+    /** the names on a line that are the one asked about */
+    private static Stream<Range> named(List<Range> onLine, List<String> lines, String name) {
+        return onLine.stream().filter(range -> name.equals(text(range, lines)));
+    }
+    /** what the lookup finds on the line asked about or on the nearest line, the line before ahead of the line after */
+    private static Optional<Range> nearest(int center, int count, IntFunction<Optional<Range>> lookup) {
+        for (int distance = 0; distance <= Math.max(center, count - 1 - center); distance++) {
+            for (int index : new int[] { center - distance, center + distance }) {
+                Optional<Range> found = lookup.apply(index);
+                if (found.isPresent()) {
+                    return found;
+                }
             }
         }
-        return onLine.stream().filter(range -> name.equals(text(range, lines))).findFirst();
+        return Optional.empty();
     }
     /** the same declaration: jdt.ls places a definition, a call hierarchy item and an implementation at the name */
     private static boolean isAnyOf(Location found, List<? extends Location> declared) {
@@ -355,30 +403,35 @@ public class JdtCodeNavigation implements CodeNavigation {
         String line = lines.get(range.getStart().getLine());
         return line.substring(Math.min(line.length(), range.getStart().getCharacter()), Math.min(line.length(), range.getEnd().getCharacter()));
     }
+    /** a name as its line writes it, with the dotted names written in front of it: {@code subtally.label} */
+    private static String writtenAs(Range range, List<String> lines) {
+        String line = lines.get(range.getStart().getLine());
+        int from = range.getStart().getCharacter();
+        while (from > 1 && line.charAt(from - 1) == '.' && NAME_PART.matches(line.charAt(from - 2))) {
+            from -= 2;
+            while (from > 0 && NAME_PART.matches(line.charAt(from - 1))) {
+                from--;
+            }
+        }
+        return line.substring(from, range.getEnd().getCharacter());
+    }
     /**
-     * The names of the symbol as written, outside its argument and type-argument lists: {@code person.name} as
-     * {@code [person, name]}, a call chain copied from the diff ({@code repository.findById(id).orElseThrow}) as
-     * {@code [repository, findById, orElseThrow]}, so the last is the member asked about and the one before its qualifier.
+     * the character right before the qualified name where the line writes it ending at the range, empty at the line's
+     * start; nothing when the line does not write it there
      */
-    private static List<String> namesOutsideBrackets(String symbol) {
-        StringBuilder outside = new StringBuilder();
-        int depth = 0;
-        for (char c : StringUtils.defaultString(symbol).toCharArray()) {
-            if (OPENING_BRACKETS.matches(c)) {
-                depth++;
-            }
-            outside.append(depth == 0 ? String.valueOf(c) : StringUtils.SPACE);
-            if (CLOSING_BRACKETS.matches(c)) {
-                depth = Math.max(0, depth - 1);
-            }
+    private static Optional<String> writtenBefore(Range range, List<String> lines, String quote) {
+        String line = lines.get(range.getStart().getLine());
+        int from = range.getEnd().getCharacter() - quote.length();
+        return Optional.of(line).filter(written -> written.startsWith(quote, from)).map(written -> StringUtils.right(StringUtils.left(written, from), 1));
+    }
+    /** the name the symbol asks about, its last; anything but a name, alone or qualified, is refused (see QUALIFIED_NAME) */
+    private static String nameOf(String quote) {
+        Matcher toReturn = QUALIFIED_NAME.matcher(quote);
+        if (toReturn.matches()) {
+            return toReturn.group(NAME_GROUP);
         }
-
-        List<String> toReturn = Lists.newArrayList();
-        Matcher name = NAME.matcher(outside);
-        while (name.find()) {
-            toReturn.add(name.group());
-        }
-        return toReturn;
+        throw new IllegalArgumentException("`" + quote + "` is no name: give the symbol's name as written on the line, alone (`save`) or after its qualifier"
+                + " (`order.total`), without arguments, brackets or operators");
     }
     /** the places found, with the line of the file asked about the symbol was found on, counted from 1 */
     private static CodeAnswer answer(Location at, List<CodeReference> places) {

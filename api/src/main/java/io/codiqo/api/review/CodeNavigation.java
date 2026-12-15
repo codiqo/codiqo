@@ -10,9 +10,9 @@ import java.io.IOException;
  *
  * <p>
  * A symbol is named the way an agent sees it: the path of a file relative to the work tree, a line of that file
- * counted from 1, and the symbol's name as written on that line, at its declaration or at one of its uses. Each method
- * throws {@link IllegalArgumentException} with a message the agent can act on when the file, the line or the name on
- * it cannot be placed.
+ * counted from 1, and the symbol's name as written on that line, alone or after its dotted qualifier, at its
+ * declaration or at one of its uses. Each method throws {@link IllegalArgumentException} with a message the agent can
+ * act on when the file, the line or the name on it cannot be placed.
  */
 public interface CodeNavigation {
     /** the code units that call the method or constructor, each at the line of its call */
