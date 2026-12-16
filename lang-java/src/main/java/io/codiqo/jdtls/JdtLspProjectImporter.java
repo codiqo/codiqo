@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -403,9 +404,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         });
     }
     /**
-     * jdt.ls answers {@code java/classFileContents} with the class's attached source, or with what its content provider
-     * makes of the class file when no source jar sits beside the library in the local repository: the declarations and
-     * their bytecode, which still name every signature.
+     * jdt.ls answers {@code java/classFileContents} with the class's source, whose jar it downloads when the local
+     * repository does not have it, or with the class decompiled when there is none.
      */
     @Override
     public CompletableFuture<String> classFileContents(String uri) {
@@ -416,7 +416,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         TextDocumentService service = getLangServer().getTextDocumentService();
         DocumentSymbolParams params = new DocumentSymbolParams();
         params.setTextDocument(new TextDocumentIdentifier(uri));
-        return service.documentSymbol(params).thenApply(l -> l.stream().map(either -> {
+        return read(service.documentSymbol(params), l -> l.stream().map(either -> {
             Validate.isTrue(BooleanUtils.isFalse(either.isLeft()));
             Validate.isTrue(BooleanUtils.isTrue(either.isRight()));
             return either.getRight();
@@ -473,18 +473,24 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     /**
      * The locations of a definition or implementation answer. jdt.ls answers null when nothing at the position can be
      * searched from (a file outside every project it imported, a name the compiler did not resolve), which stays null
-     * for the caller to explain. Cancelling the answer cancels the request: lsp4j sends {@code $/cancelRequest} only for
-     * the future its endpoint returned, so a caller that stopped waiting would otherwise leave jdt.ls searching while
-     * the next questions queue behind it.
+     * for the caller to explain.
      */
     private static CompletableFuture<List<? extends Location>> locations(CompletableFuture<Either<List<? extends Location>, List<? extends LocationLink>>> asked) {
-        CompletableFuture<List<? extends Location>> toReturn = asked.thenApply(either -> {
+        return read(asked, either -> {
             if (Objects.isNull(either)) {
                 return null;
             }
             Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
             return either.getLeft();
         });
+    }
+    /**
+     * What the request answers, read into another form. Cancelling it cancels the request: lsp4j sends
+     * {@code $/cancelRequest} only for the future its endpoint returned, so a caller that stopped waiting would otherwise
+     * leave jdt.ls searching while the next questions queue behind it.
+     */
+    private static <T, R> CompletableFuture<R> read(CompletableFuture<T> asked, Function<T, R> reader) {
+        CompletableFuture<R> toReturn = asked.thenApply(reader);
         toReturn.whenComplete((_, _) -> {
             if (toReturn.isCancelled()) {
                 asked.cancel(true);

@@ -38,7 +38,7 @@ public enum NavigationTool {
             + " method, named `symbol` on line `line` of `path`, as the compiler's model of the code resolves them.", CodeNavigation::implementations,
             "implementations", "nothing implements or overrides it"),
     DEFINITION("find_definition", "Shows where the symbol named `symbol` on line `line` of `path` is declared, with the code around the declaration."
-            + " For a library's class it shows that class's code at the version the build uses (its signatures when the library has no source"
+            + " For a library's class it shows that class's code at the version the build uses (decompiled when the library has no source"
             + " jar), so there is no need to look for jars.", CodeNavigation::definitions, "declarations", "the compiler's model has no declaration for it");
 
     /** how many places one answer lists: a widely used method has hundreds of callers, and OpenCode cuts a tool's output at 51,200 bytes */
