@@ -40,6 +40,7 @@ import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.CodeReference;
 import io.codiqo.jdtls.JdtLspProjectImporter;
 import io.codiqo.util.Fetch;
+import lombok.Getter;
 
 /**
  * Starts a real jdt.ls on a Maven project and asks it what a review's agent asks: the callers of an interface method,
@@ -70,6 +71,13 @@ class JdtCodeNavigationTest {
                         <version>1</version>
                         <scope>system</scope>
                         <systemPath>${project.basedir}/lib/vault-1.jar</systemPath>
+                    </dependency>
+                    <dependency>
+                        <groupId>org.projectlombok</groupId>
+                        <artifactId>lombok</artifactId>
+                        <version>1</version>
+                        <scope>system</scope>
+                        <systemPath>%s</systemPath>
                     </dependency>
                 </dependencies>
             </project>
@@ -125,12 +133,15 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
-    /** a field of a type the classpath does not have */
+    /** a field of a type the classpath does not have, and a method of Object called on an interface */
     private static final String BROKEN = """
             package com.example;
 
             public class Broken {
                 private Missing missing;
+                public int hash(Runnable later) {
+                    return later.hashCode();
+                }
             }
             """;
     /** a call chain, whose last member is a JDK method */
@@ -315,6 +326,97 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    /** calls two overloads of a library's method and one of its constructors, and refers to a method of its own */
+    private static final String REFILL = """
+            package com.example;
+
+            import com.lib.Vault;
+
+            public class Refill {
+                public void again(Vault<String> vault) {
+                    vault.put("b", 3);
+                    vault.put("b");
+                    new Vault.Left.Builder();
+                }
+                public java.util.function.Supplier<String> lazily() {
+                    return this::label;
+                }
+                private String label() {
+                    return "refill";
+                }
+            }
+            """;
+    /** a class with two constructors, the second called, by a method nothing calls */
+    private static final String RECEIPT = """
+            package com.example;
+
+            public class Receipt {
+                public Receipt() {
+                }
+                public Receipt(String order) {
+                }
+                public static Object of(String order) {
+                    return new Receipt(order);
+                }
+            }
+            """;
+    /**
+     * two fields with getters Lombok generates, the first read both ways and the second through its getter alone, an
+     * interface whose method is referred to, an anonymous class that calls its own method and one of a class inside it, and
+     * a class that overrides a generated getter
+     */
+    private static final String ACCOUNT = """
+            package com.example;
+
+            import java.nio.file.SimpleFileVisitor;
+
+            public class Account {
+                @lombok.Getter
+                private final String total = "0";
+                @lombok.Getter
+                private final String owner = "A-1";
+
+                public String direct() {
+                    return total;
+                }
+                public String generated() {
+                    return getTotal() + getOwner();
+                }
+                public interface Rate {
+                    int rated(int cents);
+                }
+                public static class Flat implements Rate {
+                    public int rated(int cents) {
+                        return cents;
+                    }
+                }
+                public Rate same(Rate rate) {
+                    return rate::rated;
+                }
+                public Object visitor() {
+                    return new SimpleFileVisitor<String>() {
+                        private boolean skipped(String file) {
+                            return file.isEmpty();
+                        }
+                        @Override
+                        public String toString() {
+                            return "skipped " + skipped("a") + new Helper().helped();
+                        }
+                        class Helper {
+                            int helped() {
+                                return 1;
+                            }
+                        }
+                    };
+                }
+                public static class Joint extends Account {
+                    @Override
+                    public String getTotal() {
+                        return "1";
+                    }
+                }
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
     private static final String TEST_SOURCES = "src/test/java/com/example/";
     /** long enough for a question the analysis's hold failed to stop to be answered */
@@ -336,7 +438,8 @@ class JdtCodeNavigationTest {
     @BeforeAll
     static void importProject() throws Exception {
         /** the JDK running the language server is attached without its sources, another one installed here may have them */
-        Files.writeString(root.resolve("pom.xml"), POM.formatted(Runtime.version().feature()));
+        File lombok = new File(Getter.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Files.writeString(root.resolve("pom.xml"), POM.formatted(Runtime.version().feature(), lombok));
         jarWithoutSources(Files.createDirectories(root.resolve("lib")).resolve("vault-1.jar"), "com/lib/Vault.java", VAULT);
         Path pkg = Files.createDirectories(root.resolve(SOURCES));
         Files.writeString(pkg.resolve("Refunds.java"), REFUNDS);
@@ -350,11 +453,15 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Tally.java"), TALLY);
         Files.writeString(pkg.resolve("Shelf.java"), SHELF);
         Files.writeString(pkg.resolve("Safe.java"), SAFE);
+        Files.writeString(pkg.resolve("Refill.java"), REFILL);
+        Files.writeString(pkg.resolve("Receipt.java"), RECEIPT);
+        Files.writeString(pkg.resolve("Account.java"), ACCOUNT);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
         args.setBuildTool(BuildTool.MAVEN);
         args.setJavaHome(new File(System.getProperty("java.home")));
+        args.getAgents().add(lombok);
         git = Git.init().setDirectory(root.toFile()).call();
         args.setGit(git.getRepository());
         fetch = new Fetch(args);
@@ -540,6 +647,61 @@ class JdtCodeNavigationTest {
                     + " (`order.total`), without arguments, brackets or operators", err.getMessage());
         }
     }
+    /**
+     * asked right after the {@code ::}, jdt.ls names the method of the interface the reference is assigned to
+     * (Supplier.get, Callback.right), whose callers and code are not those of the method referred to
+     */
+    @Test
+    void aMethodReferenceIsTheMethodItRefersTo() throws Exception {
+        assertEquals(List.of(SOURCES + "Refill.java:12"), places(navigation.callers(SOURCES + "Refill.java", 12, "label").getPlaces()));
+        assertEquals(List.of(SOURCES + "Refill.java:14"), places(navigation.definitions(SOURCES + "Refill.java", 12, "label").getPlaces()));
+        assertEquals(List.of(SOURCES + "Refill.java:12"), places(navigation.references(SOURCES + "Refill.java", 12, "label").getPlaces()));
+
+        assertEquals(List.of(SOURCES + "Safe.java:20"), places(navigation.callers(SOURCES + "Safe.java", 20, "copied").getPlaces()));
+        assertEquals(List.of("public void copied() {"), declaredInVault(20, "copied"));
+    }
+    /**
+     * Lombok places the getter it generates at the field's annotation, where the field's own declaration starts as well: a
+     * search from there finds the callers of the one for the other
+     */
+    @Test
+    void aFieldAndTheGetterLombokGeneratesHaveTheirOwnCallers() throws Exception {
+        assertEquals(List.of(SOURCES + "Account.java:12"), places(navigation.callers(SOURCES + "Account.java", 7, "total").getPlaces()));
+        assertEquals(List.of(SOURCES + "Account.java:15"), places(navigation.callers(SOURCES + "Account.java", 15, "getTotal").getPlaces()));
+    }
+    /**
+     * jdt.ls looks for no implementation at a method reference, so it is asked at the method's declaration then; the
+     * declaration of a getter Lombok generates is its field, which nothing overrides
+     */
+    @Test
+    void implementationsAreFoundFromAMethodReferenceAndFromAGeneratedGetter() throws Exception {
+        assertEquals(List.of(SOURCES + "Account.java:46"), places(navigation.implementations(SOURCES + "Account.java", 15, "getTotal").getPlaces()));
+        assertEquals(List.of(SOURCES + "Account.java:21"), places(navigation.implementations(SOURCES + "Account.java", 26, "rated").getPlaces()));
+        assertEquals(List.of(SOURCES + "Account.java:21"), places(navigation.implementations(SOURCES + "Account.java", 18, "rated").getPlaces()));
+    }
+    /**
+     * nothing found is no answer where the search can miss callers: at a use, which is missing from it (JDT finds no call of
+     * Object's methods on an interface), from a class's name, from which it searches one of the constructors, of a field,
+     * which a generated getter reads, and in an anonymous class; a method nothing calls is told so where it is declared
+     */
+    @Test
+    void noCallersIsAnAnswerOnlyWhereAMethodIsDeclared() throws Exception {
+        assertEquals(List.of(), navigation.callers(SOURCES + "Receipt.java", 8, "of").getPlaces());
+
+        String missed = ", where it can miss callers: grep the repository for it instead";
+        String listed = ", where it can miss callers: find_references lists where a type or a field is used";
+        assertEquals("the language server finds no caller of `later.hashCode` from line 6 of " + SOURCES + "Broken.java" + missed,
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Broken.java", 6, "later.hashCode")).getMessage());
+        assertEquals("the language server finds no caller of `Receipt` from line 3 of " + SOURCES + "Receipt.java" + listed,
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Receipt.java", 3, "Receipt")).getMessage());
+        assertEquals(List.of(SOURCES + "Receipt.java:9"), places(navigation.callers(SOURCES + "Receipt.java", 6, "Receipt").getPlaces()));
+        assertEquals("the language server finds no caller of `owner` from line 9 of " + SOURCES + "Account.java" + listed,
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Account.java", 9, "owner")).getMessage());
+        assertEquals("the language server finds no caller of `skipped` from line 30 of " + SOURCES + "Account.java" + missed,
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Account.java", 30, "skipped")).getMessage());
+        assertEquals("the language server finds no caller of `helped` from line 38 of " + SOURCES + "Account.java" + missed,
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Account.java", 38, "helped")).getMessage());
+    }
     /** a name the compiler could not resolve has nothing to search from, which is not the same as nothing found */
     @Test
     void aNameThatResolvesToNothingIsLeftToGrep() {
@@ -598,6 +760,25 @@ class JdtCodeNavigationTest {
 
         err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 0, "nowhere"));
         assertEquals("`nowhere` is no name the compiler resolves in " + SOURCES + "Shelf.java; it has 26 lines: grep the repository for it instead", err.getMessage());
+    }
+    /**
+     * a class without sources has no position jdt.ls could search a member's callers from, so the search starts from the
+     * name asked about: one overload of three, a constructor, a constant, an interface's method and a JDK method
+     */
+    @Test
+    void aMemberOfALibraryWithoutSourcesHasItsCallersListed() throws Exception {
+        assertEquals(List.of(SOURCES + "Refill.java:7", SOURCES + "Safe.java:10"), places(navigation.callers(SOURCES + "Safe.java", 10, "vault.put").getPlaces()));
+        assertEquals(List.of(SOURCES + "Refill.java:8"), places(navigation.callers(SOURCES + "Refill.java", 8, "vault.put").getPlaces()));
+        assertEquals(List.of(SOURCES + "Refill.java:9"), places(navigation.callers(SOURCES + "Refill.java", 9, "Left.Builder").getPlaces()));
+        assertEquals(List.of(SOURCES + "Safe.java:14"), places(navigation.callers(SOURCES + "Safe.java", 14, "Vault.NAME").getPlaces()));
+        assertEquals(List.of(SOURCES + "Safe.java:21"), places(navigation.callers(SOURCES + "Safe.java", 21, "callback.right").getPlaces()));
+        assertEquals(List.of(SOURCES + "CardRefunds.java:10"), places(navigation.callers(SOURCES + "CardRefunds.java", 10, "log.append").getPlaces()));
+    }
+    /** asked at the name of a type, the search from there would list the callers of the repository's method around the name */
+    @Test
+    void aTypeOfALibraryWithoutSourcesIsLeftToGrep() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Safe.java", 9, "Vault.Coin"));
+        assertEquals("`Vault.Coin` is declared in com.lib.Vault (vault-1.jar), not in the repository: grep the repository for its name instead", err.getMessage());
     }
     /** a constructor is asked about by its class's name where it is declared, and its callers include a reference to it */
     @Test
