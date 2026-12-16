@@ -1498,10 +1498,6 @@ public class RunArgs {
     @Setting
     private boolean jdtUseSharedIndex = true;
 
-    /** Let JDT decompile class files to answer reference queries for dependencies with no source jar. Off by default — decompiled callers are outside the analyzed project and cost import time. */
-    @Setting
-    private boolean jdtIncludeDecompiledSources = false;
-
     /**
      * Attach lombok to the language-server JVM as a Java agent (see {@link #agents}), so JDT resolves the members
      * lombok generates and call hierarchy does not stop at them. On by default. A project that does not use lombok

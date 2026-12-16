@@ -447,9 +447,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
     @Parameter(property = "codiqo.jdtUseSharedIndex")
     private Boolean jdtUseSharedIndex;
 
-    @Parameter(property = "codiqo.jdtIncludeDecompiledSources")
-    private Boolean jdtIncludeDecompiledSources;
-
     @Parameter(property = "codiqo.jdtLombokAgent")
     private Boolean jdtLombokAgent;
 

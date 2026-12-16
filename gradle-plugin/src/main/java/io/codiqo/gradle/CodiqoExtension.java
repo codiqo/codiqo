@@ -84,7 +84,6 @@ public class CodiqoExtension {
     private String jdtlsVersion;
     private Boolean jdtlsUseSnapshot;
     private Boolean jdtUseSharedIndex;
-    private Boolean jdtIncludeDecompiledSources;
     private Boolean jdtLombokAgent;
     private Long importTimeoutMinutes;
     private Long lspQueryTimeoutSeconds;
