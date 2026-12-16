@@ -711,13 +711,14 @@ public class RunArgs {
      * Local review: the agents' sampling temperature, which the relay sets on every chat completion since OpenCode sends
      * none. The review used the scoring prompt's 0.0 until a coordinator ran one grep 95 times with the same reasoning
      * up to its step cap: near-greedy decoding over a context that grows by the same block repeats that block. 1.0 is
-     * what the model cards of both review models, GLM-5.3 and GLM-5.3-Flash, evaluate their agentic benchmarks with. No
-     * seed goes with it: a fixed seed over a nearly identical context draws the same tokens again.
+     * what GLM-5.3's model card, the coordinator's, evaluates its agentic benchmarks with, and the sampling the
+     * reviewers' deepseek-v4.1-flash was compared at when it was chosen. No seed goes with it: a fixed seed over a
+     * nearly identical context draws the same tokens again.
      */
     @Setting(name = "codiqo.review.temperature")
     private transient double reviewTemperature = 1.0;
 
-    /** Local review: the agents' nucleus-sampling cut-off, set beside {@link #reviewTemperature}; 0.95 as both review models' cards use for their tool-using evaluation. */
+    /** Local review: the agents' nucleus-sampling cut-off, set beside {@link #reviewTemperature}; 0.95 as GLM-5.3's card uses for its tool-using evaluation, and the reviewers' model was compared at. */
     @Setting(name = "codiqo.review.topP")
     private transient double reviewTopP = 0.95;
 
@@ -745,6 +746,14 @@ public class RunArgs {
      */
     private transient int reviewContextWindow = 200_000;
 
+    /**
+     * Local review: the tokens one step of an agent may write, its reasoning included. deepseek-v4.1-flash, the
+     * reviewers' model, now and then reasons past it within one step (twice across 18 reviews when its revision tagged
+     * {@code 1214} was compared with glm-5.3-flash, about 130,000 characters of reasoning each): OpenCode then continues
+     * the step, and both reviewers went on to submit their reviews. A turn whose two continuations are cut as well ends
+     * with an output-limit error, which counts as the provider's failure and halts the project
+     * ({@code OpenCodeSessions}). Raising the limit would let such reasoning run longer at the output price instead.
+     */
     private transient int reviewOutputLimit = 32_768;
 
     /**

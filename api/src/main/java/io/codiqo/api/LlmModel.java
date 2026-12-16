@@ -8,14 +8,6 @@ import java.util.Optional;
  */
 public enum LlmModel {
     DEEPSEEK_V4_1_FLASH("deepseek-v4.1-flash:cloud", RunArgs.DEFAULT_NUM_CTX),
-    /**
-     * The December revision of deepseek-v4.1-flash, which Ollama serves under a tag of its own beside the {@code :cloud}
-     * id above. The purposes name the tag, so the revision they run on changes only when a new one is measured and named
-     * here. ollama.com answers it as {@code :1214} and {@code :1214-cloud}, but a local Ollama daemon, which a review may
-     * call directly ({@code codiqo.review.baseUrl}), knows only the {@code -cloud} spelling and answers the other with
-     * "model not found" (checked on Ollama 0.40.21).
-     */
-    DEEPSEEK_V4_1_FLASH_1214("deepseek-v4.1-flash:1214-cloud", RunArgs.DEFAULT_NUM_CTX),
     GLM_5_3("glm-5.3:cloud", RunArgs.DEFAULT_NUM_CTX),
     GLM_5_3_FLASH("glm-5.3-flash:cloud", RunArgs.DEFAULT_NUM_CTX),
     GLM_5_4("glm-5.4:cloud", RunArgs.DEFAULT_NUM_CTX);
