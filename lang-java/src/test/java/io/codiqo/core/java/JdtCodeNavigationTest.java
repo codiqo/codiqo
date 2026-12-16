@@ -17,7 +17,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 
+import javax.tools.ToolProvider;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.AfterAll;
@@ -49,7 +55,7 @@ class JdtCodeNavigationTest {
                 <artifactId>shop</artifactId>
                 <version>1</version>
                 <properties>
-                    <maven.compiler.release>21</maven.compiler.release>
+                    <maven.compiler.release>%d</maven.compiler.release>
                     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
                 </properties>
                 <dependencies>
@@ -57,6 +63,13 @@ class JdtCodeNavigationTest {
                         <groupId>org.apache.commons</groupId>
                         <artifactId>commons-lang3</artifactId>
                         <version>3.20.0</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>com.lib</groupId>
+                        <artifactId>vault</artifactId>
+                        <version>1</version>
+                        <scope>system</scope>
+                        <systemPath>${project.basedir}/lib/vault-1.jar</systemPath>
                     </dependency>
                 </dependencies>
             </project>
@@ -214,6 +227,94 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    /**
+     * a library built into a jar without its sources: overloads, parameters of a type variable and of a nested type, two
+     * nested types of one name with the same method, a type with a constant of its own name, and members whose declaration
+     * no decompiled text writes (a record's accessor, an enum's values)
+     */
+    private static final String VAULT = """
+            package com.lib;
+
+            import java.util.List;
+            import java.util.Map;
+
+            public class Vault<K extends Comparable<K>> {
+                public static final String NAME = "vault";
+
+                public void put(String key) {
+                }
+                public void put(String key, int count) {
+                }
+                public void put(K key, List<String> values) {
+                }
+                public void raw(Map.Entry<String, Integer> entry) {
+                }
+                public <T> T first(List<? extends T> values) {
+                    return values.get(0);
+                }
+                public record Coin(int cents) {
+                }
+                public enum Mode {
+                    FAST, SAFE, Mode
+                }
+                public static class Left {
+                    public interface Callback {
+                        void left();
+                    }
+                    public static class Builder {
+                        public Builder left() {
+                            return this;
+                        }
+                        public Builder name(String name) {
+                            return this;
+                        }
+                    }
+                }
+                public static class Right {
+                    public interface Callback {
+                        void right();
+                    }
+                    public static class Builder {
+                        public Builder name(String name) {
+                            return this;
+                        }
+                        public Builder copy(Builder other) {
+                            return other;
+                        }
+                        public void copied() {
+                        }
+                    }
+                }
+                public @interface Mark {
+                }
+            }
+            """;
+    /** one use of each of the library's declarations, a line each */
+    private static final String SAFE = """
+            package com.example;
+
+            import com.lib.Vault;
+            import java.util.List;
+            import java.util.Map;
+
+            public class Safe {
+                @Vault.Mark
+                public void fill(Vault<String> vault, Vault.Coin coin, Vault.Left.Builder left, Vault.Right.Builder right) {
+                    vault.put("a", 2);
+                    vault.put("a", List.of());
+                    vault.raw(Map.entry("a", 1));
+                    vault.first(List.of());
+                    String name = Vault.NAME;
+                    left.name("l");
+                    right.name("r");
+                    right.copy(null);
+                    int cents = coin.cents();
+                    Object modes = Vault.Mode.values();
+                    Vault.Right.Callback callback = right::copied;
+                    callback.right();
+                }
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
     private static final String TEST_SOURCES = "src/test/java/com/example/";
     /** long enough for a question the analysis's hold failed to stop to be answered */
@@ -234,7 +335,9 @@ class JdtCodeNavigationTest {
 
     @BeforeAll
     static void importProject() throws Exception {
-        Files.writeString(root.resolve("pom.xml"), POM);
+        /** the JDK running the language server is attached without its sources, another one installed here may have them */
+        Files.writeString(root.resolve("pom.xml"), POM.formatted(Runtime.version().feature()));
+        jarWithoutSources(Files.createDirectories(root.resolve("lib")).resolve("vault-1.jar"), "com/lib/Vault.java", VAULT);
         Path pkg = Files.createDirectories(root.resolve(SOURCES));
         Files.writeString(pkg.resolve("Refunds.java"), REFUNDS);
         Files.writeString(pkg.resolve("CardRefunds.java"), CARD_REFUNDS);
@@ -246,6 +349,7 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Prices.java"), PRICES);
         Files.writeString(pkg.resolve("Tally.java"), TALLY);
         Files.writeString(pkg.resolve("Shelf.java"), SHELF);
+        Files.writeString(pkg.resolve("Safe.java"), SAFE);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -292,8 +396,8 @@ class JdtCodeNavigationTest {
     }
     /**
      * A library's class has no file in the work tree: it is named by its class and the jar the build resolved, and its
-     * code comes from the language server, the source when a source jar sits in the local repository and the class
-     * file's declarations otherwise, which both name the method.
+     * code comes from the language server, the source when a source jar sits in the local repository and the decompiled
+     * class otherwise, which both name the method.
      */
     @Test
     void aLibraryMethodsDefinitionComesWithItsCode() throws Exception {
@@ -301,6 +405,45 @@ class JdtCodeNavigationTest {
 
         assertEquals(List.of("org.apache.commons.lang3.StringUtils (commons-lang3-3.20.0.jar)"), declared.stream().map(CodeReference::getPlace).toList());
         assertTrue(declared.getFirst().getExcerpt().contains("leftPad("), declared.getFirst().getExcerpt());
+    }
+    /**
+     * jdt.ls decompiles a class without a source jar and points every definition in it at the first line, so the member is
+     * placed by its signature: one overload of three, a parameter of a type variable or a nested type, and a method two
+     * nested types of one name both declare
+     */
+    @Test
+    void aMemberOfALibraryWithoutSourcesIsShownWhereItIsDeclared() throws Exception {
+        assertEquals(List.of("public class Vault<K extends Comparable<K>> {"), declaredInVault(9, "Vault"));
+        assertEquals(List.of("public void put(String var1, int var2) {"), declaredInVault(10, "vault.put"));
+        assertEquals(List.of("public void put(K var1, List<String> var2) {"), declaredInVault(11, "vault.put"));
+        assertEquals(List.of("public void raw(Map.Entry<String, Integer> var1) {"), declaredInVault(12, "vault.raw"));
+        assertEquals(List.of("public <T> T first(List<? extends T> var1) {"), declaredInVault(13, "vault.first"));
+        assertEquals(List.of("public static final String NAME = \"vault\";"), declaredInVault(14, "Vault.NAME"));
+        assertEquals(List.of("public Builder copy(Builder var1) {"), declaredInVault(17, "right.copy"));
+
+        assertEquals(List.of("void right();"), declaredInVault(21, "callback.right"));
+    }
+    /** two nested types of one name are told apart by the types around them, interfaces too, which the call hierarchy does not name */
+    @Test
+    void aLibrarysNestedTypesOfOneNameAreToldApart() throws Exception {
+        assertEquals(List.of("public static class Left {"), declaredInVault(9, "Vault.Left"));
+        assertEquals(List.of("public @interface Mark {"), declaredInVault(8, "Vault.Mark"));
+        assertEquals(List.of("public static enum Mode {"), declaredInVault(19, "Vault.Mode"));
+
+        assertEquals(List.of("public interface Callback {"), declaredInVault(20, "Right.Callback"));
+        CodeReference callback = navigation.definitions(SOURCES + "Safe.java", 20, "Right.Callback").getPlaces().getFirst();
+        assertTrue(callback.getExcerpt().lines().skip(DEFINITION_CONTEXT + 1).findFirst().orElseThrow().contains("void right();"), callback.getExcerpt());
+
+        CodeReference left = navigation.definitions(SOURCES + "Safe.java", 15, "left.name").getPlaces().getFirst();
+        CodeReference right = navigation.definitions(SOURCES + "Safe.java", 16, "right.name").getPlaces().getFirst();
+        assertTrue(left.getLine() < right.getLine(), left.getLine() + " and " + right.getLine());
+        assertTrue(right.getExcerpt().contains("Builder copy(Builder var1)"), right.getExcerpt());
+    }
+    /** a member no decompiled text writes is shown at the type that has it */
+    @Test
+    void aLibraryMemberItsTextLeavesOutIsShownAtItsType() throws Exception {
+        assertEquals(List.of("public static record Coin(int cents) {"), declaredInVault(18, "coin.cents"));
+        assertEquals(List.of("public static enum Mode {"), declaredInVault(19, "Mode.values"));
     }
     @Test
     void aJdkClassesDefinitionComesWithItsCode() throws Exception {
@@ -513,6 +656,31 @@ class JdtCodeNavigationTest {
     void aFileOutsideTheRepositoryIsRefused() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions("../outside/Orders.java", 1, "Orders"));
         assertEquals("../outside/Orders.java is not a file of the repository", err.getMessage());
+    }
+    /** the line each declaration of the library's symbol is given at, as its excerpt shows it */
+    private static List<String> declaredInVault(int line, String symbol) throws IOException {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Safe.java", line, symbol).getPlaces();
+        assertEquals(List.of("com.lib.Vault (vault-1.jar)"), found.stream().map(CodeReference::getPlace).distinct().toList());
+        return found.stream()
+                .flatMap(place -> place.getExcerpt().lines().filter(shown -> shown.startsWith(place.getLine() + ": ")).map(shown -> StringUtils.substringAfter(shown, ": ").strip()))
+                .toList();
+    }
+    /** compiles the source and packs its classes alone, the way a library published without a source jar arrives */
+    private static void jarWithoutSources(Path jar, String file, String source) throws IOException {
+        Path work = Files.createDirectories(root.resolve("target/library"));
+        Path written = work.resolve(file);
+        FileUtils.forceMkdirParent(written.toFile());
+        Files.writeString(written, source);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "21", written.toString()));
+
+        Files.delete(written);
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            for (File compiled : FileUtils.listFiles(work.toFile(), null, true)) {
+                out.putNextEntry(new JarEntry(FilenameUtils.separatorsToUnix(work.relativize(compiled.toPath()).toString())));
+                FileUtils.copyFile(compiled, out);
+                out.closeEntry();
+            }
+        }
     }
     private static List<String> places(List<CodeReference> found) {
         return found.stream().map(reference -> reference.getPlace() + ":" + reference.getLine()).sorted().toList();

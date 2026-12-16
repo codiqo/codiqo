@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +40,7 @@ import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SemanticTokens;
+import org.eclipse.lsp4j.SymbolKind;
 
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
@@ -64,9 +66,16 @@ import lombok.RequiredArgsConstructor;
  */
 @RequiredArgsConstructor
 public class JdtCodeNavigation implements CodeNavigation {
-    /** where jdt.ls names a class it read from a jar: {@code jdt://contents/<jar>/<package>/<Class>.class?=<project>} */
+    /**
+     * where jdt.ls names a class it read from a jar: {@code jdt://contents/<jar>/<package>/<Source>.java?=<project>...(<Class>.class},
+     * the path by the source file it was compiled from, which nested classes share, and the query by its own class file
+     */
     private static final String LIBRARY_PREFIX = "jdt://contents/";
     private static final String FILE_URI_PREFIX = "file:";
+    /** where jdt.ls points every definition in a class it has no source for */
+    private static final Range CLASS_START = new Range(new Position(0, 0), new Position(0, 0));
+    /** the types the call hierarchy names, which are no member to look for: an enum can have a constant of its own name */
+    private static final EnumSet<SymbolKind> TYPE_KINDS = EnumSet.of(SymbolKind.Class, SymbolKind.Interface, SymbolKind.Enum);
     private static final int DEFINITION_LINES_BEFORE = 3;
     /** enough for a method of ordinary length to show whole, and a type's header with its first members */
     private static final int DEFINITION_LINES_AFTER = 40;
@@ -177,14 +186,57 @@ public class JdtCodeNavigation implements CodeNavigation {
         }
         return answer(at, toReturn);
     }
+    /**
+     * jdt.ls downloads a library's source jar when its code is first asked for, so the sources can arrive between two
+     * requests of one answer, and a line of the decompiled class would then be shown in the source, where it is another
+     * one. A class keeps its sources once it has them, so declarations jdt.ls still places as it did before the code was
+     * read were shown from one text, and others are shown again.
+     */
     private CodeAnswer definitionsOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
+        List<? extends Location> declared = declarations(at, path, symbol);
+        List<CodeReference> toReturn = shown(at, declared);
+
+        List<? extends Location> now = declarations(at, path, symbol);
+        if (now.equals(declared)) {
+            return answer(at, toReturn);
+        }
+        return answer(at, shown(at, now));
+    }
+    private List<CodeReference> shown(Location at, List<? extends Location> declared) throws IOException {
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
-        for (Location found : declarations(at, path, symbol)) {
-            toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), StringUtils.EMPTY, DEFINITION_LINES_BEFORE, DEFINITION_LINES_AFTER, read));
+        for (Location found : declared) {
+            for (int line : declaredLines(at, found)) {
+                toReturn.add(reference(found.getUri(), line, StringUtils.EMPTY, DEFINITION_LINES_BEFORE, DEFINITION_LINES_AFTER, read));
+            }
         }
-        return answer(at, toReturn);
+        return toReturn;
+    }
+    /**
+     * The lines, counted from 0, a declaration is shown at: where jdt.ls places it, except in a library's class without
+     * sources, where jdt.ls points every definition at the class's start and the class's outline places it instead (see
+     * {@link LibraryOutline}). The place names the class file of the type, or of the type that declares the member, and
+     * the call hierarchy names the member; asked at a type it answers with the type, or with the repository's own code
+     * around the name, as it does for an interface or an annotation. A class without an outline, one jdt.ls could not
+     * decompile, keeps its start.
+     */
+    private List<Integer> declaredLines(Location at, Location found) throws IOException {
+        if (BooleanUtils.and(new boolean[] { Strings.CS.startsWith(found.getUri(), LIBRARY_PREFIX), CLASS_START.equals(found.getRange()) })) {
+            LibraryOutline outline = new LibraryOutline(await(jdt.documentSymbol(found.getUri())));
+            String type = classFile(found.getUri());
+            Optional<String> member = CollectionUtils.emptyIfNull(await(jdt.prepareCallHierarchy(at))).stream()
+                    .filter(item -> Strings.CS.startsWith(item.getUri(), LIBRARY_PREFIX))
+                    .filter(item -> BooleanUtils.negate(TYPE_KINDS.contains(item.getKind())))
+                    .map(CallHierarchyItem::getName)
+                    .findFirst();
+
+            List<Integer> toReturn = member.map(name -> outline.linesOf(type, name)).orElseGet(() -> outline.linesOf(type));
+            if (CollectionUtils.isNotEmpty(toReturn)) {
+                return toReturn;
+            }
+        }
+        return List.of(found.getRange().getStart().getLine());
     }
     /**
      * The declarations the name at the position resolves to, before anything is searched from it. jdt.ls finds nothing
@@ -367,6 +419,10 @@ public class JdtCodeNavigation implements CodeNavigation {
         return new IOException("the language server cannot search from that name in " + path
                 + ": the file is outside every project it imported, or the name does not resolve to what this question searches from"
                 + " (callers need a method or a constructor)");
+    }
+    /** the class a library's place lies in by its binary name without the package, {@code Vault$Left} */
+    private static String classFile(String uri) {
+        return StringUtils.substringBefore(StringUtils.substringAfterLast(URI.create(uri).getQuery(), "("), ".class");
     }
     /**
      * The qualified name where the line writes it, as a whole expression before as the end of a longer qualifier:
