@@ -415,7 +415,12 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         java.put("templates", Map.of("fileHeader", List.of(), "typeComment", List.of()));
         java.put("symbols", Map.of("includeSourceMethodDeclarations", false));
         java.put("search", Map.of("scope", "main"));
-        java.put("references", Map.of("includeAccessors", true, "includeDecompiledSources", args.isJdtIncludeDecompiledSources()));
+        /**
+         * jdt.ls searches the text of decompiled classes unless it is told not to. Where it places a library's member there is
+         * wrong for some (see LibraryOutline, which places them all), and only the review's questions read it: the analysis's
+         * caller searches cover the project's sources.
+         */
+        java.put("references", Map.of("includeAccessors", true, "includeDecompiledSources", false));
 
         java.put("quickfix", Map.of("showAt", "line"));
         java.put("codeAction", Map.of("sortMembers", Map.of("avoidVolatileChanges", true)));

@@ -35,8 +35,7 @@ class ScoringConfigsTest {
             "jdtlsUseSnapshot", "failOnUninstrumentedModule", "hotspotsEnabled", "hotspotsCommitId", "skipOnBuildFailure",
             "buildErrorCaptureLimit", "cpdIgnoreIdentifiers", "llmConventionFiles", "autoDiscoveryAgentInstructions",
             "llmConventionFilesMaxChars", "testFailureHoldShare", "testFailureHoldMinTests", "excludeAuthorEmails",
-            "excludeProjects", "excludePaths", "firstParentOnly", "timeMachineEnabled", "jdtIncludeDecompiledSources",
-            "jdtLombokAgent");
+            "excludeProjects", "excludePaths", "firstParentOnly", "timeMachineEnabled", "jdtLombokAgent");
     /**
      * Scoring parameters only the server's scoring reads, always from its compiled default: the scoring config has no
      * property for them, so neither a run nor an organization can set them, and a re-score takes the current default.
