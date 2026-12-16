@@ -31,6 +31,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
@@ -143,7 +144,7 @@ public class JdtCodeNavigation implements CodeNavigation {
     private CodeAnswer referencesOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         for (Location declared : declarations(at, path, symbol)) {
-            if (StringUtils.startsWith(declared.getUri(), LIBRARY_PREFIX)) {
+            if (Strings.CS.startsWith(declared.getUri(), LIBRARY_PREFIX)) {
                 throw new IllegalArgumentException("`" + symbol + "` is declared in " + place(declared.getUri()) + ", not in the repository: grep the repository for its name instead");
             }
         }
@@ -151,7 +152,7 @@ public class JdtCodeNavigation implements CodeNavigation {
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (Location found : searched(await(jdt.references(at)), path)) {
-            if (StringUtils.startsWith(found.getUri(), FILE_URI_PREFIX)) {
+            if (Strings.CS.startsWith(found.getUri(), FILE_URI_PREFIX)) {
                 toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), StringUtils.EMPTY, 0, 0, read));
             }
         }
@@ -170,7 +171,7 @@ public class JdtCodeNavigation implements CodeNavigation {
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (Location found : searched(await(jdt.implementation(at)), path)) {
-            if (BooleanUtils.and(new boolean[] { StringUtils.startsWith(found.getUri(), FILE_URI_PREFIX), BooleanUtils.negate(isAnyOf(found, declared)) })) {
+            if (BooleanUtils.and(new boolean[] { Strings.CS.startsWith(found.getUri(), FILE_URI_PREFIX), BooleanUtils.negate(isAnyOf(found, declared)) })) {
                 toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), StringUtils.EMPTY, 0, 0, read));
             }
         }
@@ -308,15 +309,15 @@ public class JdtCodeNavigation implements CodeNavigation {
     }
     /** a class read from a jar has no text when jdt.ls cannot read the jar, and is then listed without an excerpt */
     private List<String> linesOf(String uri) throws IOException {
-        if (StringUtils.startsWith(uri, LIBRARY_PREFIX)) {
+        if (Strings.CS.startsWith(uri, LIBRARY_PREFIX)) {
             return Optional.ofNullable(await(jdt.classFileContents(uri))).map(text -> text.lines().toList()).orElse(List.of());
         }
         return FileUtils.readLines(Paths.get(URI.create(uri)).toFile(), StandardCharsets.UTF_8);
     }
     /** a file relative to the work tree, or a library's class with the jar it comes from */
     private String place(String uri) throws IOException {
-        if (StringUtils.startsWith(uri, LIBRARY_PREFIX)) {
-            List<String> parts = Splitter.on('/').omitEmptyStrings().splitToList(StringUtils.substringBefore(StringUtils.removeStart(uri, LIBRARY_PREFIX), "?"));
+        if (Strings.CS.startsWith(uri, LIBRARY_PREFIX)) {
+            List<String> parts = Splitter.on('/').omitEmptyStrings().splitToList(StringUtils.substringBefore(Strings.CS.removeStart(uri, LIBRARY_PREFIX), "?"));
             List<String> named = Lists.newArrayList(parts.subList(1, parts.size() - 1));
             named.add(FilenameUtils.getBaseName(parts.getLast()));
             return Joiner.on('.').join(named) + " (" + parts.getFirst() + ")";

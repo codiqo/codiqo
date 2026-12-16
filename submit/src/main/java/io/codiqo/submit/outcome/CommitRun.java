@@ -122,7 +122,7 @@ public final class CommitRun {
     }
     /** the commit, checked out, to its outcome: a failure is the outcome's, never thrown */
     public CommitOutcome run() {
-        try (AutoCloseable checkout = build.checkout()) {
+        try (AutoCloseable _ = build.checkout()) {
             return analyse();
         } catch (Exception err) {
             if (halted.isPresent()) {
@@ -325,7 +325,7 @@ public final class CommitRun {
              * same work tree, see the commit's own POMs while the analysis runs, and a POM that could not be given back
              * fails the run before an outcome is recorded.
              */
-            try (AutoCloseable importable = build.importable()) {
+            try (AutoCloseable _ = build.importable()) {
                 registry.load();
             }
             CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();

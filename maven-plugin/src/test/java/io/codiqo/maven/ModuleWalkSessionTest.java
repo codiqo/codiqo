@@ -68,7 +68,7 @@ class ModuleWalkSessionTest {
             return result;
         });
 
-        DefaultRepositorySystemSession testRun = new DefaultRepositorySystemSession(handler -> false);
+        DefaultRepositorySystemSession testRun = new DefaultRepositorySystemSession(_ -> false);
         ProjectBuildingRequest request = new DefaultProjectBuildingRequest();
         request.setRepositorySession(testRun);
         request.setResolveDependencies(true);
@@ -109,7 +109,7 @@ class ModuleWalkSessionTest {
         });
 
         ProjectBuildingRequest request = new DefaultProjectBuildingRequest();
-        request.setRepositorySession(new DefaultRepositorySystemSession(handler -> false));
+        request.setRepositorySession(new DefaultRepositorySystemSession(_ -> false));
         request.setResolveDependencies(true);
 
         List<MavenProject> collected = Lists.newArrayList();
@@ -129,7 +129,7 @@ class ModuleWalkSessionTest {
         Files.writeString(dir.resolve("pom-service.xml"), "<project/>", StandardCharsets.UTF_8);
         pom(dir.resolve("a"), "a", "");
 
-        List<MavenProject> collected = walk(root, pom -> List.of(), Lists.newArrayList());
+        List<MavenProject> collected = walk(root, _ -> List.of(), Lists.newArrayList());
         assertEquals(List.of(dir.resolve("pom-service.xml").toFile(), dir.resolve("a/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
     }
     /**
@@ -144,7 +144,7 @@ class ModuleWalkSessionTest {
         File variant = Files.writeString(dir.resolve("tools/pom-java21.xml"), "<project/>", StandardCharsets.UTF_8).toFile();
 
         List<File> built = Lists.newArrayList();
-        List<MavenProject> collected = walk(root, pom -> List.of(), built);
+        List<MavenProject> collected = walk(root, _ -> List.of(), built);
         assertEquals(List.of(dir.resolve("tools/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
         assertEquals(2, Collections.frequency(built, variant),
                 "the reactor pre-read reads the variant, so a sibling depending on it resolves its classes, and the walk builds it before leaving it out");
@@ -165,7 +165,7 @@ class ModuleWalkSessionTest {
         Files.writeString(dir.resolve("pair/pom-b.xml"), "<project/>", StandardCharsets.UTF_8);
 
         Map<File, List<String>> modules = Map.of(subPom, List.of("pom-impl.xml", "api"), pairPom, List.of("pom-a.xml", "pom-b.xml"));
-        List<MavenProject> collected = walk(root, pom -> modules.getOrDefault(pom, List.of()), Lists.newArrayList(), Set.of(subPom, pairPom)::contains, pom -> false);
+        List<MavenProject> collected = walk(root, pom -> modules.getOrDefault(pom, List.of()), Lists.newArrayList(), Set.of(subPom, pairPom)::contains, _ -> false);
         assertEquals(List.of(dir.resolve("sub/pom-impl.xml").toFile(), dir.resolve("sub/api/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
     }
     /** a pom-packaged leaf owns no files either, so a code variant beside it is analysed */
@@ -176,7 +176,7 @@ class ModuleWalkSessionTest {
         File toolsPom = pom(dir.resolve("tools"), "tools", "<packaging>pom</packaging>");
         Files.writeString(dir.resolve("tools/pom-java21.xml"), "<project/>", StandardCharsets.UTF_8);
 
-        List<MavenProject> collected = walk(root, pom -> List.of(), Lists.newArrayList(), pom -> false, toolsPom::equals);
+        List<MavenProject> collected = walk(root, _ -> List.of(), Lists.newArrayList(), _ -> false, toolsPom::equals);
         assertEquals(List.of(toolsPom, dir.resolve("tools/pom-java21.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
     }
     /** a symlinked spelling of a directory, or a POM file that is a symlink, is still the directory it is listed in */
@@ -191,7 +191,7 @@ class ModuleWalkSessionTest {
         Files.writeString(dir.resolve("build/pom-x.xml"), "<project/>", StandardCharsets.UTF_8);
         Files.createSymbolicLink(dir.resolve("tools/pom-x.xml"), dir.resolve("build/pom-x.xml"));
 
-        List<MavenProject> collected = walk(root, pom -> List.of(), Lists.newArrayList());
+        List<MavenProject> collected = walk(root, _ -> List.of(), Lists.newArrayList());
         assertEquals(List.of(dir.resolve("tools/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
     }
     /** an aggregator variant beside a leaf owns no files, so it is walked into and its own modules are analysed */
@@ -219,7 +219,7 @@ class ModuleWalkSessionTest {
         Files.createDirectories(dir.resolve("x"));
         pom(dir.resolve("core"), "core", "");
 
-        List<MavenProject> collected = walk(root, pom -> List.of(), Lists.newArrayList());
+        List<MavenProject> collected = walk(root, _ -> List.of(), Lists.newArrayList());
         assertEquals(List.of(dir.resolve("tools/pom-java21.xml").toFile(), dir.resolve("core/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
     }
     /** a pom.xml only an inactive profile lists is not built by Maven, so it does not displace the variant Maven builds */
@@ -230,7 +230,7 @@ class ModuleWalkSessionTest {
         pom(dir.resolve("tools"), "tools", "");
         Files.writeString(dir.resolve("tools/pom-java21.xml"), "<project/>", StandardCharsets.UTF_8);
 
-        List<MavenProject> collected = walk(root, pom -> List.of(), Lists.newArrayList());
+        List<MavenProject> collected = walk(root, _ -> List.of(), Lists.newArrayList());
         assertEquals(List.of(dir.resolve("tools/pom-java21.xml").toFile()), collected.stream().map(MavenProject::getFile).toList());
     }
     /** a leaf a sub-module names by a file beside another leaf (../tools/pom-x.xml beside tools/pom.xml) is left out too */
@@ -276,7 +276,7 @@ class ModuleWalkSessionTest {
     }
     /** the module walk over a mocked model builder, each built POM's modules given by the caller and recorded in built */
     private List<MavenProject> walk(MavenProject root, Function<File, List<String>> modules, List<File> built) throws Exception {
-        return walk(root, modules, built, pom -> false, pom -> false);
+        return walk(root, modules, built, _ -> false, _ -> false);
     }
     /**
      * the same walk, the reactor pre-read failing to build the POMs failsPreRead accepts, as an unregistered reactor BOM
@@ -304,7 +304,7 @@ class ModuleWalkSessionTest {
         });
 
         ProjectBuildingRequest request = new DefaultProjectBuildingRequest();
-        request.setRepositorySession(new DefaultRepositorySystemSession(handler -> false));
+        request.setRepositorySession(new DefaultRepositorySystemSession(_ -> false));
         request.setResolveDependencies(true);
 
         List<MavenProject> toReturn = Lists.newArrayList();

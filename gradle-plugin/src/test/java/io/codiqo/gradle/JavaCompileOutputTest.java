@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -190,6 +191,6 @@ class JavaCompileOutputTest {
         assertTrue(JavaCompileOutput.parse(output(outside, "{file}:1: error: cannot find symbol", "1 error"), root).isEmpty());
     }
     private static String output(Path file, String... lines) {
-        return Joiner.on(StringUtils.LF).join(Stream.concat(Stream.of(HEADER), Stream.of(lines).map(line -> StringUtils.replace(line, FILE, file.toString()))).toList());
+        return Joiner.on(StringUtils.LF).join(Stream.concat(Stream.of(HEADER), Stream.of(lines).map(line -> Strings.CS.replace(line, FILE, file.toString()))).toList());
     }
 }

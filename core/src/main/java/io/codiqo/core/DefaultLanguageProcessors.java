@@ -318,7 +318,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                 File file = path.toFile();
                 Optional<ProjectSpec> opt = args.owner(file);
                 if (opt.isPresent()) {
-                    filesByOwner.computeIfAbsent(opt.get(), k -> Lists.newArrayList()).add(file);
+                    filesByOwner.computeIfAbsent(opt.get(), _ -> Lists.newArrayList()).add(file);
                 } else {
                     orphans.add(file);
                 }
@@ -453,7 +453,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                         if (summary.getParsedFiles().contains(gitAnalysis.getFile())) {
                             Set<Integer> removedLines = removedLines(gitAnalysis);
                             if (CollectionUtils.isNotEmpty(removedLines)) {
-                                removalCandidates.computeIfAbsent(gitAnalysis.project().orElseThrow(), owner -> Maps.newLinkedHashMap()).put(gitAnalysis, removedLines);
+                                removalCandidates.computeIfAbsent(gitAnalysis.project().orElseThrow(), _ -> Maps.newLinkedHashMap()).put(gitAnalysis, removedLines);
                             }
                         }
                     }
@@ -720,7 +720,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     public static Map<Match, Set<Mark>> cloneClasses(List<Match> matches) {
         Map<Integer, Map<Mark, Set<Mark>>> classOf = Maps.newHashMap();
         for (Match match : matches) {
-            Map<Mark, Set<Mark>> sameLength = classOf.computeIfAbsent(match.getTokenCount(), count -> Maps.newTreeMap());
+            Map<Mark, Set<Mark>> sameLength = classOf.computeIfAbsent(match.getTokenCount(), _ -> Maps.newTreeMap());
             Set<Mark> merged = Sets.newTreeSet(match.getMarkSet());
             for (Mark mark : match.getMarkSet()) {
                 Optional.ofNullable(sameLength.get(mark)).ifPresent(merged::addAll);

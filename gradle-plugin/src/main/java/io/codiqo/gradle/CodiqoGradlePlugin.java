@@ -120,7 +120,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                  * unreachable would pay the whole test suite for an exclusion.
                  */
                 if (MapUtils.isNotEmpty(unresolved)) {
-                    graph.getAllTasks().stream().filter(Test.class::isInstance).forEach(test -> test.onlyIf("codiqo: a classpath did not resolve, so no test result is read", skipped -> false));
+                    graph.getAllTasks().stream().filter(Test.class::isInstance).forEach(test -> test.onlyIf("codiqo: a classpath did not resolve, so no test result is read", _ -> false));
                 }
                 skipWhenNothingToAnalyse(project, request, graph, task);
                 skipCoverageVerification(graph.getAllTasks(), project.getLogger());
@@ -134,7 +134,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                 .ifPresent(path -> trackBuildProgress(project, new File(path)));
 
         project.getRootProject().getAllprojects().forEach(module -> module.getPluginManager()
-                .withPlugin(JACOCO_PLUGIN_ID, applied -> module.afterEvaluate(CodiqoGradlePlugin::pinJacocoToolVersion)));
+                .withPlugin(JACOCO_PLUGIN_ID, _ -> module.afterEvaluate(CodiqoGradlePlugin::pinJacocoToolVersion)));
 
         /**
          * codiqo owns coverage and test execution in the analysis build, mirroring the Maven coverage- and
@@ -206,7 +206,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
     public static void skipCoverageVerification(Collection<Task> scheduled, Logger log) {
         List<Task> verifications = scheduled.stream().filter(JacocoCoverageVerification.class::isInstance).toList();
         if (CollectionUtils.isNotEmpty(verifications)) {
-            verifications.forEach(verification -> verification.onlyIf("codiqo: in the analysis build it would verify codiqo's coverage", skipped -> false));
+            verifications.forEach(verification -> verification.onlyIf("codiqo: in the analysis build it would verify codiqo's coverage", _ -> false));
             log.lifecycle("codiqo: the analysis build skips the project's coverage verification {}", verifications.stream().map(Task::getPath).toList());
         }
     }
@@ -229,7 +229,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                     project.getLogger().lifecycle("codiqo: commit {} changes nothing to analyse, so its build and tests are skipped: {}", request.getCommitId(), exclusion.getReason());
                     graph.getAllTasks().stream()
                             .filter(not(analysis::equals))
-                            .forEach(scheduled -> scheduled.onlyIf("codiqo: the commit changes nothing to analyse", skipped -> false));
+                            .forEach(scheduled -> scheduled.onlyIf("codiqo: the commit changes nothing to analyse", _ -> false));
                 });
             } catch (Exception err) {
                 project.getLogger().warn("codiqo: could not tell whether commit {} changes anything to analyse, so it is built: {}", request.getCommitId(),

@@ -485,7 +485,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             Validate.isTrue(BooleanUtils.isTrue(either.isLeft()));
             return either.getLeft();
         });
-        toReturn.whenComplete((answer, err) -> {
+        toReturn.whenComplete((_, _) -> {
             if (toReturn.isCancelled()) {
                 asked.cancel(true);
             }

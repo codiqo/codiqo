@@ -71,7 +71,7 @@ public class DuplicationReportPopulator implements SubmissionPopulator {
                     mark.block().map(CodeBlockInfo::getSignature).ifPresent(locationModel::setCodeUnitSignature);
                     cloneModel.getLocations().add(locationModel);
 
-                    Set<Integer> dupLines = duplicatedLinesByPath.computeIfAbsent(relativePath(workTreeRealPath, mark.getFile()), path -> Sets.newHashSet());
+                    Set<Integer> dupLines = duplicatedLinesByPath.computeIfAbsent(relativePath(workTreeRealPath, mark.getFile()), _ -> Sets.newHashSet());
                     for (int line = loc.getStartLine(); line <= loc.getEndLine(); line++) {
                         dupLines.add(line);
                     }
@@ -86,7 +86,7 @@ public class DuplicationReportPopulator implements SubmissionPopulator {
                 fromModel.setSourceSignatures(sourceSignatures);
                 duplicationReportModel.getClonesFromExisting().add(fromModel);
 
-                duplicateOfBySignature.computeIfAbsent(targetBlock.getSignature(), signature -> Sets.newLinkedHashSet()).addAll(sourceSignatures);
+                duplicateOfBySignature.computeIfAbsent(targetBlock.getSignature(), _ -> Sets.newLinkedHashSet()).addAll(sourceSignatures);
             });
 
             cpd.copyPasteNew().forEach(newCloneSet -> {
@@ -99,7 +99,7 @@ public class DuplicationReportPopulator implements SubmissionPopulator {
                 for (String memberSignature : memberSignatures) {
                     Set<String> others = Sets.newLinkedHashSet(memberSignatures);
                     others.remove(memberSignature);
-                    duplicateOfBySignature.computeIfAbsent(memberSignature, signature -> Sets.newLinkedHashSet()).addAll(others);
+                    duplicateOfBySignature.computeIfAbsent(memberSignature, _ -> Sets.newLinkedHashSet()).addAll(others);
                 }
             });
         }

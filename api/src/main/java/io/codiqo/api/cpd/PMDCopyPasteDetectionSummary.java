@@ -74,7 +74,7 @@ public class PMDCopyPasteDetectionSummary implements CopyPasteDetectionSummary {
                         if (mark.getFile().equals(fileAnalysis.getFile())) {
                             for (AffectedSymbolInfo symbol : fileAnalysis.getPotentiallyAffectedSymbols()) {
                                 if (symbol.getLocation().getStartLine() <= markStart && markEnd <= symbol.getLocation().getEndLine()) {
-                                    symbol.block().ifPresent(block -> {
+                                    symbol.block().ifPresent(_ -> {
                                         affected.add(match);
                                     });
                                 }
@@ -119,7 +119,7 @@ public class PMDCopyPasteDetectionSummary implements CopyPasteDetectionSummary {
                 copyPasteNew.add(modifiedSet);
             } else {
                 for (CodeBlockInfo it : modifiedSet) {
-                    copyPasteFrom.computeIfAbsent(it, k -> Sets.newLinkedHashSet()).addAll(staticSet);
+                    copyPasteFrom.computeIfAbsent(it, _ -> Sets.newLinkedHashSet()).addAll(staticSet);
                 }
             }
         });
@@ -141,7 +141,7 @@ public class PMDCopyPasteDetectionSummary implements CopyPasteDetectionSummary {
 
         for (DuplicationMatch match : matches) {
             for (DuplicateMark mark : match) {
-                BitSet lines = linesByFile.computeIfAbsent(mark.getFile(), file -> new BitSet());
+                BitSet lines = linesByFile.computeIfAbsent(mark.getFile(), _ -> new BitSet());
                 lines.set(mark.getLocation().getStartLine(), mark.getLocation().getEndLine() + 1);
             }
         }

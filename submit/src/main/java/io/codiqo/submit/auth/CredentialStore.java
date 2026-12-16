@@ -142,7 +142,7 @@ public class CredentialStore {
      * so an action may store what it refreshed.
      */
     public <T> T locked(IOSupplier<T> action) throws IOException {
-        ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(file.toAbsolutePath().normalize(), path -> new ReentrantLock());
+        ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(file.toAbsolutePath().normalize(), _ -> new ReentrantLock());
         jvmLock.lock();
         try {
             if (jvmLock.getHoldCount() > 1) {
@@ -150,7 +150,7 @@ public class CredentialStore {
             }
             createOwnerOnlyDirectory();
             try (FileChannel channel = FileChannel.open(lockFile, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE), ownerOnly());
-                    FileLock lock = channel.lock()) {
+                    FileLock _ = channel.lock()) {
                 return action.get();
             }
         } finally {

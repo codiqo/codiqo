@@ -12,7 +12,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -520,7 +519,7 @@ class JdtCodeNavigationTest {
     }
 
     private static class StdoutLog implements Log {
-        private static final LogFactory FACTORY = clazz -> new StdoutLog();
+        private static final LogFactory FACTORY = _ -> new StdoutLog();
 
         @Override
         public boolean isLoggable(Level level) {

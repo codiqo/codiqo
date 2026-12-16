@@ -357,7 +357,7 @@ class LocalReviewTest {
         ScriptedAgents agents = new ScriptedAgents(turn -> {
             turn.callTheModel();
             return coordinator(1).act(turn);
-        }, turn -> TurnEnd.Ending.CUT_OFF);
+        }, _ -> TurnEnd.Ending.CUT_OFF);
 
         ReviewVerdict.CommitFailure unanswered = assertInstanceOf(ReviewVerdict.CommitFailure.class, review(agents));
 
@@ -379,7 +379,7 @@ class LocalReviewTest {
             });
             try (ReviewSessions sessions = agents.start(repository, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers.endpoint(), List.of())) {
                 String sessionId = sessions.createSession(OpenCodeReviewConfig.COORDINATOR, "labels");
-                answers.expect(sessionId, AnswerTool.LABELS, arguments -> {
+                answers.expect(sessionId, AnswerTool.LABELS, _ -> {
                     throw new IllegalArgumentException("index out of date");
                 });
 

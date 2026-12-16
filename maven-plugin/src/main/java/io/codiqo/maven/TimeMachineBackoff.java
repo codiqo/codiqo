@@ -54,7 +54,7 @@ public class TimeMachineBackoff {
     public static List<Instant> readPickedDeploys(File metaDir) {
         List<Instant> toReturn = Lists.newArrayList();
         if (Objects.nonNull(metaDir) && metaDir.isDirectory()) {
-            File[] files = metaDir.listFiles((dir, fileName) -> "properties".equals(FilenameUtils.getExtension(fileName)));
+            File[] files = metaDir.listFiles((_, fileName) -> "properties".equals(FilenameUtils.getExtension(fileName)));
             if (ArrayUtils.isNotEmpty(files)) {
                 for (File file : files) {
                     Properties props = new Properties();

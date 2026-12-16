@@ -86,7 +86,7 @@ public class AnalysisSubmitter {
         AnalysisApi client = new AnalysisApi(apiClient);
         hiding.hide(submission);
         /** the trace records every file the agents read and every command's output, so a hidden submission never carries it */
-        Optional<File> reviewTrace = trace.filter(file -> BooleanUtils.negate(hiding.isHidden()));
+        Optional<File> reviewTrace = trace.filter(_ -> BooleanUtils.negate(hiding.isHidden()));
         log.info("submitting " + (hiding.isHidden() ? "source-hidden " : StringUtils.EMPTY) + "analysis to " + apiUrl + " (" + describePayloadSize(apiClient, submission) + ")");
 
         Optional<UUID> uploadId = openUpload(client, apiUrl, submission, log);

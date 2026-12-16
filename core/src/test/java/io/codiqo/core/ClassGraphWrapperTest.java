@@ -96,7 +96,7 @@ class ClassGraphWrapperTest {
             return count(labels);
         }
         @Marker
-        private int count(List<String> names) {
+        private static int count(List<String> names) {
             return names.size();
         }
     }

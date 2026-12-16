@@ -58,7 +58,7 @@ import io.codiqo.util.DownloadFailedException;
  */
 class CommitRunTest {
     private static final PersonIdent AUTHOR = new PersonIdent("Author", "author@example.com");
-    private static final LogFactory LOGS = clazz -> new NoopLog();
+    private static final LogFactory LOGS = _ -> new NoopLog();
     private static final String BUILD_DETAIL = "[ERROR] A.java:[1,10] cannot find symbol";
     private static final String PROVIDER_SUMMARY = "the LLM provider answered 429 40 times during the review";
     /** the halt request's limit on its reason (ProjectHalts) */
@@ -297,7 +297,7 @@ class CommitRunTest {
         RunArgs args = args(commit("src/main/java/a/A.java", "class A { void broken( }"));
         build.compile = () -> authorsFailure();
 
-        return run(args, (runArgs, codiqo, navigation, logFactory) -> {
+        return run(args, (_, _, _, logFactory) -> {
             reviewsStarted.incrementAndGet();
             return LocalReviewRun.of(BackgroundReview.start(() -> verdict), List.of(), logFactory);
         }).run();
@@ -305,7 +305,7 @@ class CommitRunTest {
     /** a revert whose build broke, as a review would score it: the revert gate comes before the review's verdict */
     private CommitOutcome revertReviewed(RunArgs args) {
         build.compile = () -> authorsFailure();
-        return run(args, (runArgs, codiqo, navigation, logFactory) -> {
+        return run(args, (_, _, _, logFactory) -> {
             reviewsStarted.incrementAndGet();
             return LocalReviewRun.of(BackgroundReview.start(() -> new ReviewVerdict.CodiqoFailure(new IOException("the review was not to be joined"))), List.of(), logFactory);
         }).run();

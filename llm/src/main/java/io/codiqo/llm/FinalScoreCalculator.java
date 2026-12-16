@@ -389,7 +389,7 @@ public class FinalScoreCalculator {
         Map<String, List<CodeBlockEffort>> blocksByFile = Maps.newHashMap();
         for (CodeBlockEffort cbe : preComputed.getCodeBlockEfforts()) {
             if (BooleanUtils.negate(cbe.isConfig())) {
-                blocksByFile.computeIfAbsent(cbe.getFile(), k -> Lists.newArrayList()).add(cbe);
+                blocksByFile.computeIfAbsent(cbe.getFile(), _ -> Lists.newArrayList()).add(cbe);
             }
         }
 

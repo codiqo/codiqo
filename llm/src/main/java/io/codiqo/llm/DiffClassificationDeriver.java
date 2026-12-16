@@ -198,8 +198,8 @@ public class DiffClassificationDeriver {
             if (Objects.nonNull(candidate)) {
                 ids.add(candidate.getId());
                 pairs.add(new MovedPair(candidate.getFromFile(), candidate.getFromLine(), candidate.getToFile(), candidate.getToLine()).format());
-                deletedByFile.computeIfAbsent(candidate.getFromFile(), k -> Sets.newTreeSet()).add(candidate.getFromLine());
-                addedByFile.computeIfAbsent(candidate.getToFile(), k -> Sets.newTreeSet()).add(candidate.getToLine());
+                deletedByFile.computeIfAbsent(candidate.getFromFile(), _ -> Sets.newTreeSet()).add(candidate.getFromLine());
+                addedByFile.computeIfAbsent(candidate.getToFile(), _ -> Sets.newTreeSet()).add(candidate.getToLine());
             } else {
                 log.warn("diffClassification.droppedMoveId id='%s' — not a server-offered move candidate", id);
             }
@@ -218,8 +218,8 @@ public class DiffClassificationDeriver {
             boolean fromSideEffective = Objects.nonNull(fromDiff) && fromDiff.getCandidateDeletedLines().contains(pair.getFromLine());
             boolean toSideEffective = Objects.nonNull(toDiff) && toDiff.getCandidateAddedLines().contains(pair.getToLine());
             if (BooleanUtils.and(new boolean[] { fromSideEffective, toSideEffective })) {
-                Set<Integer> deletedSet = deletedByFile.computeIfAbsent(pair.getFromFile(), k -> Sets.newTreeSet());
-                Set<Integer> addedSet = addedByFile.computeIfAbsent(pair.getToFile(), k -> Sets.newTreeSet());
+                Set<Integer> deletedSet = deletedByFile.computeIfAbsent(pair.getFromFile(), _ -> Sets.newTreeSet());
+                Set<Integer> addedSet = addedByFile.computeIfAbsent(pair.getToFile(), _ -> Sets.newTreeSet());
                 if (BooleanUtils.or(new boolean[] { deletedSet.contains(pair.getFromLine()), addedSet.contains(pair.getToLine()) })) {
                     log.warn("diffClassification.droppedMovedPair pair='%s' — line already claimed by another confirmed relocation", raw);
                 } else {

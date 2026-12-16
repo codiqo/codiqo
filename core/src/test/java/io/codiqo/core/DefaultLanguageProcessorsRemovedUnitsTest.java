@@ -86,7 +86,7 @@ class DefaultLanguageProcessorsRemovedUnitsTest {
     }
     private static void identify(GitFileAnalysis file, Set<File> parsedFiles) throws Exception {
         CommitAnalysis analysis = mock(CommitAnalysis.class);
-        when(analysis.iterator()).thenAnswer(invocation -> List.<FileAnalysis> of(file).iterator());
+        when(analysis.iterator()).thenAnswer(_ -> List.<FileAnalysis> of(file).iterator());
 
         IndexingSummary summary = IndexingSummary.builder()
                 .blocks(HashMultimap.create())

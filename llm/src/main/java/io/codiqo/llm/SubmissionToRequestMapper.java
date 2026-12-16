@@ -970,7 +970,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             MutableInt effectiveAdded = new MutableInt();
             MutableInt effectiveDeleted = new MutableInt();
 
-            EffectiveLineParser.walk(patch, (kind, newLine, content) -> {
+            EffectiveLineParser.walk(patch, (kind, _, content) -> {
                 String trimmed = content.trim();
                 if (BooleanUtils.or(new boolean[] { trimmed.isEmpty(), ineffective.test(trimmed) })) {
                     return;

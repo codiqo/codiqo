@@ -236,7 +236,6 @@ public class Maven {
      * resolved for the mojo under its own JDK, keyed by artifact alone, and a single-module walk without the time
      * machine reads them from there.
      */
-    @SuppressWarnings("deprecation")
     public static void pinJdk(ProjectBuildingRequest request, File javaHome) throws IOException {
         Map<String, String> pinned = Maps.newHashMap(Jdks.probe(JAVA_HOME_SETTING, javaHome).getIdentity());
         pinned.put(ENV_JAVA_HOME_PROPERTY, javaHome.getAbsolutePath());

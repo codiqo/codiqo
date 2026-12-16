@@ -58,7 +58,7 @@ class ScoringConfigsTest {
     @Test
     void everyFieldIsSentOrLeftOutOnPurpose() {
         Set<String> leftOut = Sets.union(Sets.union(CLIENT_ONLY, SERVER_DEFAULTS), EACH_SIDE_ITS_OWN);
-        Set<String> sent = names(ScoringConfigModel.class, isTransient -> true);
+        Set<String> sent = names(ScoringConfigModel.class, _ -> true);
         Set<String> travelling = names(RunArgs.class, isTransient -> BooleanUtils.negate(isTransient));
 
         assertEquals(Set.of(), Sets.difference(travelling, Sets.union(leftOut, sent)), "neither sent nor listed as left out");
@@ -72,7 +72,7 @@ class ScoringConfigsTest {
      */
     @Test
     void everyPropertyCarriesItsOwnFieldsValue() throws Exception {
-        Set<String> properties = Sets.difference(names(ScoringConfigModel.class, isTransient -> true), Set.of(JDTLS_VERSION));
+        Set<String> properties = Sets.difference(names(ScoringConfigModel.class, _ -> true), Set.of(JDTLS_VERSION));
         ScoringConfigModel baseline = ScoringConfigs.map(withArchive(new RunArgs()));
         assertEquals(withArchive(new RunArgs()).resolvedJdtlsVersion().orElseThrow(), baseline.getJdtlsVersion());
 
@@ -95,7 +95,7 @@ class ScoringConfigsTest {
         Set<String> local = names(RunArgs.class, isTransient -> isTransient);
 
         assertTrue(local.containsAll(Set.of("llmApiKey", "llmModel", "llmBaseUrl")));
-        assertEquals(Set.of(), Sets.intersection(local, names(ScoringConfigModel.class, isTransient -> true)));
+        assertEquals(Set.of(), Sets.intersection(local, names(ScoringConfigModel.class, _ -> true)));
     }
     /** transient keeps the server's LLM client out of the submission, not out of equality */
     @Test

@@ -26,6 +26,7 @@ import javax.inject.Singleton;
 
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.maven.artifact.ArtifactUtils;
@@ -300,7 +301,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
     private void valuePaths(String value, Path basedir, Map<String, String> known, Set<Path> target) {
         outside(basedir, basedir, StringUtils.substringBefore(filled(value.trim(), known), EXPRESSION_START)).ifPresent(target::add);
         for (String word : StringUtils.split(value, VALUE_SEPARATORS)) {
-            namedPath(filled(StringUtils.removeStart(word, ARGUMENT_FILE), known), basedir, target);
+            namedPath(filled(Strings.CS.removeStart(word, ARGUMENT_FILE), known), basedir, target);
         }
     }
     /**
@@ -314,11 +315,11 @@ public class CompileReportEventSpy extends AbstractEventSpy {
      * make most modules read the whole build or a sibling they only name.
      */
     private void namedPath(String filled, Path basedir, Set<Path> target) {
-        if (StringUtils.startsWith(filled, EXPRESSION_START)) {
+        if (Strings.CS.startsWith(filled, EXPRESSION_START)) {
             if (hasDirectory(filled)) {
                 target.add(root);
             }
-        } else if (StringUtils.contains(filled, EXPRESSION_START)) {
+        } else if (Strings.CS.contains(filled, EXPRESSION_START)) {
             outside(basedir, basedir, StringUtils.substringBefore(filled, EXPRESSION_START)).ifPresent(target::add);
         } else {
             outside(basedir, basedir, filled).ifPresent(target::add);
@@ -331,7 +332,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
     private static String filled(String value, Map<String, String> known) {
         String toReturn = value;
         for (Map.Entry<String, String> expression : known.entrySet()) {
-            toReturn = StringUtils.replace(toReturn, expression.getKey(), expression.getValue());
+            toReturn = Strings.CS.replace(toReturn, expression.getKey(), expression.getValue());
         }
         return toReturn;
     }

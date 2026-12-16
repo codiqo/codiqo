@@ -157,7 +157,7 @@ class ReviewAnswersTest {
         answers = ReviewAnswers.start(args, new NoopLog());
         answers.expect("ses_coordinator", AnswerTool.ANSWER, arguments -> arguments);
         Set<String> running = Sets.newConcurrentHashSet(List.of("ses_r1"));
-        answers.watchReviewers(sessionId -> running);
+        answers.watchReviewers(_ -> running);
 
         JsonNode turnedAway = call("ses_coordinator", "submit_answer", "{}");
         assertTrue(text(turnedAway).contains("[ses_r1] are still reviewing after " + SHORT_REVIEW), text(turnedAway));
@@ -288,7 +288,7 @@ class ReviewAnswersTest {
     /** a reader that fails on its own is Codiqo's failure: the review fails with it rather than the agent being told to retry */
     @Test
     void aReaderThatFailsOnItsOwnFailsTheReview() throws Exception {
-        answers.expect("ses_fork", AnswerTool.LABELS, arguments -> {
+        answers.expect("ses_fork", AnswerTool.LABELS, _ -> {
             throw new IllegalStateException("index out of date");
         });
 

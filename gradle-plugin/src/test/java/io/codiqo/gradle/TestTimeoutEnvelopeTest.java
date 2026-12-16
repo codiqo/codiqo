@@ -37,6 +37,6 @@ class TestTimeoutEnvelopeTest {
         assertEquals(RunArgs.PER_TEST_TIMEOUT_MAX, timeouts(ext).getPerTestTimeout());
     }
     private static RunArgs timeouts(CodiqoExtension ext) {
-        return GradleSettings.runArgs(GradleSettings.of(unset -> null, ext));
+        return GradleSettings.runArgs(GradleSettings.of(_ -> null, ext));
     }
 }

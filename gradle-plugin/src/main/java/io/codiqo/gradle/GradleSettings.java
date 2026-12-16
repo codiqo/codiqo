@@ -98,7 +98,7 @@ public class GradleSettings {
     /** read through the property's getter, which Gradle's decorated extension may override, never its field */
     private Optional<Object> extensionValue(CodiqoExtension ext, String setting) {
         String property = extensionProperty(setting);
-        return Optional.ofNullable(FieldUtils.getField(CodiqoExtension.class, property, true)).flatMap(field -> read(ext, "get" + StringUtils.capitalize(property)));
+        return Optional.ofNullable(FieldUtils.getField(CodiqoExtension.class, property, true)).flatMap(_ -> read(ext, "get" + StringUtils.capitalize(property)));
     }
     private Optional<Object> read(CodiqoExtension ext, String getter) {
         for (;;) {

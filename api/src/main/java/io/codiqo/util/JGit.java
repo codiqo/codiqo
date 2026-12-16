@@ -447,7 +447,7 @@ public class JGit {
                 try (RevWalk walk = new RevWalk(repo)) {
                     walk.markStart(walk.parseCommit(ref.getObjectId()));
                     for (RevCommit commit : walk) {
-                        List<String> branches = toReturn.computeIfAbsent(commit.getName(), k -> Lists.newArrayList());
+                        List<String> branches = toReturn.computeIfAbsent(commit.getName(), _ -> Lists.newArrayList());
                         if (BooleanUtils.negate(branches.contains(branchName))) {
                             branches.add(branchName);
                         }

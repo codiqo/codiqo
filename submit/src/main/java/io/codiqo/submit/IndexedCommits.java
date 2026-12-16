@@ -13,7 +13,7 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 @FunctionalInterface
 public interface IndexedCommits {
     /** a run that speaks to no server knows no indexed commit, so every merge is taken for a pull request */
-    IndexedCommits NONE = sha -> false;
+    IndexedCommits NONE = _ -> false;
 
     boolean contains(String sha) throws Exception;
 

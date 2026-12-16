@@ -84,7 +84,7 @@ public class Fetch implements Closeable {
             } finally {
                 http.connectionPool().evictAll();
                 if (Objects.nonNull(http.cache())) {
-                    try (okhttp3.Cache cache = http.cache()) {
+                    try (okhttp3.Cache _ = http.cache()) {
 
                     }
                 }
