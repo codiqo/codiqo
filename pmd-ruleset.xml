@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!--
+  The PMD categories the build checks, referred to as PMD documents it. Listed in the maven-pmd-plugin's <rulesets> instead,
+  each category is copied into target/pmd/rulesets, where PMD takes the copy for a ruleset of the project's own and warns in
+  every module about the deprecated aliases PMD itself keeps in it.
+-->
+<ruleset name="codiqo"
+    xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+    <description>The rules codiqo's own build checks</description>
+
+    <rule ref="category/java/bestpractices.xml" />
+    <rule ref="category/java/codestyle.xml" />
+    <rule ref="category/java/design.xml" />
+    <rule ref="category/java/errorprone.xml" />
+    <rule ref="category/java/performance.xml" />
+    <rule ref="category/java/multithreading.xml" />
+    <rule ref="category/java/security.xml" />
+</ruleset>
