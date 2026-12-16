@@ -76,6 +76,9 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final Range CLASS_START = new Range(new Position(0, 0), new Position(0, 0));
     /** the types the call hierarchy names, which are no member to look for: an enum can have a constant of its own name */
     private static final EnumSet<SymbolKind> TYPE_KINDS = EnumSet.of(SymbolKind.Class, SymbolKind.Interface, SymbolKind.Enum);
+    private static final EnumSet<SymbolKind> METHOD_KINDS = EnumSet.of(SymbolKind.Method, SymbolKind.Constructor);
+    /** an anonymous class is a number in a binary name, {@code Account$1}, and around a class inside it, {@code Account$1$Helper} */
+    private static final Pattern ANONYMOUS_CLASS = Pattern.compile("\\$\\d+(\\$|$)");
     private static final int DEFINITION_LINES_BEFORE = 3;
     /** enough for a method of ordinary length to show whole, and a type's header with its first members */
     private static final int DEFINITION_LINES_AFTER = 40;
@@ -92,6 +95,7 @@ public class JdtCodeNavigation implements CodeNavigation {
     private static final Pattern QUALIFIED_NAME = Pattern.compile(
             "(?:\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*+\\.)*+(?<name>\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*+)");
     private static final String NAME_GROUP = "name";
+    private static final String METHOD_REFERENCE = "::";
     private static final CharMatcher NAME_PART = CharMatcher.forPredicate(Character::isJavaIdentifierPart);
 
     private final Lsp4jQuery jdt;
@@ -121,6 +125,12 @@ public class JdtCodeNavigation implements CodeNavigation {
      * Only the call hierarchy items that are the symbol's own declaration are searched. jdt.ls answers a position that
      * holds no method, constructor or field (a local variable, a parameter, an interface) with the method that encloses
      * it, whose callers would be listed as the symbol's.
+     *
+     * <p>
+     * That nothing calls a symbol is an answer only for a method or a constructor asked about where it is declared (see
+     * {@link #findsItsCallers}). Asked about where it is used, that use itself is missing: jdt.ls leaves out a call of one of
+     * Object's methods on an interface, and one it cannot resolve exactly, as with an argument whose type is missing from
+     * the classpath. Nothing tells such a call apart when the method is asked about where it is declared.
      */
     private CodeAnswer callersOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
@@ -134,14 +144,40 @@ public class JdtCodeNavigation implements CodeNavigation {
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (CallHierarchyItem item : items) {
-            for (CallHierarchyIncomingCall call : searched(await(jdt.callHierarchyIncomingCalls(item)), path)) {
+            for (CallHierarchyIncomingCall call : searched(await(jdt.callHierarchyIncomingCalls(searchedFrom(at, symbol, item))), path)) {
                 CallHierarchyItem from = call.getFrom();
                 for (Range range : call.getFromRanges()) {
                     toReturn.add(reference(from.getUri(), range.getStart().getLine(), from.getName(), 0, 0, read));
                 }
             }
         }
-        return answer(at, toReturn);
+
+        boolean searchedWhole = BooleanUtils.and(new boolean[] { isDeclaration(at, declared), items.stream().allMatch(JdtCodeNavigation::findsItsCallers) });
+        if (BooleanUtils.or(new boolean[] { searchedWhole, CollectionUtils.isNotEmpty(toReturn) })) {
+            return answer(at, toReturn);
+        }
+
+        String advice = "find_references lists where a type or a field is used";
+        if (items.stream().allMatch(item -> METHOD_KINDS.contains(item.getKind()))) {
+            advice = "grep the repository for it instead";
+        }
+        throw new IllegalArgumentException("the language server finds no caller of `" + symbol + "` from line " + (at.getRange().getStart().getLine() + 1) + " of " + path
+                + ", where it can miss callers: " + advice);
+    }
+    /**
+     * What jdt.ls searches the callers of: it takes the member at the item's position, which is not always the item's. A
+     * library's class without sources has no positions, and Lombok places the getter it generates where the field's own
+     * declaration starts, so a member is searched from the name asked about, which resolves to it as well. A type is
+     * searched from its declaration, since from its name jdt.ls takes the code around it, and a library's is left to grep.
+     */
+    private CallHierarchyItem searchedFrom(Location at, String symbol, CallHierarchyItem item) throws IOException {
+        if (TYPE_KINDS.contains(item.getKind())) {
+            if (Strings.CS.startsWith(item.getUri(), LIBRARY_PREFIX)) {
+                throw declaredInALibrary(symbol, item.getUri());
+            }
+            return item;
+        }
+        return new CallHierarchyItem(item.getName(), item.getKind(), at.getUri(), at.getRange(), at.getRange());
     }
     /**
      * Only a symbol the repository declares is searched, and only the repository's own references are listed. jdt.ls
@@ -154,7 +190,7 @@ public class JdtCodeNavigation implements CodeNavigation {
         Location at = locate(path, line, symbol);
         for (Location declared : declarations(at, path, symbol)) {
             if (Strings.CS.startsWith(declared.getUri(), LIBRARY_PREFIX)) {
-                throw new IllegalArgumentException("`" + symbol + "` is declared in " + place(declared.getUri()) + ", not in the repository: grep the repository for its name instead");
+                throw declaredInALibrary(symbol, declared.getUri());
             }
         }
 
@@ -171,20 +207,31 @@ public class JdtCodeNavigation implements CodeNavigation {
      * Only the repository's own implementations are listed, the symbol's own declaration left out. jdt.ls also lists
      * every library class that implements a JDK or library type, hundreds for an interface such as Runnable, each of
      * which would be read through java/classFileContents, and it lists the declaration first when asked at a call to a
-     * concrete method, which implements nothing.
+     * concrete method, which implements nothing. It finds nothing at a method reference, so the declaration is asked then,
+     * where the repository has it; not first, since a getter Lombok generates is declared by its field, which nothing
+     * overrides.
      */
     private CodeAnswer implementationsOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         List<? extends Location> declared = declarations(at, path, symbol);
 
+        List<CodeReference> toReturn = implementationsFrom(at, declared, path);
+        for (Location declaration : declared) {
+            if (BooleanUtils.and(new boolean[] { toReturn.isEmpty(), Strings.CS.startsWith(declaration.getUri(), FILE_URI_PREFIX) })) {
+                toReturn.addAll(implementationsFrom(declaration, declared, path));
+            }
+        }
+        return answer(at, toReturn);
+    }
+    private List<CodeReference> implementationsFrom(Location from, List<? extends Location> declared, String path) throws IOException {
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
-        for (Location found : searched(await(jdt.implementation(at)), path)) {
+        for (Location found : searched(await(jdt.implementation(from)), path)) {
             if (BooleanUtils.and(new boolean[] { Strings.CS.startsWith(found.getUri(), FILE_URI_PREFIX), BooleanUtils.negate(isAnyOf(found, declared)) })) {
                 toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), StringUtils.EMPTY, 0, 0, read));
             }
         }
-        return answer(at, toReturn);
+        return toReturn;
     }
     /**
      * jdt.ls downloads a library's source jar when its code is first asked for, so the sources can arrive between two
@@ -308,7 +355,7 @@ public class JdtCodeNavigation implements CodeNavigation {
                 found = nearest(center, lines.size(), lookup);
             }
             if (found.isPresent()) {
-                return new Location(uri, found.get());
+                return new Location(uri, askedAt(found.get(), lines));
             }
 
             if (CollectionUtils.isNotEmpty(onLine)) {
@@ -366,6 +413,17 @@ public class JdtCodeNavigation implements CodeNavigation {
         }
         return FileUtils.readLines(Paths.get(URI.create(uri)).toFile(), StandardCharsets.UTF_8);
     }
+    /** whether the name asked about is the declared one; jdt.ls can write the work tree's path with its links resolved */
+    private boolean isDeclaration(Location at, List<? extends Location> declared) throws IOException {
+        for (Location declaration : declared) {
+            if (BooleanUtils.and(new boolean[] {
+                    place(declaration.getUri()).equals(place(at.getUri())),
+                    declaration.getRange().getStart().equals(at.getRange().getStart()) })) {
+                return true;
+            }
+        }
+        return false;
+    }
     /** a file relative to the work tree, or a library's class with the jar it comes from */
     private String place(String uri) throws IOException {
         if (Strings.CS.startsWith(uri, LIBRARY_PREFIX)) {
@@ -384,6 +442,9 @@ public class JdtCodeNavigation implements CodeNavigation {
             return FilenameUtils.separatorsToUnix(root.relativize(file).toString());
         }
         return file.toString();
+    }
+    private IllegalArgumentException declaredInALibrary(String symbol, String uri) throws IOException {
+        return new IllegalArgumentException("`" + symbol + "` is declared in " + place(uri) + ", not in the repository: grep the repository for its name instead");
     }
     /**
      * A question the agent stopped waiting for is cancelled in jdt.ls as well: left running, a search for the callers of
@@ -434,6 +495,18 @@ public class JdtCodeNavigation implements CodeNavigation {
                 .filter(range -> writtenBefore(range, lines, quote).filter(NAME_PART::matchesNoneOf).isPresent())
                 .min(Comparator.comparing(range -> writtenBefore(range, lines, quote).filter("."::equals).isPresent()));
     }
+    /**
+     * Where jdt.ls is asked about the name: at its start, except in a method reference, where that position, right after
+     * the {@code ::}, is answered with the method the reference implements ({@code Function.apply} for
+     * {@code map(Refs::own)}), and the name's end with the one it refers to.
+     */
+    private static Range askedAt(Range name, List<String> lines) {
+        Position start = name.getStart();
+        if (StringUtils.left(lines.get(start.getLine()), start.getCharacter()).endsWith(METHOD_REFERENCE)) {
+            return new Range(name.getEnd(), name.getEnd());
+        }
+        return name;
+    }
     /** the names on a line that are the one asked about */
     private static Stream<Range> named(List<Range> onLine, List<String> lines, String name) {
         return onLine.stream().filter(range -> name.equals(text(range, lines)));
@@ -455,6 +528,16 @@ public class JdtCodeNavigation implements CodeNavigation {
         return declared.stream().anyMatch(declaration -> BooleanUtils.and(new boolean[] {
                 declaration.getUri().equals(found.getUri()),
                 declaration.getRange().getStart().equals(found.getRange().getStart()) }));
+    }
+    /**
+     * Whether jdt.ls finds the callers of such an item at all. It searches one constructor for a class, finds no read of a
+     * field through the getter Lombok generates, and finds no call of a method of an anonymous class whose supertype has
+     * type arguments ({@code new SimpleFileVisitor<>() {...}}), or of a class inside one.
+     */
+    private static boolean findsItsCallers(CallHierarchyItem item) {
+        return BooleanUtils.and(new boolean[] {
+                METHOD_KINDS.contains(item.getKind()),
+                BooleanUtils.negate(ANONYMOUS_CLASS.matcher(StringUtils.defaultString(item.getDetail())).find()) });
     }
     private static String text(Range range, List<String> lines) {
         String line = lines.get(range.getStart().getLine());
