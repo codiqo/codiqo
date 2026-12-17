@@ -18,6 +18,7 @@ import io.codiqo.submit.outcome.AnalysedProject;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
+import lombok.ToString;
 import lombok.Value;
 
 /**
@@ -35,7 +36,7 @@ public final class FullAnalysis {
     private final AnalysedProject project;
     private final Consumer<SubmissionContext> projectModel;
     private final Consumer<SubmissionContext> summary;
-    private final OutputSerializer output;
+    private final Consumer<SubmissionContext> output;
 
     /**
      * Readies the work tree for the language servers while they load, and gives it back when closed: a commit's run sets
@@ -113,6 +114,7 @@ public final class FullAnalysis {
     /** the assembled submission, written to the output and not yet sent */
     @Value
     public static final class Analysed implements Result {
+        @ToString.Exclude
         SubmissionContext context;
     }
 
