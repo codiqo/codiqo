@@ -58,17 +58,6 @@ public class Fetch implements Closeable {
         ok.dispatcher(dispatcher);
         this.http = ok.build();
     }
-    /**
-     * The language-server archive the run resolved. Codiqo's mirrored build is checked against its digest before it
-     * enters the cache: codiqo serves it from a release of its own, and a damaged or replaced file there must never run.
-     */
-    public Path downloadJdtls(LogFactory logFactory, RunArgs args) throws IOException {
-        Optional<String> sha256 = args.jdtlsArchiveSha256();
-        if (sha256.isPresent()) {
-            return download(logFactory, args.jdtlsArchiveUrl(), sha256.get());
-        }
-        return download(logFactory, args.jdtlsArchiveUrl());
-    }
     public Path download(LogFactory logFactory, URL url) throws IOException {
         return transfer(logFactory, url, Optional.empty());
     }

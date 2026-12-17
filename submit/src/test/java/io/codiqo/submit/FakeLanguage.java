@@ -73,6 +73,8 @@ class FakeLanguage implements LanguageSupport {
     @Override
     public void requireRuntime(RunArgs args) {}
     @Override
+    public void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) {}
+    @Override
     public LanguageSpec analysis(LogFactory logFactory, RunArgs args, Fetch fetch) {
         return new Spec();
     }
