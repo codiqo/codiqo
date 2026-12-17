@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 
@@ -135,11 +136,17 @@ public final class OpenCodeAnswerServer implements AutoCloseable {
     }
     private ObjectNode call(JsonNode id, JsonNode params) {
         String name = params.path("name").asString();
-        if (offered.contains(name)) {
-            Optional<String> caller = Optional.of(params.path("_meta").path(SESSION_META).asString()).filter(StringUtils::isNotBlank);
-            if (caller.isEmpty()) {
-                log.warn("opencode: a call to %s names no session in _meta[%s], so the OpenCode in use does not say who calls", calledName(name), SESSION_META);
-            }
+        Optional<String> caller = Optional.of(params.path("_meta").path(SESSION_META).asString()).filter(StringUtils::isNotBlank);
+        if (caller.isEmpty()) {
+            log.warn("opencode: a call to %s names no session in _meta[%s], so the OpenCode in use does not say who calls", calledName(name), SESSION_META);
+        }
+
+        /**
+         * A call that names no session fails the review whatever tool it names, an unlisted one included: it shows that
+         * the OpenCode in use never says who calls, so no answer of this review can be matched to its session. Turned
+         * away first as an unknown tool, such a call would leave the review running until a listed tool is called.
+         */
+        if (BooleanUtils.or(new boolean[] { offered.contains(name), caller.isEmpty() })) {
             ReviewAnswers.Reply reply = answers.call(caller, name, params.path("arguments"));
             ObjectNode result = mapper.createObjectNode();
             result.putArray("content").addObject().put("type", "text").put("text", reply.getText());

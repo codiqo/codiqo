@@ -104,6 +104,15 @@ class OpenCodeAnswerServerTest {
         assertTrue(text(result).contains("a call to codiqo_submit_review named no calling session"), text(result));
         assertTrue(answers.state("ses_r1").getUnreadable().isPresent());
     }
+    /** the missing session shows the runtime never says who calls, whichever tool the call names */
+    @Test
+    void aCallThatNamesNoSessionIsRefusedEvenForAnUnlistedTool() throws Exception {
+        JsonNode result = call(Optional.empty(), "find_callers", "{}").path("result");
+
+        assertTrue(result.path("isError").asBoolean(), result.toString());
+        assertTrue(text(result).contains("a call to codiqo_find_callers named no calling session"), text(result));
+        assertTrue(answers.state("ses_r1").getUnreadable().isPresent());
+    }
     /** a tool the server does not list is an error of the protocol, which leaves every answer readable */
     @Test
     void anUnlistedToolIsAnInvalidCall() throws Exception {
