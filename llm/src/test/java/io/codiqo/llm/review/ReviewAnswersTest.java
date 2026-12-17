@@ -102,7 +102,7 @@ class ReviewAnswersTest {
         assertFalse(first.path("isError").asBoolean(), first.toString());
         assertTrue(text(second).contains("already accepted"), second.toString());
         assertEquals(List.of("adds a cancel endpoint"), answers.accepted("ses_r1", LocalReviewer.ReviewerAnswer.class).orElseThrow().getParsed().getObservations());
-        assertEquals(Optional.empty(), answers.refusal("ses_r1"));
+        assertEquals(Optional.empty(), answers.state("ses_r1").getRefusal());
     }
     /**
      * Reviews submitted at the same moment are each taken without waiting on another session's: a check that locked the
@@ -173,12 +173,12 @@ class ReviewAnswersTest {
         JsonNode refused = call("ses_fork", "submit_labels", "{\"labels\":[]}");
         assertTrue(refused.path("isError").asBoolean(), refused.toString());
         assertTrue(text(refused).contains("not labelled: [U1]") && text(refused).contains("call codiqo_submit_labels again"), text(refused));
-        assertEquals(Optional.of("not labelled: [U1]"), answers.refusal("ses_fork"));
+        assertEquals(Optional.of("not labelled: [U1]"), answers.state("ses_fork").getRefusal());
 
         JsonNode corrected = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
         assertFalse(corrected.path("isError").asBoolean(), corrected.toString());
         assertEquals("U1", answers.accepted("ses_fork", UnitLabels.class).orElseThrow().getParsed().getLabels().getFirst().getId());
-        assertEquals(Optional.empty(), answers.refusal("ses_fork"), "an answer that was accepted in the end is not a refused one");
+        assertEquals(Optional.empty(), answers.state("ses_fork").getRefusal(), "an answer that was accepted in the end is not a refused one");
     }
     /** an agent that keeps sending a wrong answer gets the configured calls, and its answer stays refused after them */
     @Test
@@ -192,7 +192,7 @@ class ReviewAnswersTest {
         assertTrue(text(last).contains("That was the last call read"), text(last));
         assertTrue(late.path("isError").asBoolean() && text(late).contains("refused 2 times"), text(late));
         assertEquals(Optional.empty(), answers.accepted("ses_fork", UnitLabels.class));
-        assertEquals(Optional.of("not labelled: [U1]"), answers.refusal("ses_fork"));
+        assertEquals(Optional.of("not labelled: [U1]"), answers.state("ses_fork").getRefusal());
     }
     /** what Jackson cannot read is named by the answer's own path, never by the Java classes the path runs through */
     @Test
@@ -234,14 +234,14 @@ class ReviewAnswersTest {
         assertTrue(text(unread).contains("submitted reviews you have not read"), text(unread));
         assertTrue(text(stillUnread).contains("submitted reviews you have not read"), "the labels alone are not the reviews");
         assertFalse(read.path("isError").asBoolean(), read.toString());
-        assertEquals(Optional.empty(), answers.refusal("ses_coordinator"), "neither turned-away call counts as a refused answer");
+        assertEquals(Optional.empty(), answers.state("ses_coordinator").getRefusal(), "neither turned-away call counts as a refused answer");
     }
     @Test
     void argumentsThatAreNotAnObjectAreRefused() {
         JsonNode refused = answers.answerCall("ses_r1", "submit_review", mapper.getNodeFactory().stringNode(REVIEW));
 
         assertTrue(text(refused).startsWith("Refused: the arguments are not a JSON object"), text(refused));
-        assertEquals(Optional.of("the arguments are not a JSON object"), answers.refusal("ses_r1"));
+        assertEquals(Optional.of("the arguments are not a JSON object"), answers.state("ses_r1").getRefusal());
     }
     /** the coordinator calling a fork's tool during its own review is turned away without any answer being touched */
     @Test
@@ -249,7 +249,7 @@ class ReviewAnswersTest {
         JsonNode refused = call("ses_unknown", "submit_labels", "{\"labels\":[]}");
 
         assertTrue(refused.path("isError").asBoolean() && text(refused).contains("nobody asked this session"), refused.toString());
-        assertEquals(Optional.empty(), answers.refusal("ses_unknown"));
+        assertEquals(Optional.empty(), answers.state("ses_unknown").getRefusal());
     }
     /**
      * The coordinator reads the reviews from the server, since a subagent's reply text is only the end of its turn: each
@@ -276,8 +276,9 @@ class ReviewAnswersTest {
         params.set("arguments", mapper.readTree(REVIEW));
 
         assertTrue(rpc("tools/call", params).path("error").path("message").asString().contains("named no calling session"));
-        IllegalStateException err = assertThrows(IllegalStateException.class, () -> answers.accepted("ses_r1", LocalReviewer.ReviewerAnswer.class));
+        IllegalStateException err = answers.state("ses_r1").getUnreadable().orElseThrow();
         assertTrue(err.getMessage().contains("no answer can be matched to its session"), err.getMessage());
+        assertEquals(err.getMessage(), assertThrows(IllegalStateException.class, () -> answers.accepted("ses_r1", LocalReviewer.ReviewerAnswer.class)).getMessage());
     }
     @Test
     void aNotificationIsTakenWithoutAnAnswer() throws Exception {
@@ -295,8 +296,10 @@ class ReviewAnswersTest {
         JsonNode failed = call("ses_fork", "submit_labels", "{\"labels\":[]}");
 
         assertTrue(text(failed).contains("error on Codiqo's side"), text(failed));
-        IllegalStateException err = assertThrows(IllegalStateException.class, () -> answers.accepted("ses_fork", UnitLabels.class));
+        IllegalStateException err = answers.state("ses_fork").getUnreadable().orElseThrow();
         assertEquals("index out of date", err.getCause().getMessage());
+        assertEquals("index out of date", assertThrows(IllegalStateException.class, () -> answers.accepted("ses_fork", UnitLabels.class)).getCause().getMessage(),
+                "an unreadable answer is not one the session never gave");
     }
     @Test
     void theNavigationToolsAreListedWhenTheReviewHasANavigation() throws Exception {

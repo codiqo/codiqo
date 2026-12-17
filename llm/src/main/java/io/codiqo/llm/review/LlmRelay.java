@@ -35,6 +35,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.lang3.time.DateUtils;
+import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -42,6 +43,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ConcurrentHashMultiset;
+import com.google.common.collect.ImmutableMultiset;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Multiset;
 import com.openai.core.JsonMissing;
@@ -178,7 +180,26 @@ public final class LlmRelay implements AutoCloseable {
      * timed out while the provider answered 429 for an hour says only "timeout" on its own.
      */
     public Optional<String> providerErrors() {
-        List<String> counts = providerErrors.entrySet().stream()
+        return summary(ImmutableMultiset.copyOf(providerErrors));
+    }
+    /**
+     * The provider's failures so far: any failed answer but a {@link #REFUSED_REQUESTS refused request}, the relay's own
+     * 502 and 504 for an end point that could not be reached, did not answer in time or cut its answer short included,
+     * with the summary of every failed answer ({@link #providerErrors()}). Both are read from one copy of the counts,
+     * since parallel reviewers keep relaying while it is taken: read twice, the summary could name a failure the count
+     * left out. Parallel reviewers share the relay, so a count cannot say which call failed: {@link ReviewSettlement}
+     * settles an answer in the wrong shape as the commit's failure before it reads one.
+     */
+    public ProviderCount providerCount() {
+        Multiset<Integer> errors = ImmutableMultiset.copyOf(providerErrors);
+        return new ProviderCount(errors.stream().filter(not(REFUSED_REQUESTS::contains)).count(), summary(errors));
+    }
+    @Override
+    public void close() {
+        loopback.close();
+    }
+    private Optional<String> summary(Multiset<Integer> errors) {
+        List<String> counts = errors.entrySet().stream()
                 .sorted(Comparator.comparing(Multiset.Entry::getElement))
                 .map(entry -> entry.getElement() + StringUtils.SPACE + (entry.getCount() == 1 ? "once" : entry.getCount() + " times"))
                 .toList();
@@ -197,27 +218,6 @@ public final class LlmRelay implements AutoCloseable {
             toReturn = Optional.of(summary);
         }
         return toReturn;
-    }
-    /**
-     * Whether the provider failed during the review: any failed answer but a {@link #REFUSED_REQUESTS refused request},
-     * the relay's own 502 and 504 for an end point that could not be reached, did not answer in time or cut its answer
-     * short included. Parallel reviewers share the relay, so this cannot say which call failed: LocalReviewer settles an
-     * answer in the wrong shape as the commit's failure before it asks here.
-     */
-    public boolean providerFailed() {
-        return providerFailures() > 0;
-    }
-    /**
-     * How many of the end point's answers so far were the provider's failures, as {@link #providerFailed()} counts them.
-     * A step of the review that runs after others reads it before and after its own turn, so a failure the provider had
-     * during an earlier step does not make the step's own lost answer the provider's.
-     */
-    public long providerFailures() {
-        return providerErrors.stream().filter(not(REFUSED_REQUESTS::contains)).count();
-    }
-    @Override
-    public void close() {
-        loopback.close();
     }
     private void relay(HttpExchange exchange) throws IOException {
         try (exchange) {
@@ -518,6 +518,30 @@ public final class LlmRelay implements AutoCloseable {
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
+        }
+    }
+
+    /**
+     * The provider's failures the relay had counted at one moment, with its summary of every failed answer until then. A
+     * step of the review that runs after others takes one before and one after its own turn, so a failure the provider
+     * had during an earlier step does not make the step's own lost answer the provider's.
+     */
+    public static final class ProviderCount extends ImmutablePair<Long, Optional<String>> {
+        /** the count of a relay that has relayed nothing yet, against which a count over the whole review is read */
+        public static final ProviderCount NONE = new ProviderCount(0, Optional.empty());
+
+        public ProviderCount(long failures, Optional<String> errors) {
+            super(failures, errors);
+        }
+        public long getFailures() {
+            return getLeft();
+        }
+        public Optional<String> getErrors() {
+            return getRight();
+        }
+        /** whether the provider failed after the earlier count was taken */
+        public boolean failedSince(ProviderCount earlier) {
+            return getFailures() > earlier.getFailures();
         }
     }
 }

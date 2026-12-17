@@ -149,40 +149,23 @@ public class LocalReviewer {
             return ReviewVerdict.unexpected(err, Optional.empty());
         }
     }
-    /**
-     * The verdict on this reviewer's review when its caller stopped waiting for it, settled as a turn that did not end in
-     * time is ({@link ReviewVerdict#unanswered}) by what the relay has counted so far, once the agents were prompted.
-     */
+    /** the verdict on this reviewer's review when its caller stopped waiting for it ({@link ReviewSettlement#abandoned}) */
     public ReviewVerdict timedOut(Exception err) {
-        Optional<LlmRelay> relay = Optional.ofNullable(promptedRelay.get());
-        if (relay.isPresent()) {
-            return ReviewVerdict.unanswered(err, relay.get().providerFailed(), relay.get().providerErrors());
-        }
-        return new ReviewVerdict.CodiqoFailure(err);
+        return ReviewSettlement.abandoned(err, Optional.ofNullable(promptedRelay.get()).map(LlmRelay::providerCount));
     }
     /**
-     * Prompts the session once and settles its turn: empty when it answered through its tool, else the verdict its
-     * failure makes ({@link #failureOf}). A turn that did not end within the review timeout and a session cut off
-     * without an answer, at its step cap for one, end the review unanswered ({@link ReviewVerdict#unanswered}), decided
-     * by the provider's failures during this turn alone. The labelling and triage turns run one after another, after the
-     * coordinator's: counted over the whole review, a single 503 OpenCode retried during the coordinator's turn would make
-     * a labelling turn cut off at its step cap the provider's failure, a halt that comes back on every resume when the
-     * commit's units are what ran the turn to its cap. The coordinator's turn, during which the reviewers run, spans the
-     * whole review up to it.
+     * Prompts the session once and settles its turn ({@link ReviewSettlement#turn}): empty when it answered through its
+     * tool. The relay's count is taken before the prompt and after the turn, so the turn is settled by the provider's
+     * failures during it alone.
      */
-    @VisibleForTesting
-    public Optional<ReviewVerdict> ask(ReviewSessions sessions, ReviewAnswers answers, LlmRelay relay, String sessionId, String prompt, AnswerTool tool) throws IOException {
-        long failuresBefore = relay.providerFailures();
+    private Optional<ReviewVerdict> ask(ReviewSessions sessions, ReviewAnswers answers, LlmRelay relay, String sessionId, String prompt, AnswerTool tool) throws IOException {
+        LlmRelay.ProviderCount before = relay.providerCount();
         sessions.prompt(sessionId, prompt);
         promptedRelay.compareAndSet(null, relay);
-        if (sessions.awaitTurn(sessionId, () -> settled(answers, sessionId))) {
-            Optional<ReviewVerdict> toReturn = failureOf(sessions, answers, relay, sessionId, tool);
-            if (toReturn.isEmpty() && answers.accepted(sessionId, Object.class).isEmpty()) {
-                toReturn = Optional.of(unansweredTurn("session " + sessionId + " was cut off before it called " + tool.getOpenCodeName() + ", so it gave no answer", relay, failuresBefore));
-            }
-            return toReturn;
+        if (sessions.awaitTurn(sessionId, () -> answers.state(sessionId).isFinal())) {
+            return ReviewSettlement.turn(session(sessions, answers, sessionId), tool, before, relay.providerCount());
         }
-        return Optional.of(unansweredTurn("session " + sessionId + " did not end its turn within " + args.getReviewTimeout(), relay, failuresBefore));
+        return Optional.of(ReviewSettlement.outOfTime(sessionId, args.getReviewTimeout(), before, relay.providerCount()));
     }
     private ReviewTarget target(Path directory, String commit) throws IOException {
         try (Repository repository = new FileRepositoryBuilder().findGitDir(directory.toFile()).setMustExist(true).build()) {
@@ -287,7 +270,7 @@ public class LocalReviewer {
                     .filter(session -> OpenCodeReviewConfig.REVIEWER.equals(session.getAgent()))
                     .map(SessionUsage::getSessionId)
                     .toList();
-            failed = settleReviewers(sessions, answers, relay, reviewerIds);
+            failed = ReviewSettlement.reviewers(reviewerIds.stream().map(reviewerId -> session(sessions, answers, reviewerId)).toList(), relay.providerCount());
             if (failed.isPresent()) {
                 return failed.get();
             }
@@ -425,7 +408,7 @@ public class LocalReviewer {
             throw new IOException("the build's " + what + " never arrived", err);
         }
     }
-    /** the reviewers' answers, every one of them accepted ({@link #settleReviewers}) */
+    /** the reviewers' answers, every one of them accepted ({@link ReviewSettlement#reviewers}) */
     private ReviewerAnswers reviewerAnswers(ReviewAnswers answers, List<String> reviewerIds) {
         Map<Pair<String, String>, LlmScoringResponse.CodeBlockCategoryView> labels = Maps.newLinkedHashMap();
         /** the coordinator is told not to repeat them, so the reviewers' own answers are the only place they exist */
@@ -519,138 +502,17 @@ public class LocalReviewer {
                 args, OpenCodeReviewConfig.build(args, model, answers, conventionGuidance, namingRules, tags, navigation), workTree, log);
     }
     /**
-     * Why a session gave no answer through its tool, settled in this order. An accepted answer stands whatever the turn
-     * did after it: the agent's closing sentence is one more call to the model, and a provider error on that call loses
-     * nothing. Without one, a turn OpenCode ended with an error fails with that error, a refused call before it included,
-     * since the agent never got to correct it; OpenCode retries a provider error itself before it gives a turn up, so the
-     * error is final ({@code provider.invalid-output}, {@code provider.transport}), and the provider's unless the
-     * commit caused it ({@link TurnEnd.Failed#isCausedByTheCommit}). A refused answer is the commit's failure, and so is a turn the
-     * model ended on its own without the call: the prose-only answers that failed reviews before answers were tool
-     * calls. Empty when the session answered, and when it was cut off without either, at its step cap for one, which
-     * its caller settles.
-     */
-    private static Optional<ReviewVerdict> failureOf(ReviewSessions sessions, ReviewAnswers answers, LlmRelay relay, String sessionId, AnswerTool tool) throws IOException {
-        boolean answered;
-        try {
-            answered = answers.accepted(sessionId, Object.class).isPresent();
-        } catch (IllegalStateException err) {
-            /**
-             * The answer could not be read on Codiqo's side: a reader failed on its own, or OpenCode named no calling
-             * session, so no answer could be matched to its session. It fails the same way on every later run, so it is
-             * the commit's failure whatever the provider did: decided by whether the relay counted a provider error
-             * during the review, one retried 429 turned it into a project halt that came back on every resume.
-             */
-            return Optional.of(ReviewVerdict.commitFailure(new IOException(err.getMessage(), err), relay.providerErrors()));
-        }
-        if (answered) {
-            return Optional.empty();
-        }
-
-        return switch (sessions.lastTurn(sessionId)) {
-            case TurnEnd.Failed turnError -> {
-                IOException err = new IOException("session " + sessionId + " ended its turn with " + turnError.getType() + ": " + turnError.getMessage());
-                if (turnError.isCausedByTheCommit()) {
-                    yield Optional.of(ReviewVerdict.commitFailure(err, relay.providerErrors()));
-                }
-                yield Optional.of(ReviewVerdict.providerFailure(err, relay.providerErrors()));
-            }
-            case TurnEnd.Ending ending -> uncounted(answers, relay, sessionId).or(() -> refusalOf(answers, relay, sessionId, tool)).or(() -> switch (ending) {
-                case STOPPED_ON_ITS_OWN -> Optional.of(ReviewVerdict.commitFailure(
-                        new IOException("session " + sessionId + " ended its turn without calling " + tool.getOpenCodeName() + ", so it gave no answer"),
-                        relay.providerErrors()));
-                case CUT_OFF -> Optional.empty();
-            });
-        };
-    }
-    /**
-     * A session whose turn ended without an answer after its last answer call was turned away because OpenCode could not
-     * say whether its subagents were still reviewing: it failed on Codiqo's side of the review, since the answer the agent
-     * gave was never read, whether the turn then stopped or was cut off at its step cap. Without this, a turn the agent
-     * ended on its own after that refusal would be the commit's failure and exclude the commit. A turn that ended with an
-     * error is settled by that error instead, which names a failing provider, and one that ran out of time is unanswered
-     * as any other: the refusal did not end it. Empty for every other session, which its answer or a refusal settles.
-     */
-    private static Optional<ReviewVerdict> uncounted(ReviewAnswers answers, LlmRelay relay, String sessionId) {
-        if (settled(answers, sessionId)) {
-            return Optional.empty();
-        }
-        return answers.reviewerCountFailure(sessionId).<ReviewVerdict>map(failed -> new ReviewVerdict.CodiqoFailure(new IOException("session " + sessionId
-                + "'s answer was turned away because OpenCode could not say whether its subagents were still reviewing", failed), relay.providerErrors()));
-    }
-    /**
-     * Only the coordinator's answer carries bugs, so a review with bugs submitted after it would have them left out without
-     * a word: the review fails on what the commit's agents did instead. Such a review comes from a subagent started in the
-     * same response as the answer, from one a later run of the coordinator started after it was woken once more, or from
-     * one a labelling or triage fork started, which runs with the coordinator's permissions; it is checked once the
-     * coordinator's turn ended and again after the forks' turns. A late review without bugs loses nothing the review
-     * reads: a reviewer of the coordinator still has its labels and observations collected with the others.
+     * The reviews with bugs submitted after the coordinator's answer, which the answer, the one carrier of the review's
+     * bugs, left out ({@link ReviewSettlement#lateReviews}).
      */
     private static Optional<ReviewVerdict> lateReviews(ReviewAnswers answers, LlmRelay relay, String sessionId) {
-        long late = answers.reviewsAfterAnswer(sessionId).stream()
+        long withBugs = answers.reviewsAfterAnswer(sessionId).stream()
                 .filter(review -> AnswerTool.SEVERITIES.stream().anyMatch(severity -> review.path(severity).size() > 0))
                 .count();
-        if (late > 0) {
-            return Optional.of(ReviewVerdict.commitFailure(new IOException(late + " reviewer reviews with bugs were submitted after the coordinator's answer, "
-                    + "so their bugs were not merged"), relay.providerErrors()));
-        }
-        return Optional.empty();
+        return ReviewSettlement.lateReviews(withBugs, relay.providerCount());
     }
-    /**
-     * Whether the session's answer was taken, or could not be read on Codiqo's side: once nothing of the turn runs, waiting
-     * longer changes neither, and {@link #failureOf} settles both.
-     */
-    private static boolean settled(ReviewAnswers answers, String sessionId) {
-        try {
-            return answers.accepted(sessionId, Object.class).isPresent();
-        } catch (IllegalStateException err) {
-            return true;
-        }
-    }
-    /** a refused answer, which the agent never corrected within its turn, is the commit's failure */
-    private static Optional<ReviewVerdict> refusalOf(ReviewAnswers answers, LlmRelay relay, String sessionId, AnswerTool tool) {
-        return answers.refusal(sessionId).map(refused -> ReviewVerdict.commitFailure(
-                new IOException("session " + sessionId + "'s " + tool.getOpenCodeName() + " answer was refused: " + refused),
-                relay.providerErrors()));
-    }
-    /**
-     * A turn that gave no answer, the provider's failure only when the relay counted one during this turn: a failure
-     * OpenCode retried during an earlier turn says nothing of why this one lost its answer.
-     */
-    private static ReviewVerdict unansweredTurn(String why, LlmRelay relay, long failuresBefore) {
-        return ReviewVerdict.unanswered(new IOException(why), relay.providerFailures() > failuresBefore, relay.providerErrors());
-    }
-    /**
-     * Settles every reviewer's session: empty when each gave its answer. A coordinator that started no reviewer reviewed
-     * nothing of the commit, which is the commit's failure; reviewers cut off without an answer left their areas
-     * unreviewed ({@link ReviewVerdict#unanswered}). Reviewers that failed differently settle the review as the
-     * provider's failure when one of them failed on the provider, whatever order OpenCode lists them in: the halt is
-     * reported and the commit reviewed again on resume, where an exclusion would leave it unscored over a review the
-     * provider broke.
-     */
-    private static Optional<ReviewVerdict> settleReviewers(ReviewSessions sessions, ReviewAnswers answers, LlmRelay relay, List<String> reviewerIds) throws IOException {
-        if (reviewerIds.isEmpty()) {
-            return Optional.of(ReviewVerdict.commitFailure(new IOException("the coordinator started no reviewer, so nothing of the commit was reviewed"), relay.providerErrors()));
-        }
-
-        List<ReviewVerdict> failures = Lists.newArrayList();
-        List<String> unanswered = Lists.newArrayList();
-        for (String reviewerId : reviewerIds) {
-            Optional<ReviewVerdict> failed = failureOf(sessions, answers, relay, reviewerId, AnswerTool.REVIEW);
-            failed.ifPresent(failures::add);
-            if (BooleanUtils.and(new boolean[] { failed.isEmpty(), answers.accepted(reviewerId, ReviewerAnswer.class).isEmpty() })) {
-                unanswered.add(reviewerId);
-            }
-        }
-        if (CollectionUtils.isNotEmpty(unanswered)) {
-            failures.add(ReviewVerdict.unanswered(
-                    new IOException(unanswered.size() + " of " + reviewerIds.size() + " reviewer sessions ended without an answer, so their areas went unreviewed: " + unanswered),
-                    relay.providerFailed(),
-                    relay.providerErrors()));
-        }
-        return failures.stream()
-                .filter(ReviewVerdict.ProviderFailure.class::isInstance)
-                .findFirst()
-                .or(() -> failures.stream().findFirst());
+    private static ReviewSettlement.Session session(ReviewSessions sessions, ReviewAnswers answers, String sessionId) {
+        return new ReviewSettlement.Session(sessionId, answers.state(sessionId), () -> sessions.lastTurn(sessionId));
     }
     @Value
     public static class ReviewerAnswers {

@@ -54,6 +54,11 @@ One agent's conversation within a local review: the coordinator's, a reviewer's,
 its turns ends answered, with an error, stopped on its own, cut off, or out of time.
 _Avoid_: OpenCode session, chat
 
+**Settlement**:
+How what a review session left behind (how its turn ended, its answer, the provider failures counted while it ran)
+becomes a review verdict.
+_Avoid_: verdict mapping, failure classification
+
 ## Runs
 
 **Setting**:
