@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.function.Function;
 
 import javax.inject.Inject;
 
@@ -46,7 +45,7 @@ import io.codiqo.submit.SourceHiding;
 import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 
-public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Function<Artifact, Collection<File>> {
+public abstract class AbstractAnalyzeMojo extends AbstractMojo {
     private static final String JAR_EXTENSION = "jar";
 
     private static final String LOMBOK_GROUP_ID = "org.projectlombok";
@@ -58,8 +57,8 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
      */
     private static final String CODIQO_BUILD_DIRECTORY = "codiqo";
 
-    /** the extensions the fork of a commit build loads, resolved before the goal runs */
-    protected MavenFork.Extensions forkExtensions;
+    /** the plugin's own codiqo.versions, which name the versions of the artifacts a goal resolves */
+    protected final Properties versions = new Properties();
 
     @Inject
     private RuntimeInformation runtimeInformation;
@@ -91,17 +90,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
 
     @Parameter(property = "codiqo.jdtlsJavaHome")
     private File jdtlsJavaHome;
-
-    @Parameter(property = "codiqo.mavenHome")
-    private File mavenHome;
-
-    /**
-     * MAVEN_OPTS for the forked per-commit build. Unset, the fork inherits this JVM's MAVEN_OPTS, so the analysis heap
-     * and the build heap move together; set it when they need different sizes, as on a reactor whose analysis needs
-     * more heap than its build. It replaces the inherited value whole, so repeat any -D the project's build relies on.
-     */
-    @Parameter(property = "codiqo.forkMavenOpts")
-    protected String forkMavenOpts;
 
     @Parameter(property = "codiqo.preferYaml", defaultValue = "true")
     protected boolean preferYaml;
@@ -164,13 +152,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
     @Parameter(property = "codiqo.failOnUninstrumentedModule")
     private Boolean failOnUninstrumentedModule;
 
-    /** overrides RunArgs.testFailureHoldShare when set; 1 or more turns the check off for a project whose tests need what CI lacks */
-    @Parameter(property = "codiqo.testFailureHoldShare")
-    private Double testFailureHoldShare;
-
-    @Parameter(property = "codiqo.testFailureHoldMinTests")
-    private Integer testFailureHoldMinTests;
-
     @Parameter(property = "codiqo.ignoreCpd")
     private Boolean ignoreCpd;
 
@@ -188,9 +169,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
 
     @Parameter(property = "codiqo.failOnJdtlsError")
     private Boolean failOnJdtlsError;
-
-    @Parameter(property = "codiqo.skipOnBuildFailure")
-    private Boolean skipOnBuildFailure;
 
     /**
      * Hidden-source mode: nothing sent to Codiqo carries source code, and identifiers are hashed with
@@ -250,12 +228,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
     /** where the review's trace of every session and tool call goes */
     @Parameter(property = "codiqo.review.traceDirectory")
     private File reviewTraceDirectory;
-
-    @Parameter(property = "codiqo.excludeRevertedCommits")
-    private Boolean excludeRevertedCommits;
-
-    @Parameter(property = "codiqo.buildErrorCaptureLimit")
-    private Integer buildErrorCaptureLimit;
 
     @Parameter(property = "codiqo.pmdMinPriority")
     private String pmdMinPriority;
@@ -325,9 +297,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
     @Parameter(property = "codiqo.driverScoreCapDryRun")
     private Boolean driverScoreCapDryRun;
 
-    @Parameter(property = "codiqo.timeMachineEnabled")
-    private Boolean timeMachineEnabled;
-
     @Parameter(property = "codiqo.moveDetectionEnabled")
     private Boolean moveDetectionEnabled;
 
@@ -336,9 +305,9 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
 
     @Parameter(property = "codiqo.movedLineCoefficient")
     private Double movedLineCoefficient;
-    @Override
+
     @SuppressWarnings("deprecation")
-    public final Collection<File> apply(Artifact artifact) {
+    protected final Collection<File> resolve(Artifact artifact) {
         for (;;) {
             try {
                 /**
@@ -377,12 +346,10 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo implements Functi
             if (Objects.isNull(stream)) {
                 throw new MojoExecutionException("resource not found on plugin classpath: codiqo.versions");
             }
-            Properties versions = new Properties();
             versions.load(stream);
             if (args.isJdtLombokAgent()) {
-                args.getAgents().addAll(apply(new DefaultArtifact(LOMBOK_GROUP_ID, LOMBOK_ARTIFACT_ID, JAR_EXTENSION, requiredVersion(versions, "lombok.version"))));
+                args.getAgents().addAll(resolve(new DefaultArtifact(LOMBOK_GROUP_ID, LOMBOK_ARTIFACT_ID, JAR_EXTENSION, requiredVersion(versions, "lombok.version"))));
             }
-            forkExtensions = MavenFork.Extensions.resolve(this, versions, args, getLog());
         } catch (IOException err) {
             throw new MojoExecutionException(err);
         }

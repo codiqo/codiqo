@@ -14,6 +14,11 @@ _Avoid_: commit result, commit status
 Whose failure a commit's build is, when it failed: the author's, the environment's, a timeout, or Codiqo's own.
 _Avoid_: build result, build status
 
+**Maven fork**:
+The separate Maven process a commit is built in, run twice: a compile run, then a test run, each at the snapshot time
+the time-machine ladder settled on.
+_Avoid_: child build, sub-build
+
 **Full analysis**:
 The analysis of a commit's code once its build passed, or of the uncommitted changes, from loading the language servers
 to the submission it writes. It ends in a submission, or in an exclusion found in the commit's diff.

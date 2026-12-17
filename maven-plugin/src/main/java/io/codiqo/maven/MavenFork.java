@@ -48,18 +48,13 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.commons.lang3.mutable.MutableObject;
 import org.apache.commons.lang3.time.StopWatch;
-import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.maven.artifact.ArtifactUtils;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.Log;
-import org.apache.maven.project.ProjectBuilder;
-import org.apache.maven.project.ProjectBuildingRequest;
-import org.apache.maven.project.ProjectBuildingResult;
 import org.apache.maven.settings.Settings;
 import org.apache.maven.settings.io.xpp3.SettingsXpp3Writer;
 import org.apache.maven.shared.invoker.DefaultInvocationRequest;
-import org.apache.maven.shared.invoker.DefaultInvoker;
 import org.apache.maven.shared.invoker.InvocationOutputHandler;
 import org.apache.maven.shared.invoker.InvocationRequest;
 import org.apache.maven.shared.invoker.InvocationResult;
@@ -78,19 +73,22 @@ import com.google.common.collect.Sets;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.testing.TestRecords;
+import io.codiqo.api.testing.TestRun;
+import io.codiqo.api.testing.TestRuns;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.maven.coverage.CoverageInjectorConfig;
 import io.codiqo.maven.eventspy.BuildFailureConfig;
 import io.codiqo.maven.eventspy.BuildProgressConfig;
 import io.codiqo.maven.eventspy.CompileReport;
 import io.codiqo.maven.logging.MavenLogFactory;
+import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.maven.surefire.SurefireInjectorConfig;
 import io.codiqo.maven.timemachine.TimeMachineConfig;
 import io.codiqo.submit.CommitBuildFailedException;
 import io.codiqo.submit.outcome.BuildFailureClassifier;
+import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.util.ProgressStage;
-import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -102,7 +100,7 @@ import lombok.Value;
  * the commit's snapshots, and its own deadline, and classifies how it ended.
  */
 @RequiredArgsConstructor
-public class MavenFork {
+public final class MavenFork {
     /** the environment variable the fork inherits its JVM's options from, without codiqo.forkMavenOpts */
     private static final String MAVEN_OPTS_VARIABLE = "MAVEN_OPTS";
     private static final String CODIQO_GROUP_ID = "io.codiqo";
@@ -145,16 +143,15 @@ public class MavenFork {
     private static final long MIN_TEST_FORK_SECONDS = 60L;
 
     private final MavenSession mavenSession;
-    private final ProjectBuilder projectBuilder;
     private final Extensions extensions;
     private final String forkMavenOpts;
+    private final Invoker invoker;
     private final Log log;
 
     /** where the forked build's coverage guard names the first module whose tests ran without the agent; per build */
     private File uninstrumentedReportFile;
 
     /** where the test agent in every test JVM of the forked build leaves its record (TestRecords); per build */
-    @Getter
     private File testRecordDirectory;
 
     /**
@@ -170,6 +167,21 @@ public class MavenFork {
                     JACOCO_AGENT_CLASSIFIER));
         }
     }
+    /**
+     * The compile run: the commit's production code and tests compiled and packaged, without running a test. A build
+     * the author broke, or the environment failed, is the failed verdict; a failure on codiqo's side throws.
+     */
+    public BuildVerdict compile(RunArgs args, boolean timeMachineRequested, Duration offset, Duration timeout) throws Exception {
+        return invoke(args, invocationRequest(args, timeMachineRequested, offset, BuildPhase.COMPILE, timeout), BuildPhase.COMPILE, timeout, List.of());
+    }
+    /**
+     * The test run, on the compile run's classes, and its test run read from the JUnit reports in the report
+     * directories the build tool names. A run the deadline cut short after its tests started is a test run cut short,
+     * read from what its tests wrote.
+     */
+    public BuildVerdict test(RunArgs args, boolean timeMachineRequested, Duration offset, Duration timeout, Collection<File> reportDirectories) throws Exception {
+        return invoke(args, invocationRequest(args, timeMachineRequested, offset, BuildPhase.TESTS, timeout), BuildPhase.TESTS, timeout, reportDirectories);
+    }
     public void warnIfHostTimeMachineMissing() {
         /**
          * the extension's core realm is not visible from the plugin realm, so a Class.forName probe always fails
@@ -184,7 +196,7 @@ public class MavenFork {
                 Joiner.on(File.pathSeparator).join(extensionJarPaths(extensions.getTimeMachine()))));
     }
     @SuppressWarnings("deprecation")
-    public InvocationRequest invocationRequest(RunArgs args, boolean timeMachineRequested, Duration targetOffset, BuildPhase phase, Duration deadline) throws IOException {
+    private InvocationRequest invocationRequest(RunArgs args, boolean timeMachineRequested, Duration targetOffset, BuildPhase phase, Duration deadline) throws IOException {
         File rootPom = new File(args.getGit().getWorkTree(), "pom.xml");
         InvocationRequest request = new DefaultInvocationRequest();
         request.setPomFile(rootPom);
@@ -406,13 +418,7 @@ public class MavenFork {
         }
         return request;
     }
-    public ForkRun buildProject(
-            RunArgs args,
-            InvocationRequest request,
-            ProjectBuildingRequest buildingRequest,
-            BuildPhase phase,
-            Duration timeout) throws Exception {
-        File rootPom = new File(args.getGit().getWorkTree(), "pom.xml");
+    private BuildVerdict invoke(RunArgs args, InvocationRequest request, BuildPhase phase, Duration timeout, Collection<File> reportDirectories) throws Exception {
         if (BuildPhase.COMPILE == phase) {
             args.setCompilerFindings(Lists.newArrayList());
         }
@@ -422,7 +428,6 @@ public class MavenFork {
         request.setOutputHandler(sysout);
         request.setErrorHandler(syserr);
 
-        Invoker invoker = new DefaultInvoker();
         Set<Long> beforeFork = ForkProcessTree.snapshot();
         boolean timedOut = false;
         InvocationResult result;
@@ -507,14 +512,11 @@ public class MavenFork {
                 if (BooleanUtils.and(new boolean[] { BuildPhase.TESTS == phase, BooleanUtils.negate(args.isIgnoreCoverage()), sysout.testsStarted() })) {
                     log.warn(reason + "; the commit is scored from the tests that finished");
                     addCompilerFindings(args, sysout);
-                    return new ForkRun(
-                            new BuildOutcome.TestsCutShort(TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, buildingRequest)),
-                                    "the test run reached the build's deadline (" + timeout + ")"),
-                            took.getDuration());
+                    return ended(args, phase, took.getDuration(), Optional.of("the test run reached the build's deadline (" + timeout + ")"), reportDirectories);
                 }
                 if (args.isSkipOnBuildFailure()) {
                     log.warn(reason + ", skipping with category " + AnalysisExcludeCategory.BUILD_FAILURE);
-                    return new ForkRun(skipped(args, reason, AnalysisExcludeCategory.BUILD_FAILURE, true, CompileFailure.none(), sysout, syserr), took.getDuration());
+                    return failed(args, reason, AnalysisExcludeCategory.BUILD_FAILURE, true, CompileFailure.none(), sysout, syserr);
                 }
                 /**
                  * proceeding here would score a reactor whose `clean` already wiped target/ for every module the
@@ -531,16 +533,27 @@ public class MavenFork {
                 helpLines.addAll(syserr.helpUrlLines());
                 AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, buildFailureDetail(args, sysout, syserr).orElse(reason));
                 log.warn(String.format(Locale.ROOT, "fork build failed (exit code %d), skipping with category %s: %s", result.getExitCode(), category, reason));
-                return new ForkRun(skipped(args, reason, category, false, compileFailure(args, phase), sysout, syserr), took.getDuration());
+                return failed(args, reason, category, false, compileFailure(args, phase), sysout, syserr);
             } else {
                 throw new CommitBuildFailedException("maven build failed in fork, and codiqo.skipOnBuildFailure is false", result.getExecutionException());
             }
         }
 
         addCompilerFindings(args, sysout);
-        return new ForkRun(
-                new BuildOutcome.Proceeded(TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, buildingRequest))),
-                took.getDuration());
+        return ended(args, phase, took.getDuration(), Optional.empty(), reportDirectories);
+    }
+    /**
+     * How a run that built ended: a compile run, or a test run without coverage, passed in the time its fork took; a test
+     * run with coverage is read from its reports and its test agent's records, as cut short when the deadline ended it.
+     */
+    private BuildVerdict ended(RunArgs args, BuildPhase phase, Duration took, Optional<String> cutShort, Collection<File> reportDirectories) {
+        if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, args.isIgnoreCoverage() })) {
+            return BuildVerdict.passed(Optional.of(took));
+        }
+        TestRun run = TestRuns.read(reportDirectories, Optional.ofNullable(testRecordDirectory).map(List::of).orElse(List.of()), new MavenMessageReporter(log));
+        /** the directory was only registered for deletion while empty, and a record left in it would outlive the run */
+        FileUtils.deleteQuietly(testRecordDirectory);
+        return BuildVerdict.tested(cutShort.map(reason -> TestRuns.cutShort(run, reason)).orElse(run), Optional.of(took));
     }
     /**
      * one repository per analyzed project, stable across commits so JDT's path-keyed shared index keeps hitting,
@@ -647,22 +660,15 @@ public class MavenFork {
                 .or(sysout::capturedDetail)
                 .or(syserr::capturedDetail);
     }
-    /**
-     * The builder is chained rather than held in a variable, because its type must not be named in this file. PMD reads
-     * {@link BuildOutcome} from this source, where Lombok has not generated {@code Skipped.SkippedBuilder}, and a
-     * variable of that type stopped PMD 7.29 on this whole file with "Disambiguation pass should resolve everything
-     * except qualified ctor calls", so none of the build's PMD rules checked it.
-     */
-    private BuildOutcome.Skipped skipped(RunArgs args, String reason, AnalysisExcludeCategory category, boolean timedOut,
+    private BuildVerdict.Failed failed(RunArgs args, String reason, AnalysisExcludeCategory category, boolean timedOut,
             CompileFailure compileFailure, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
-        return buildFailureDetail(args, sysout, syserr)
-                .map(detail -> BuildOutcome.Skipped.builder().detail(detail))
-                .orElseGet(BuildOutcome.Skipped::builder)
+        BuildVerdict.Failed.FailedBuilder toReturn = BuildVerdict.Failed.builder()
                 .reason(reason)
                 .category(category)
                 .timedOut(timedOut)
-                .compileFailure(compileFailure)
-                .build();
+                .compileFailure(compileFailure);
+        buildFailureDetail(args, sysout, syserr).ifPresent(toReturn::detail);
+        return toReturn.build();
     }
     private Optional<String> readBuildFailureReport(RunArgs args) {
         File reportFile = args.getBuildFailureReportFile();
@@ -918,7 +924,7 @@ public class MavenFork {
      */
     @Getter
     @RequiredArgsConstructor
-    public enum BuildPhase {
+    private enum BuildPhase {
         /**
          * clean package, without running tests: the tests are compiled, and every sibling module's artifact exists. A run
          * that stopped at test-compile could not give a module what only package makes, a sibling's zip or classified
@@ -929,69 +935,6 @@ public class MavenFork {
         TESTS("tests");
 
         private final String stage;
-    }
-    public sealed interface BuildOutcome {
-        /**
-         * timedOut separates a fork the deadline killed from a fork that genuinely failed: only the latter is worth
-         * another time-machine rung, because a timeout carries no evidence about which snapshots were picked.
-         */
-        @Value
-        @Builder
-        @AllArgsConstructor
-        final class Skipped implements BuildOutcome {
-            String reason;
-            AnalysisExcludeCategory category;
-            String detail;
-            boolean timedOut;
-
-            @Builder.Default
-            CompileFailure compileFailure = CompileFailure.none();
-
-            public Skipped(String reason, AnalysisExcludeCategory category, String detail) {
-                this(reason, category, detail, false, CompileFailure.none());
-            }
-        }
-        @Value
-        final class Proceeded implements BuildOutcome {
-            ProjectBuildingResult result;
-        }
-        /**
-         * The test run reached the build's deadline after a compile run that passed, so every module's classes exist,
-         * and the reports, coverage and test records written before the deadline are read as a test run cut short.
-         * Excluded as a timeout, a commit whose own test hangs where an interrupt cannot reach it was never scored: the
-         * same test hangs on every run, and the commit cannot be changed.
-         */
-        final class TestsCutShort extends ImmutablePair<ProjectBuildingResult, String> implements BuildOutcome {
-            private static final long serialVersionUID = 1L;
-
-            public TestsCutShort(ProjectBuildingResult result, String reason) {
-                super(result, reason);
-            }
-            public ProjectBuildingResult getResult() {
-                return getLeft();
-            }
-            public String getReason() {
-                return getRight();
-            }
-        }
-    }
-    /**
-     * A fork run of the commit's build and how long the fork itself ran. The host's building of the root model after the
-     * fork is left out: the test run gets what the compile run left of the build timeout, and counting the host's model
-     * building, which can resolve parent and BOM POMs over the network, could leave it a negative timeout.
-     */
-    public static final class ForkRun extends ImmutablePair<BuildOutcome, Duration> {
-        private static final long serialVersionUID = 1L;
-
-        public ForkRun(BuildOutcome outcome, Duration took) {
-            super(outcome, took);
-        }
-        public BuildOutcome getOutcome() {
-            return getLeft();
-        }
-        public Duration getTook() {
-            return getRight();
-        }
     }
     @RequiredArgsConstructor
     private static final class CapturingOutputHandler implements InvocationOutputHandler {

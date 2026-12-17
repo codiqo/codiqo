@@ -8,6 +8,8 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import io.codiqo.api.testing.TestRun;
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
 import lombok.Value;
 
 /**
@@ -44,15 +46,19 @@ public sealed interface BuildVerdict permits BuildVerdict.Passed, BuildVerdict.F
     /**
      * The reason, category, detail and compile failure are what the commit's exclusion, or its degraded submission,
      * records. The compile failure is the commit's own build attempt's, with no errors when the build tool could not read
-     * them all ({@link CompileFailures}).
+     * them all ({@link CompileFailures}). The detail is absent when the build tool had none to give.
      */
     @Value
+    @Builder
+    @AllArgsConstructor
     final class Failed implements BuildVerdict {
         String reason;
         AnalysisExcludeCategory category;
         String detail;
         boolean timedOut;
-        CompileFailure compileFailure;
+
+        @Builder.Default
+        CompileFailure compileFailure = CompileFailure.none();
 
         /**
          * A build the author broke, which a review scores as a degraded commit. An unresolvable dependency or a build

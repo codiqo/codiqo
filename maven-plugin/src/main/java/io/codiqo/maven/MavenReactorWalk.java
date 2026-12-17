@@ -34,13 +34,13 @@ import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
-import io.codiqo.maven.MavenFork.BuildOutcome;
+import io.codiqo.submit.outcome.BuildVerdict;
 import lombok.RequiredArgsConstructor;
 
 /**
  * The host's own models of the commit's reactor, built in this JVM next to the {@link MavenFork}: the pre-flight of the
- * root model before the fork, and the walk over every module once the compile run passed, which the language server
- * imports and the analysis reads.
+ * root model before the fork and, once the compile run passed, the root model and the walk over every module, which the
+ * language server imports and the analysis reads.
  */
 @RequiredArgsConstructor
 public final class MavenReactorWalk {
@@ -49,7 +49,7 @@ public final class MavenReactorWalk {
     private final MavenSession mavenSession;
     private final Log log;
 
-    public BuildOutcome resolveDependenciesOffline(RunArgs args) throws Exception {
+    public Optional<BuildVerdict.Failed> preFlight(RunArgs args) throws Exception {
         File rootPom = new File(args.getGit().getWorkTree(), "pom.xml");
 
         ProjectBuildingRequest request = Maven.buildingRequest(mavenSession);
@@ -75,12 +75,18 @@ public final class MavenReactorWalk {
         }
 
         try {
-            return new BuildOutcome.Proceeded(TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, request)));
+            TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, request));
+            return Optional.empty();
         } catch (ProjectBuildingException pbe) {
-            return classifyProjectBuildingException(pbe);
+            return Optional.of(classifyProjectBuildingException(pbe));
         }
     }
-    public Optional<BuildOutcome.Skipped> buildAndCollectModules(
+    /** the root model after a compile run that passed, built with the request the module walk then builds on */
+    public MavenProject rootModel(RunArgs args, ProjectBuildingRequest request) throws Exception {
+        File rootPom = new File(args.getGit().getWorkTree(), "pom.xml");
+        return TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, request)).getProject();
+    }
+    public Optional<BuildVerdict.Failed> buildAndCollectModules(
             MavenProject parent,
             File baseDir,
             ProjectBuildingRequest buildingRequest,
@@ -118,7 +124,7 @@ public final class MavenReactorWalk {
         Maven.attachReactor(walkRequest, reactor);
 
         List<MavenProject> leaves = Lists.newArrayList();
-        Optional<BuildOutcome.Skipped> toReturn = buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, visitedFrom(parent.getFile()), leaves);
+        Optional<BuildVerdict.Failed> toReturn = buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, visitedFrom(parent.getFile()), leaves);
         if (toReturn.isEmpty()) {
             collectLeaves(leaves, collected);
         }
@@ -131,7 +137,7 @@ public final class MavenReactorWalk {
      * do), which the fork's Maven never had to reject as an aggregation cycle, and following it would recurse until the
      * stack overflowed.
      */
-    private Optional<BuildOutcome.Skipped> buildAndCollectModules(
+    private Optional<BuildVerdict.Failed> buildAndCollectModules(
             MavenProject parent,
             File baseDir,
             ProjectBuildingRequest walkRequest,
@@ -160,7 +166,7 @@ public final class MavenReactorWalk {
                 if (CollectionUtils.isEmpty(moduleProject.getModules())) {
                     leaves.add(moduleProject);
                 } else {
-                    Optional<BuildOutcome.Skipped> nested = buildAndCollectModules(
+                    Optional<BuildVerdict.Failed> nested = buildAndCollectModules(
                             moduleProject,
                             modulePom.getParentFile(),
                             walkRequest,
@@ -269,10 +275,10 @@ public final class MavenReactorWalk {
             }
         }
     }
-    private static BuildOutcome.Skipped classifyProjectBuildingException(ProjectBuildingException pbe) throws MojoExecutionException {
+    private static BuildVerdict.Failed classifyProjectBuildingException(ProjectBuildingException pbe) throws MojoExecutionException {
         List<String> unresolved = Maven.unresolvedDependencyCoords(pbe);
         if (CollectionUtils.isNotEmpty(unresolved)) {
-            return BuildOutcome.Skipped.builder()
+            return BuildVerdict.Failed.builder()
                     .reason("host model building: unresolved dependencies: " + Joiner.on(", ").join(unresolved))
                     .category(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE)
                     .build();
@@ -280,7 +286,7 @@ public final class MavenReactorWalk {
 
         Optional<String> structural = Maven.severeProblem(Maven.modelProblems(pbe));
         if (structural.isPresent()) {
-            return BuildOutcome.Skipped.builder()
+            return BuildVerdict.Failed.builder()
                     .reason("host model building: " + structural.get())
                     .category(AnalysisExcludeCategory.BUILD_FAILURE)
                     .build();

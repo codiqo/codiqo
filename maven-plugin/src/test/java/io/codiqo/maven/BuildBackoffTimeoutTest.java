@@ -1,93 +1,129 @@
 package io.codiqo.maven;
 
+import static io.codiqo.maven.ScriptedMaven.out;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Deque;
 import java.util.List;
 
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.logging.SystemStreamLog;
-import org.apache.maven.project.ProjectBuildingRequest;
-import org.apache.maven.shared.invoker.DefaultInvocationRequest;
-import org.apache.maven.shared.invoker.InvocationRequest;
+import org.apache.maven.project.MavenProject;
+import org.apache.maven.settings.Settings;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.google.common.collect.Queues;
-
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.CompileErrorModel;
-import io.codiqo.submit.outcome.CompileFailure;
+import io.codiqo.maven.eventspy.CompileReport;
+import io.codiqo.submit.outcome.BuildVerdict;
 
 /**
  * The time-machine ladder answers a timeout with no further attempt, and says that the build timed out: a build that ran
  * out of time is the environment's failure, never the author's broken build that a review scores as degraded.
  */
 class BuildBackoffTimeoutTest {
-    private static final CompileFailure FIRST_FAILURE = new CompileFailure(List.of(new CompileErrorModel().path("A.java").line(1).message("cannot find symbol")), false);
+    private static final String SOURCE = "src/main/java/demo/A.java";
+    /** long enough for the first attempt to end on its own on a busy machine, which the second outlasts */
+    private static final Duration BUILD_TIMEOUT = Duration.ofMillis(500);
+    private static final long PAST_THE_TIMEOUT_MILLIS = 1500L;
 
     @TempDir
-    Path tempDir;
+    Path workTree;
+
+    @TempDir
+    Path hostRepository;
+
+    @TempDir
+    Path jars;
 
     private Git git;
+    private ScriptedMaven maven;
 
     @AfterEach
-    void closeRepo() {
+    void close() {
         git.close();
+        /** the commit-faithful attempt made the project's private local repository, which outlives a real run */
+        FileUtils.deleteQuietly(maven.requests.iterator().next().getLocalRepositoryDirectory(null));
     }
     @Test
     void aLastAttemptThatTimedOutSaysSo() throws Exception {
-        LadderFork fork = new LadderFork(List.of(
-                new MavenFork.BuildOutcome.Skipped("unresolved dependency", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve", false, FIRST_FAILURE),
-                new MavenFork.BuildOutcome.Skipped("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true, CompileFailure.none())));
+        Path source = workTree.toRealPath().resolve(SOURCE);
+        maven = new ScriptedMaven(request -> {
+            CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:app:1", workTree.toRealPath().toString(), "jar",
+                    List.of(workTree.toRealPath().resolve("src/main/java").toString()), List.of(), CompileReport.Result.FAILED,
+                    source + ":[1,10] cannot find symbol" + StringUtils.LF)),
+                    Path.of(request.getProperties().getProperty(CompileReport.PROP_REPORT_FILE)));
+            out(request,
+                    "[ERROR] Failed to execute goal on project app: Could not resolve dependencies for project demo:app:jar:1",
+                    "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/DependencyResolutionException");
+            return 1;
+        }, request -> {
+            out(request, "[INFO] Building app 1");
+            Thread.sleep(PAST_THE_TIMEOUT_MILLIS);
+            return 0;
+        });
+        RunArgs args = args();
 
-        MavenFork.BuildOutcome.Skipped skipped = (MavenFork.BuildOutcome.Skipped) MavenCommitBuild.builder()
-                .args(args())
-                .fork(fork)
+        BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                .args(args)
+                .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
                 .log(new SystemStreamLog())
                 .build()
-                .buildWithBackoff(null);
+                .buildWithBackoff();
 
-        assertTrue(skipped.isTimedOut(), "the latest-snapshots attempt timed out");
-        assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, skipped.getCategory(), "the commit-faithful attempt is still the headline");
-        assertEquals(FIRST_FAILURE, skipped.getCompileFailure(), "the commit-faithful attempt's errors are the ones compared with a later commit's");
-        assertEquals(0, fork.outcomes.size(), "both attempts ran");
+        assertTrue(failed.isTimedOut(), "the latest-snapshots attempt timed out");
+        assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, failed.getCategory(), "the commit-faithful attempt is still the headline");
+        assertEquals(List.of(new CompileErrorModel().path(SOURCE).line(1).column(10).message("cannot find symbol")), failed.getCompileFailure().getErrors(),
+                "the commit-faithful attempt's errors are the ones compared with a later commit's");
+        assertEquals(2, maven.requests.size(), "both attempts ran");
+        assertNotNull(maven.requests.iterator().next().getLocalRepositoryDirectory(null), "the first attempt pinned the commit's snapshots");
     }
     private RunArgs args() throws Exception {
-        git = Git.init().setInitialBranch("main").setDirectory(tempDir.toFile()).call();
-        Files.writeString(tempDir.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
-        git.add().addFilepattern("pom.xml").call();
-        RevCommit commit = git.commit().setMessage("add pom").setAuthor("Author", "author@example.com").setSign(false).call();
+        Files.writeString(workTree.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
+        Files.createDirectories(workTree.resolve(SOURCE).getParent());
+        Files.writeString(workTree.resolve(SOURCE), "class A {}", StandardCharsets.UTF_8);
+        git = Git.init().setInitialBranch("main").setDirectory(workTree.toFile()).call();
+        git.add().addFilepattern(".").call();
+        RevCommit commit = git.commit().setMessage("add A").setAuthor("Author", "author@example.com").setSign(false).call();
 
         RunArgs toReturn = new RunArgs();
         toReturn.setGit(git.getRepository());
         toReturn.setCommitId(commit.getName());
+        toReturn.setBuildTimeout(BUILD_TIMEOUT);
         return toReturn;
     }
+    /** the session the time machine reads: the project its private repository is named after, and the host's own */
+    @SuppressWarnings("deprecation")
+    private MavenSession session() {
+        MavenProject top = new MavenProject();
+        top.setFile(workTree.resolve("pom.xml").toFile());
 
-    /** answers each attempt of the ladder with the next scripted outcome instead of forking a build */
-    private static final class LadderFork extends MavenFork {
-        private final Deque<MavenFork.BuildOutcome> outcomes;
-
-        private LadderFork(List<MavenFork.BuildOutcome> outcomes) {
-            super(null, null, null, null, new SystemStreamLog());
-            this.outcomes = Queues.newArrayDeque(outcomes);
-        }
-        @Override
-        public InvocationRequest invocationRequest(RunArgs args, boolean timeMachineRequested, Duration targetOffset, BuildPhase phase, Duration deadline) {
-            return new DefaultInvocationRequest();
-        }
-        @Override
-        public ForkRun buildProject(RunArgs args, InvocationRequest request, ProjectBuildingRequest buildingRequest, BuildPhase phase, Duration timeout) {
-            return new ForkRun(outcomes.removeFirst(), Duration.ZERO);
-        }
+        MavenSession toReturn = mock(MavenSession.class, RETURNS_DEEP_STUBS);
+        when(toReturn.getTopLevelProject()).thenReturn(top);
+        when(toReturn.getSettings()).thenReturn(new Settings());
+        when(toReturn.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir()).thenReturn(hostRepository.toFile());
+        return toReturn;
+    }
+    private MavenFork.Extensions extensions() {
+        return new MavenFork.Extensions(List.of(jar("time-machine")), null, null, List.of(jar("eventspy")), null);
+    }
+    private File jar(String name) {
+        return jars.resolve(name + ".jar").toFile();
     }
 }

@@ -22,6 +22,7 @@ import java.util.Properties;
 import org.apache.commons.lang3.Strings;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.logging.SystemStreamLog;
+import org.apache.maven.shared.invoker.InvocationRequest;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -55,7 +56,7 @@ class LatestSnapshotsFallbackTest {
         File extension = tempDir.resolve("codiqo-maven-time-machine.jar").toFile();
         RunArgs args = args();
 
-        Properties props = fork(extension).invocationRequest(args, false, Duration.ZERO, MavenFork.BuildPhase.COMPILE, args.getBuildTimeout()).getProperties();
+        Properties props = compiled(extension, args).getProperties();
 
         assertEquals(DateTimeFormatter.ISO_INSTANT.format(COMMITTED), props.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
         assertEquals(Boolean.TRUE.toString(), props.getProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS));
@@ -69,7 +70,7 @@ class LatestSnapshotsFallbackTest {
         RunArgs args = args();
         args.setTimeMachineEnabled(false);
 
-        Properties props = Optional.ofNullable(fork(extension).invocationRequest(args, false, Duration.ZERO, MavenFork.BuildPhase.COMPILE, args.getBuildTimeout()).getProperties())
+        Properties props = Optional.ofNullable(compiled(extension, args).getProperties())
                 .orElseGet(Properties::new);
 
         assertNull(props.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
@@ -89,12 +90,16 @@ class LatestSnapshotsFallbackTest {
         toReturn.setCommitId(commit.getName());
         return toReturn;
     }
-    private static MavenFork fork(File timeMachineExtension) {
-        return new MavenFork(
+    /** the request the compile run gave the fork's Maven, which built the commit */
+    private static InvocationRequest compiled(File timeMachineExtension, RunArgs args) throws Exception {
+        ScriptedMaven maven = new ScriptedMaven(request -> 0);
+        new MavenFork(
                 mock(MavenSession.class, RETURNS_DEEP_STUBS),
-                null,
                 new MavenFork.Extensions(List.of(timeMachineExtension), null, null, null, null),
                 null,
-                new SystemStreamLog());
+                maven.invoker,
+                new SystemStreamLog())
+                .compile(args, false, Duration.ZERO, args.getBuildTimeout());
+        return maven.requests.iterator().next();
     }
 }

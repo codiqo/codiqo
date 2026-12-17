@@ -1,5 +1,6 @@
 package io.codiqo.maven;
 
+import java.io.File;
 import java.util.Objects;
 
 import org.apache.commons.lang3.StringUtils;
@@ -7,6 +8,7 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
+import org.apache.maven.shared.invoker.DefaultInvoker;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.transport.HttpTransport;
@@ -55,6 +57,36 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
     @Parameter(property = "codiqo.resourceUrl", defaultValue = RunArgs.DEFAULT_RESOURCE_URL)
     private String resourceUrl;
 
+    @Parameter(property = "codiqo.mavenHome")
+    private File mavenHome;
+
+    /**
+     * MAVEN_OPTS for the forked per-commit build. Unset, the fork inherits this JVM's MAVEN_OPTS, so the analysis heap
+     * and the build heap move together; set it when they need different sizes, as on a reactor whose analysis needs
+     * more heap than its build. It replaces the inherited value whole, so repeat any -D the project's build relies on.
+     */
+    @Parameter(property = "codiqo.forkMavenOpts")
+    private String forkMavenOpts;
+
+    /** overrides RunArgs.testFailureHoldShare when set; 1 or more turns the check off for a project whose tests need what CI lacks */
+    @Parameter(property = "codiqo.testFailureHoldShare")
+    private Double testFailureHoldShare;
+
+    @Parameter(property = "codiqo.testFailureHoldMinTests")
+    private Integer testFailureHoldMinTests;
+
+    @Parameter(property = "codiqo.skipOnBuildFailure")
+    private Boolean skipOnBuildFailure;
+
+    @Parameter(property = "codiqo.excludeRevertedCommits")
+    private Boolean excludeRevertedCommits;
+
+    @Parameter(property = "codiqo.buildErrorCaptureLimit")
+    private Integer buildErrorCaptureLimit;
+
+    @Parameter(property = "codiqo.timeMachineEnabled")
+    private Boolean timeMachineEnabled;
+
     /**
      * Made in {@link #doPrepare}, once the run knows whether it hides the source: it keeps that hiding for every model it
      * sends, so a server made before would send a hidden-source project's code in plain.
@@ -99,7 +131,7 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
                 server,
                 MavenCommitBuild.builder()
                         .args(args)
-                        .fork(new MavenFork(mavenSession, projectBuilder, forkExtensions, forkMavenOpts, getLog()))
+                        .fork(new MavenFork(mavenSession, MavenFork.Extensions.resolve(this::resolve, versions, args, getLog()), forkMavenOpts, new DefaultInvoker(), getLog()))
                         .walk(new MavenReactorWalk(projectBuilder, repositorySystem, mavenSession, getLog()))
                         .mavenSession(mavenSession)
                         .project(project)
