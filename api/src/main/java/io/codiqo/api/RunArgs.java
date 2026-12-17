@@ -768,6 +768,20 @@ public class RunArgs {
     @Setting(name = "codiqo.review.timeoutMinutes", unit = ChronoUnit.MINUTES)
     private transient Duration reviewTimeout = Duration.ofMinutes(150);
 
+    /**
+     * Local review: how long, from the review's start, the agents' questions to the language server wait for it to import
+     * the work tree. The review starts once the commit compiled and the import only after that, and the prompt sends the
+     * agents to these tools first, so their first questions come while the import runs. Each question used to wait
+     * {@link #lspQueryTimeout} and was then refused: an import on a CI runner takes minutes, the agents stopped asking
+     * after a few refusals, and many reviews never got an answer although they ran on well past the import. Until this
+     * deadline a question waits for the import to end; past it a question asked during the import is refused at once,
+     * and one asked after the import is answered. The deadline holds for the whole review, never per question, so a
+     * project whose import takes much longer does not hold each question the agents ask in turn. Shorter, the questions
+     * of a typical import are refused again; longer, an agent waiting on a slow import sits idle while the review's own
+     * timeout runs.
+     */
+    private transient Duration reviewNavigationImportWait = Duration.ofMinutes(5);
+
     private transient Duration reviewStartupTimeout = Duration.ofSeconds(60);
 
     /**
