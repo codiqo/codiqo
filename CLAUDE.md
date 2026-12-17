@@ -1928,10 +1928,11 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   labels are used by name only when no labelling turn ran) and `TriageAnswerKind` (one verdict per listed finding).
   OpenCode checks a call's arguments against the kind's schema (which requires what the prompt asks for), and
   `ReviewAnswers` then reads them through the kind; `ScriptedAgents` checks every scripted answer against the same
-  schema, and `AnswerKindsTest` keeps each schema and its read in agreement. A refused call is answered with what is
-  wrong, by the answer's own path (`unitLabels[0]: …`, or the list for a problem of no single entry,
-  `labels: U5 has no label`), and the agent calls again in the same turn; after `reviewAnswerAttempts` (3) refused calls the
-  answer stays refused. A call to another answer tool than the session's (a fork carries the coordinator's prompt) is
+  schema. The read must take every well-formed answer its schema lets through, which `AnswerKindsTest` samples per
+  kind; it may be more lenient than the schema, and it refuses what the schema cannot express. A refused call is
+  answered with what is wrong, by the answer's own path (`unitLabels[0]: …`, or the list for a problem of no single
+  entry, `labels: U5 has no label`), and the agent calls again in the same turn; after `reviewAnswerAttempts` (3) refused
+  calls the answer stays refused. A call to another answer tool than the session's (a fork carries the coordinator's prompt) is
   turned away without counting. `ReviewSettlement` settles every session the same way, in this order: an
   accepted answer stands, whatever the turn did after it (the closing sentence is one more model call); a turn
   OpenCode ended with an error fails with that error, a refused call before it included, since OpenCode has already
