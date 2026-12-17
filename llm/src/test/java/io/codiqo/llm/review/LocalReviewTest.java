@@ -364,33 +364,6 @@ class LocalReviewTest {
         assertTrue(unanswered.getReason().endsWith("was cut off before it called codiqo_submit_labels, so it gave no answer; the LLM provider answered 503 once during the review"),
                 unanswered.getReason());
     }
-    /**
-     * An answer that could not be read on Codiqo's side is the commit's failure, never the provider's, even when the relay
-     * counted a provider error during the review: decided by that count, one retried 429 turned it into a halt.
-     */
-    @Test
-    void anAnswerCodiqoCouldNotReadIsTheCommitsFailureWhateverTheProviderDid() throws Exception {
-        RunArgs args = args();
-        try (LlmRelay relay = LlmRelay.start(args, provider.endpoint(), new NoopLog()); ReviewAnswers answers = ReviewAnswers.start(args, new NoopLog())) {
-            ScriptedAgents agents = new ScriptedAgents(turn -> {
-                answers.answerCall(turn.sessionId, AnswerTool.LABELS.getToolName(), mapper.readTree(LABELS));
-                turn.callTheModel();
-                return TurnEnd.Ending.STOPPED_ON_ITS_OWN;
-            });
-            try (ReviewSessions sessions = agents.start(repository, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers.endpoint(), List.of())) {
-                String sessionId = sessions.createSession(OpenCodeReviewConfig.COORDINATOR, "labels");
-                answers.expect(sessionId, AnswerTool.LABELS, _ -> {
-                    throw new IllegalArgumentException("index out of date");
-                });
-
-                ReviewVerdict.CommitFailure failed = assertInstanceOf(ReviewVerdict.CommitFailure.class,
-                        reviewer(args, agents).ask(sessions, answers, relay, sessionId, "Label the units.", AnswerTool.LABELS).orElseThrow());
-
-                assertEquals("index out of date", failed.getError().getCause().getCause().getMessage());
-                assertTrue(failed.getReason().endsWith("; the LLM provider answered 503 once during the review"), failed.getReason());
-            }
-        }
-    }
     private ReviewVerdict review(ScriptedAgents agents) {
         return reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.of(() -> List.of(UNIT)), Optional.of(() -> List.of(FINDING)));
     }

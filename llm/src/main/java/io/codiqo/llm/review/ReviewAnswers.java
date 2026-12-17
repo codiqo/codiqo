@@ -34,6 +34,7 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import lombok.Value;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -134,26 +135,24 @@ public final class ReviewAnswers implements AutoCloseable {
     }
     /**
      * The answer the session gave, as its reader read it, with the arguments it was read from; empty when no call of
-     * the session was accepted. Fails, as Codiqo's failure rather than the agent's, when the calls could not be matched
-     * to their sessions or a reader failed on something other than the answer.
+     * the session was accepted. Whether the session's answer could be read at all is part of its {@link #state}.
      */
     public <T> Optional<Accepted<T>> accepted(String sessionId, Class<T> type) {
-        Optional.ofNullable(unmatchable.get()).ifPresent(failure -> {
-            throw new IllegalStateException(failure);
-        });
-        Slot<?> slot = slots.get(sessionId);
-        if (Objects.isNull(slot)) {
-            return Optional.empty();
-        }
-        return slot.accepted().map(answer -> new Accepted<>(type.cast(answer.getParsed()), answer.getArguments()));
+        return Optional.ofNullable(slots.get(sessionId))
+                .flatMap(Slot::accepted)
+                .map(answer -> new Accepted<>(type.cast(answer.getParsed()), answer.getArguments()));
     }
-    /** what was wrong with the last call of a session whose answer was refused and never accepted */
-    public Optional<String> refusal(String sessionId) {
-        return Optional.ofNullable(slots.get(sessionId)).flatMap(Slot::refusal);
-    }
-    /** the failure to tell whether the session's reviewers were still at work that turned its last answer call away */
-    public Optional<IOException> reviewerCountFailure(String sessionId) {
-        return Optional.ofNullable(reviewerCountFailures.get(sessionId));
+    /**
+     * What the session's answer slot holds now, for {@link ReviewSettlement}. An answer is unreadable, as Codiqo's failure
+     * rather than the agent's, when the calls could not be matched to their sessions or a reader failed on something
+     * other than the answer.
+     */
+    public AnswerState state(String sessionId) {
+        Optional<IllegalStateException> unreadable = Optional.ofNullable(unmatchable.get()).map(IllegalStateException::new);
+        Optional<IOException> countFailure = Optional.ofNullable(reviewerCountFailures.get(sessionId));
+        return Optional.ofNullable(slots.get(sessionId))
+                .map(slot -> slot.state(unreadable, countFailure))
+                .orElseGet(() -> new AnswerState(false, unreadable, Optional.empty(), countFailure));
     }
     /** the reviews submitted after the coordinator's answer, which the answer, the one carrier of the review's bugs, left out */
     public List<JsonNode> reviewsAfterAnswer(String sessionId) {
@@ -453,6 +452,25 @@ public final class ReviewAnswers implements AutoCloseable {
         }
     }
 
+    /**
+     * What one session's answer slot holds at one moment: whether a call was accepted as its answer, an answer Codiqo
+     * could not read, what was wrong with its last refused call while none was accepted, and the failure to count its
+     * running reviewers that turned its last answer call away. {@link ReviewSettlement} decides which of them settles
+     * the session.
+     */
+    @Value
+    public static class AnswerState {
+        boolean accepted;
+        Optional<IllegalStateException> unreadable;
+        Optional<String> refusal;
+        Optional<IOException> reviewerCountFailure;
+
+        /** taken, or unreadable: once nothing of the turn runs, waiting longer changes neither */
+        public boolean isFinal() {
+            return BooleanUtils.or(new boolean[] { accepted, unreadable.isPresent() });
+        }
+    }
+
     /** an accepted answer as its reader read it, and the arguments, as JSON text, it was read from */
     public static final class Accepted<T> extends ImmutablePair<T, String> {
         public Accepted(T parsed, String arguments) {
@@ -555,16 +573,16 @@ public final class ReviewAnswers implements AutoCloseable {
             return toolResult("Refused: " + problems + "." + next, true);
         }
         private synchronized Optional<Accepted<T>> accepted() {
-            if (Objects.nonNull(failure)) {
-                throw new IllegalStateException("reading the " + tool.getOpenCodeName() + " answer failed", failure);
-            }
             return Optional.ofNullable(accepted);
         }
-        private synchronized Optional<String> refusal() {
-            if (Objects.isNull(accepted)) {
-                return Optional.ofNullable(lastRefusal);
+        /** a refusal counts only while no call was accepted: an answer accepted in the end is no refused one */
+        private synchronized AnswerState state(Optional<IllegalStateException> unmatched, Optional<IOException> countFailure) {
+            Optional<IllegalStateException> unreadable = unmatched.or(() -> Optional.ofNullable(failure)
+                    .map(err -> new IllegalStateException("reading the " + tool.getOpenCodeName() + " answer failed", err)));
+            if (Objects.nonNull(accepted)) {
+                return new AnswerState(true, unreadable, Optional.empty(), countFailure);
             }
-            return Optional.empty();
+            return new AnswerState(false, unreadable, Optional.ofNullable(lastRefusal), countFailure);
         }
     }
 }

@@ -1784,9 +1784,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   the compile run's. The JUnit reports become the submission's `testRun` (`TestRuns`): counts, skipped tests, test time,
   each run's duration and the whole analysis's. Gradle builds before its worker starts, so its worker checks coverage
   before it starts the review (`GradleCommitBuild.compile`), and reads the reports beside it.
-- **How a review ended is its review verdict, settled where it failed** (`ReviewVerdict`): `LocalReviewer` and the
-  wait in `LocalReviewRun.attachTo` decide it at the site that fails, never from the type of the exception a failure
-  surfaced as, and `CommitRun` is the one place both plugins apply it. A turn OpenCode ended with an
+- **How a review ended is its review verdict, settled where it failed** (`ReviewVerdict`): `ReviewSettlement` decides it from
+  what each session left behind (how its turn ended, its answer, the relay's count), called by `LocalReviewer` and the
+  wait in `LocalReviewRun.attachTo` at the site that fails, never from the type of the exception a failure surfaced as, and `CommitRun` is the one place both plugins apply it. A turn OpenCode ended with an
   error is the provider's unless the error follows from what the commit asks (`COMMIT_TURN_ERRORS`: an invalid
   request, a content filter), so an error type a new OpenCode version adds halts rather than silently excludes
   (`TurnTest` pins every type OpenCode 2.5.1 ends a turn with; diff `session/to-session-error.ts`, `session/runner/step.ts`, `session/runner/llm.ts`, `session/execution/restart.ts` and `session/compaction.ts` on every bump). A refused
@@ -1794,7 +1794,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   every run) and a coordinator that started no reviewer are the commit's. A session cut off at its step cap, a turn
   that did not end within `reviewTimeout` and a review its caller stopped waiting for (`LocalReviewer.longestReview`)
   are unanswered (`ReviewVerdict.unanswered`): the provider's when the relay counted a provider failure during the
-  turn that lost the answer (`LlmRelay.providerFailures`, read before and after it: a 429, a 5xx, an end point it could
+  turn that lost the answer (`LlmRelay.providerCount`, taken before and after it: a 429, a 5xx, an end point it could
   not reach or an answer cut short after it started, never a request the provider only refused, 400, 413 or 422), the
   commit's otherwise. The coordinator's turn spans the review up to it, and the parallel reviewers run within it and
   share the relay, so their failures cannot be traced to one call; the labelling and triage turns count only their own. Everything else is Codiqo's: a relay, answer server or
@@ -1930,7 +1930,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   verdict per listed finding). A refused call is answered with what is wrong, by the answer's own path
   (`unitLabels[0]: …`), and the agent calls again in the same turn; after `reviewAnswerAttempts` (3) refused calls the
   answer stays refused. A call to another answer tool than the session's (a fork carries the coordinator's prompt) is
-  turned away without counting. `LocalReviewer` settles every session the same way, in this order: an
+  turned away without counting. `ReviewSettlement` settles every session the same way, in this order: an
   accepted answer stands, whatever the turn did after it (the closing sentence is one more model call); a turn
   OpenCode ended with an error fails with that error, a refused call before it included, since OpenCode has already
   retried the provider by then; a refused answer, and a turn the model ended on its own without the call (the old

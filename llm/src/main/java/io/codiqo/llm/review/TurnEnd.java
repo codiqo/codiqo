@@ -4,7 +4,7 @@ import org.apache.commons.lang3.tuple.ImmutableTriple;
 
 /**
  * How the last turn of a review session ended, as the agents recorded it. Whether the session answered is not part of
- * it: an answer is a call to the answer server ({@link ReviewAnswers}), and {@link LocalReviewer} reads it there first,
+ * it: an answer is a call to the answer server ({@link ReviewAnswers}), and {@link ReviewSettlement} reads it there first,
  * since an accepted answer stands whatever the turn did after it.
  */
 public sealed interface TurnEnd permits TurnEnd.Ending, TurnEnd.Failed {

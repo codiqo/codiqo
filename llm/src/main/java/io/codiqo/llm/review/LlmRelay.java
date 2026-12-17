@@ -35,6 +35,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.lang3.time.DateUtils;
+import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -199,21 +200,14 @@ public final class LlmRelay implements AutoCloseable {
         return toReturn;
     }
     /**
-     * Whether the provider failed during the review: any failed answer but a {@link #REFUSED_REQUESTS refused request},
-     * the relay's own 502 and 504 for an end point that could not be reached, did not answer in time or cut its answer
-     * short included. Parallel reviewers share the relay, so this cannot say which call failed: LocalReviewer settles an
-     * answer in the wrong shape as the commit's failure before it asks here.
+     * The provider's failures so far: any failed answer but a {@link #REFUSED_REQUESTS refused request}, the relay's own
+     * 502 and 504 for an end point that could not be reached, did not answer in time or cut its answer short included,
+     * with the summary of every failed answer ({@link #providerErrors()}). Parallel reviewers share the relay, so a count
+     * cannot say which call failed: {@link ReviewSettlement} settles an answer in the wrong shape as the commit's failure
+     * before it reads one.
      */
-    public boolean providerFailed() {
-        return providerFailures() > 0;
-    }
-    /**
-     * How many of the end point's answers so far were the provider's failures, as {@link #providerFailed()} counts them.
-     * A step of the review that runs after others reads it before and after its own turn, so a failure the provider had
-     * during an earlier step does not make the step's own lost answer the provider's.
-     */
-    public long providerFailures() {
-        return providerErrors.stream().filter(not(REFUSED_REQUESTS::contains)).count();
+    public ProviderCount providerCount() {
+        return new ProviderCount(providerErrors.stream().filter(not(REFUSED_REQUESTS::contains)).count(), providerErrors());
     }
     @Override
     public void close() {
@@ -518,6 +512,30 @@ public final class LlmRelay implements AutoCloseable {
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
+        }
+    }
+
+    /**
+     * The provider's failures the relay had counted at one moment, with its summary of every failed answer until then. A
+     * step of the review that runs after others takes one before and one after its own turn, so a failure the provider
+     * had during an earlier step does not make the step's own lost answer the provider's.
+     */
+    public static final class ProviderCount extends ImmutablePair<Long, Optional<String>> {
+        /** the count of a relay that has relayed nothing yet, against which a count over the whole review is read */
+        public static final ProviderCount NONE = new ProviderCount(0, Optional.empty());
+
+        public ProviderCount(long failures, Optional<String> errors) {
+            super(failures, errors);
+        }
+        public long getFailures() {
+            return getLeft();
+        }
+        public Optional<String> getErrors() {
+            return getRight();
+        }
+        /** whether the provider failed after the earlier count was taken */
+        public boolean failedSince(ProviderCount earlier) {
+            return getFailures() > earlier.getFailures();
         }
     }
 }

@@ -236,7 +236,7 @@ class LlmRelayTest {
             assertTrue(response.body().contains("data: " + FIRST_CHUNK), response.body());
             assertTrue(response.body().contains("cut short"), "the cut is visible to the client: " + response.body());
             assertEquals(Optional.of("the LLM provider answered 502 once during the review"), through.providerErrors());
-            assertTrue(through.providerFailed());
+            assertTrue(through.providerCount().failedSince(LlmRelay.ProviderCount.NONE));
         } finally {
             cutting.stop(0);
         }
@@ -271,7 +271,7 @@ class LlmRelayTest {
 
             String summary = counting.providerErrors().orElseThrow();
             assertTrue(summary.startsWith("the LLM provider answered 429 once and 504 once during the review; its last 429 said: "), summary);
-            assertTrue(counting.providerFailed());
+            assertTrue(counting.providerCount().failedSince(LlmRelay.ProviderCount.NONE));
         } finally {
             failing.stop(0);
         }
@@ -284,7 +284,7 @@ class LlmRelayTest {
             assertEquals(HttpResponseStatus.BAD_REQUEST.code(), getModels(counting).statusCode());
 
             assertEquals(Optional.of("the LLM provider answered 400 once during the review"), counting.providerErrors());
-            assertFalse(counting.providerFailed());
+            assertFalse(counting.providerCount().failedSince(LlmRelay.ProviderCount.NONE));
         } finally {
             refusing.stop(0);
         }
@@ -478,7 +478,7 @@ class LlmRelayTest {
 
             assertEquals(HttpResponseStatus.BAD_GATEWAY.code(), response.statusCode());
             assertTrue(response.body().contains("could not be reached"), response.body());
-            assertTrue(unreachable.providerFailed(), "an end point that cannot be reached is the provider's outage");
+            assertTrue(unreachable.providerCount().failedSince(LlmRelay.ProviderCount.NONE), "an end point that cannot be reached is the provider's outage");
         }
     }
     /**
