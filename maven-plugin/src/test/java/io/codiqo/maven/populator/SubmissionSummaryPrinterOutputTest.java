@@ -39,7 +39,7 @@ class SubmissionSummaryPrinterOutputTest {
     }
     @Test
     void emptySubmissionLogsAsPinned() throws Exception {
-        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), null, null, null, null, "empty-project", "Empty", null);
+        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), null, null, null, null, "empty-project", "Empty", null, List.of());
         ctx.getSubmissionModel().setProject(ctx.getProjectModel());
         ctx.getProjectModel().setModules(Lists.newArrayList());
 
@@ -69,7 +69,7 @@ class SubmissionSummaryPrinterOutputTest {
         return Joiner.on(StringUtils.LF).join(log.lines) + StringUtils.LF;
     }
     private static SubmissionContext fullContext() {
-        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), null, null, null, null, "example-service", "Example", null);
+        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), null, null, null, null, "example-service", "Example", null, List.of());
         ProjectModel project = ctx.getProjectModel();
         ModuleModel core = new ModuleModel();
         core.setId("core");

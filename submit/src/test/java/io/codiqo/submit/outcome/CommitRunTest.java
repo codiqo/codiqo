@@ -37,6 +37,7 @@ import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.CodeNavigation;
@@ -406,6 +407,36 @@ class CommitRunTest {
         assertEquals(Duration.ofMinutes(2).toMillis(), testRun.getTestPhaseMs());
         assertFalse(steps.contains("import"), "a run without a review imports only when the analysis loads");
     }
+    /**
+     * The test run prints Error Prone's warnings again only for the modules it recompiles, so the analysis reads the
+     * findings of both runs, the compile run's first and each finding once.
+     */
+    @Test
+    void theCompilerFindingsOfEveryRunThatPassedReachTheFullAnalysis() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        args.setReviewEnabled(false);
+        build.compile = () -> BuildVerdict.passed(Optional.of(Duration.ofMinutes(1)), List.of(finding(1), finding(2)));
+        build.test = () -> BuildVerdict.passed(Optional.of(Duration.ofMinutes(2)), List.of(finding(2), finding(3)));
+
+        CommitOutcome outcome = run(args, this::noReview).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        assertTrue(steps.contains("capture"), "analysed in full");
+        assertEquals(List.of(List.of(finding(1), finding(2), finding(3))), build.compilerFindings);
+    }
+    /** a commit whose tests failed is scored as degraded, with the findings of the compile run that passed */
+    @Test
+    void aCommitWhoseTestsFailedKeepsTheCompileRunsFindings() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        build.compile = () -> BuildVerdict.passed(Optional.of(Duration.ofMinutes(1)), List.of(finding(1)));
+        build.test = () -> new BuildVerdict.Failed("tests failed", AnalysisExcludeCategory.BUILD_FAILURE, "ATest.a:12 expected 1", false, CompileFailure.none());
+
+        CommitOutcome outcome = run(args, reviewed(succeeded())).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        assertEquals("tests failed", submission().getBuildFailure().getReason());
+        assertEquals(List.of(List.of(finding(1))), build.compilerFindings);
+    }
     /** the gate after the delta reads the languages the run loaded, and the excluded commit keeps its diff */
     @Test
     void anExclusionFoundAfterTheDeltaIsRecordedWithItsDiff() throws Exception {
@@ -505,6 +536,9 @@ class CommitRunTest {
     private static BuildVerdict authorsFailure() {
         return new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, BUILD_DETAIL, false, new CompileFailure(List.of(compileError()), true));
     }
+    private static CompilerFinding finding(int line) {
+        return new CompilerFinding("errorprone", "FormatString", "src/main/java/a/A.java", line, "extra format arguments: used 0, provided 2");
+    }
     private static CompileErrorModel compileError() {
         return new CompileErrorModel().path("src/main/java/a/A.java").line(1).column(10).message("cannot find symbol");
     }
@@ -529,6 +563,8 @@ class CommitRunTest {
         private Callable<BuildVerdict> modules = () -> BuildVerdict.passed(Optional.empty());
         private Callable<BuildVerdict> test = () -> BuildVerdict.passed(Optional.empty());
         private int compiled;
+        /** the compiler findings of each submission context the run assembled */
+        private final List<List<CompilerFinding>> compilerFindings = Lists.newArrayList();
 
         private ScriptedBuild(List<String> steps) {
             this.steps = steps;
@@ -572,6 +608,7 @@ class CommitRunTest {
         }
         @Override
         public void populateProjectModel(SubmissionContext ctx) {
+            compilerFindings.add(ctx.getCompilerFindings());
         }
         @Override
         public void printSummary(SubmissionContext ctx) {

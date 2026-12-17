@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
-import java.util.Objects;
+import java.util.Optional;
 
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -32,20 +32,17 @@ public class TimeMachineSupport {
      * pins host-side ProjectBuilder/Aether snapshot resolution to the commit instant (minus the back-off offset of
      * the attempt) for the duration of the action. only the inlined TimeMachineConfig String constants are referenced
      * — codiqo-maven-time-machine is provided-scope, so its classes are not loadable from the plugin realm; the
-     * properties are inert unless the extension is also on the host Maven's maven.ext.class.path. a null offset means
+     * properties are inert unless the extension is also on the host Maven's maven.ext.class.path. an empty offset means
      * the (successful) build resolved latest snapshots, so host-side resolution stays unpinned for consistency.
      *
      * <p>a pinned attempt that fails with a ProjectBuildingException — e.g. the registry exposes no deploy history
      * (CI without gcloud/ADC) and the resolver refuses a far-forward pick — is retried unpinned, preserving
      * pre-pinning behavior; only an unpinned failure reaches the caller's classification.
      */
-    public static <T> T withHostPinning(RunArgs args, Log log, FailableSupplier<T, Exception> action) throws Exception {
-        Duration offset = args.getTimeMachineTargetOffset();
-        if (BooleanUtils.and(new boolean[]{Objects.nonNull(offset), StringUtils.isNotBlank(args.getCommitId())})) {
+    public static <T> T withHostPinning(RunArgs args, Optional<Duration> offset, Log log, FailableSupplier<T, Exception> action) throws Exception {
+        if (BooleanUtils.and(new boolean[]{offset.isPresent(), StringUtils.isNotBlank(args.getCommitId())})) {
             System.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(resolveCommitTimestamp(args)));
-            if (offset.compareTo(Duration.ZERO) > 0) {
-                System.setProperty(TimeMachineConfig.PROP_TARGET_OFFSET, offset.toString());
-            }
+            offset.filter(shift -> shift.compareTo(Duration.ZERO) > 0).ifPresent(shift -> System.setProperty(TimeMachineConfig.PROP_TARGET_OFFSET, shift.toString()));
             try {
                 return action.get();
             } catch (ProjectBuildingException pbe) {

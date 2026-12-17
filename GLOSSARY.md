@@ -25,6 +25,12 @@ The separate Maven process a commit is built in, run twice: a compile run, then 
 the time-machine ladder settled on.
 _Avoid_: child build, sub-build
 
+**Snapshot pin**:
+The private local repository, its settings and the snapshot metadata that pin a commit's build to the snapshots of its
+time. The Maven fork holds it once a time-machine run built; the language server and the submitted dependencies read
+the same pins.
+_Avoid_: pinned repository, time-machine state
+
 **Full analysis**:
 The analysis of a commit's code once its build passed, or of the uncommitted changes, from loading the language servers
 to the submission it writes. It ends in a submission, or in an exclusion found in the commit's diff.

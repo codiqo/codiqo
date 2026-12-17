@@ -53,7 +53,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
     @Override
     public void accept(SubmissionContext ctx) {
         Path workTreeRealPath = resolveRealPath(ctx.getWorkTree());
-        ListMultimap<String, CompilerFinding> compilerFindings = Multimaps.index(ctx.getArgs().getCompilerFindings(), CompilerFinding::getPath);
+        ListMultimap<String, CompilerFinding> compilerFindings = Multimaps.index(ctx.getCompilerFindings(), CompilerFinding::getPath);
 
         for (FileAnalysis fileAnalysis : ctx.getAnalysis()) {
             FileChangeModel fileChangeModel = new FileChangeModel();

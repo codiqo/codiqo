@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -16,11 +17,14 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.SystemStreamLog;
+import org.apache.maven.project.MavenProject;
+import org.apache.maven.settings.Settings;
 import org.apache.maven.shared.invoker.InvocationRequest;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -30,11 +34,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.testing.TestRun;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.maven.coverage.CoverageInjectorConfig;
 import io.codiqo.maven.eventspy.CompileReport;
+import io.codiqo.maven.timemachine.TimeMachineConfig;
 import io.codiqo.submit.outcome.BuildVerdict;
 
 /**
@@ -56,6 +62,9 @@ class MavenForkTest {
 
     @TempDir
     Path jars;
+
+    @TempDir
+    Path hostRepository;
 
     private Git git;
     private RunArgs args;
@@ -168,11 +177,78 @@ class MavenForkTest {
         assertEquals(3, run.getTests());
         assertTrue(run.getCutOff().filter(reason -> Strings.CS.startsWith(reason, "the test run reached the build's deadline")).isPresent(), run.getCutOff().toString());
     }
+    /** a passed run's verdict carries the Error Prone warnings that run printed, each once */
+    @Test
+    void aPassedRunCarriesTheErrorProneWarningsItPrinted() throws Exception {
+        String warning = "[WARNING] " + workTree.toRealPath().resolve(SOURCE) + ":[1,10] [FormatString] extra format arguments: used 0, provided 2";
+        MavenFork fork = fork(withoutCoverage(), null, new ScriptedMaven(request -> {
+            out(request, warning, warning, "[INFO] BUILD SUCCESS");
+            return 0;
+        }));
+
+        BuildVerdict.Passed passed = (BuildVerdict.Passed) fork.compile(args, false, Duration.ZERO, TIMEOUT);
+        assertEquals(List.of(new CompilerFinding("errorprone", "FormatString", SOURCE, 1, "extra format arguments: used 0, provided 2")), passed.getCompilerFindings());
+    }
+    /**
+     * A time-machine run resolves the commit's snapshots into the project's private repository, which the language
+     * server's settings name, and records what it picked; closing the fork deletes that record.
+     */
+    @Test
+    void aTimeMachineRunPinsTheCommitsSnapshots() throws Exception {
+        ScriptedMaven maven = new ScriptedMaven(request -> 0);
+        MavenFork fork = new MavenFork(timeMachineSession(), withTimeMachine(), null, maven.invoker, new SystemStreamLog());
+
+        assertTrue(fork.compile(args, true, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
+        MavenFork.SnapshotPin pin = fork.snapshotPin().orElseThrow();
+        try {
+            InvocationRequest request = maven.requests.iterator().next();
+            assertEquals(pin.getLocalRepository(), request.getLocalRepositoryDirectory(null), "the build resolved into the pinned repository");
+            assertEquals(pin.getMetadataDirectory().getAbsolutePath(), request.getProperties().getProperty(TimeMachineConfig.PROP_META_DIR));
+            assertTrue(Strings.CS.contains(Files.readString(pin.getUserSettings().toPath()), pin.getLocalRepository().getAbsolutePath()),
+                    "the language server's settings name the pinned repository");
+
+            fork.close();
+            assertFalse(pin.getMetadataDirectory().exists(), "closing the fork deletes the snapshot metadata");
+        } finally {
+            FileUtils.deleteQuietly(pin.getLocalRepository());
+        }
+    }
+    /** the latest-snapshots fallback pins nothing, and drops the pin and the metadata of the rung that failed before it */
+    @Test
+    void theLatestSnapshotsFallbackPinsNothing() throws Exception {
+        MavenFork fork = new MavenFork(timeMachineSession(), withTimeMachine(), null, new ScriptedMaven(request -> 1, request -> 0).invoker, new SystemStreamLog());
+
+        assertTrue(fork.compile(args, true, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Failed);
+        MavenFork.SnapshotPin failedRung = fork.snapshotPin().orElseThrow();
+        try {
+            assertTrue(fork.compile(args, false, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
+            assertTrue(fork.snapshotPin().isEmpty(), "a build that pins no snapshot leaves no pin");
+            assertFalse(failedRung.getMetadataDirectory().exists(), "the failed rung's metadata is not attached to this build");
+            assertFalse(failedRung.getUserSettings().exists(), "the language server resolves from the user's own settings");
+        } finally {
+            FileUtils.deleteQuietly(failedRung.getLocalRepository());
+        }
+    }
     private MavenFork fork(MavenFork.Extensions extensions, String forkMavenOpts, ScriptedMaven maven) {
         return new MavenFork(mock(MavenSession.class, RETURNS_DEEP_STUBS), extensions, forkMavenOpts, maven.invoker, new SystemStreamLog());
     }
     private MavenFork.Extensions withCoverage() {
         return new MavenFork.Extensions(List.of(), List.of(jar("injector")), null, null, jar("agent"));
+    }
+    /** the session the time machine reads: the project its private repository is named after, and the host's own */
+    @SuppressWarnings("deprecation")
+    private MavenSession timeMachineSession() {
+        MavenProject top = new MavenProject();
+        top.setFile(workTree.resolve("pom.xml").toFile());
+
+        MavenSession toReturn = mock(MavenSession.class, RETURNS_DEEP_STUBS);
+        when(toReturn.getTopLevelProject()).thenReturn(top);
+        when(toReturn.getSettings()).thenReturn(new Settings());
+        when(toReturn.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir()).thenReturn(hostRepository.toFile());
+        return toReturn;
+    }
+    private MavenFork.Extensions withTimeMachine() {
+        return new MavenFork.Extensions(List.of(jar("time-machine")), null, null, null, null);
     }
     private MavenFork.Extensions withEventSpy() {
         return new MavenFork.Extensions(List.of(), null, null, List.of(jar("eventspy")), null);

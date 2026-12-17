@@ -234,7 +234,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
                          */
                         .checkedOutBranch(Optional.ofNullable(args.getGit().getBranch()).filter(not(JGit::isDetachedHead)))
                         .afterStep(step -> Optional.ofNullable(MEMORY_CHECKPOINTS.get(step)).ifPresent(checkpoint -> getLog().info(MemoryReport.snapshot(checkpoint))))
-                        .projectModel(new ProjectModelPopulator(getLog()))
+                        .projectModel(new ProjectModelPopulator(getLog(), Optional.empty()))
                         .summary(new SubmissionSummaryPrinter(getLog()))
                         .output(new OutputSerializer(preferYaml, logFactory.getLogger(OutputSerializer.class)))
                         .build()

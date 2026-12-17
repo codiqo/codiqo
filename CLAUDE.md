@@ -1555,10 +1555,11 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   participant in the always-injected `codiqo-maven-build-eventspy` jar) appends `-XepAllErrorsAsWarnings` to every
   `-Xplugin:ErrorProne` argument of maven-compiler-plugin and sets `showWarnings` (off, `-nowarn` hides them) in the
   fork's effective model, so the analysis clone's POMs stay the commit's and a released parent is reached too.
-  `ErrorProneWarnings` reads the `[WARNING] path:[line,col] [Check] message` lines of a passed build into
-  `RunArgs.compilerFindings`; `FileAnalysisPopulator` attaches those on added lines to their unit as `errorprone`
-  warnings, and the triage judges them through Error Prone's `StaticAnalysisLists` row. A project that also sets
-  `-Werror` or `failOnWarning` still fails: the extension leaves both alone.
+  `ErrorProneWarnings` reads the `[WARNING] path:[line,col] [Check] message` lines of each run that passed into its
+  verdict (`BuildVerdict.Passed`), `CommitRun` hands the submission context those of every passed run, and
+  `FileAnalysisPopulator` attaches them on added lines to their unit as `errorprone` warnings, and the triage judges
+  them through Error Prone's `StaticAnalysisLists` row. A project that also sets `-Werror` or `failOnWarning` still
+  fails: the extension leaves both alone.
 - **Gradle has local mode too** (`codiqoSubmitAnalysis`, on by default, `-Pcodiqo.review…` settings as on Maven): the
   analysis worker runs the commit through `CommitRun` (`io.codiqo.submit.outcome`), the one sequence of a commit's run,
   with Gradle's finished build behind `GradleCommitBuild`: it starts `LocalReviewRun` after the exclusion gates and joins

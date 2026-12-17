@@ -1,14 +1,18 @@
 package io.codiqo.submit;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
 import org.apache.commons.lang3.function.FailableSupplier;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 
+import com.google.common.collect.Lists;
+
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.client.model.TestRunModel;
@@ -59,6 +63,10 @@ public final class FullAnalysis {
     @Builder.Default
     private final Optional<TestRunModel> testRun = Optional.empty();
 
+    /** the compiler findings of the runs of the commit's build that passed; the uncommitted changes are built by no run */
+    @Builder.Default
+    private final List<CompilerFinding> compilerFindings = Lists.newArrayList();
+
     public Result run() throws Exception {
         try (AutoCloseable _ = importable.get()) {
             languages.load();
@@ -88,7 +96,8 @@ public final class FullAnalysis {
                 logFactory,
                 project.getCode(),
                 project.getName(),
-                project.getClientInfo());
+                project.getClientInfo(),
+                compilerFindings);
         projectModel.accept(ctx);
         SubmissionAssembly.full(ctx, summary);
         testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);

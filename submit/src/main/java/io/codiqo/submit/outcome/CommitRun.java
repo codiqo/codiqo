@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -15,12 +16,15 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.time.StopWatch;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.Lists;
+import com.google.common.collect.Sets;
 
 import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
@@ -94,6 +98,12 @@ public final class CommitRun {
     private Optional<CommitOutcome.Halted> halted = Optional.empty();
     /** started once the commit is checked out, for the test-run record's time of the whole analysis */
     private final StopWatch analysisClock = new StopWatch();
+    /**
+     * The compiler findings of every run of the commit's build that passed, compile run first. A test run prints Error
+     * Prone's warnings again only for the modules it recompiles, so its findings add to the compile run's rather than
+     * replace them. Every submission built after a run passed carries them, a degraded one after a failed test run too.
+     */
+    private final Set<CompilerFinding> compilerFindings = Sets.newLinkedHashSet();
 
     /** @param output where the analysis is written before it is sent, so a submission the server refuses can be read */
     public CommitRun(
@@ -220,6 +230,7 @@ public final class CommitRun {
     }
     /** a commit that compiled: its review, its tests and its full analysis, with the one language server they share */
     private CommitOutcome analyseCompiled(BuildVerdict.Passed compiled, LanguageProcessors registry) throws Exception {
+        compilerFindings.addAll(compiled.getCompilerFindings());
         PendingNavigation navigation = new PendingNavigation(args.getReviewNavigationImportWait());
         Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
         try {
@@ -259,6 +270,7 @@ public final class CommitRun {
                 throw failedAhead.get();
             }
             BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
+            compilerFindings.addAll(passed.getCompilerFindings());
             return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, compiled.getTook(), passed.getTook())));
         } finally {
             navigation.notImported("the run ended before the language server imported the work tree");
@@ -348,6 +360,7 @@ public final class CommitRun {
                     .projectModel(build::populateProjectModel)
                     .summary(build::printSummary)
                     .testRun(testRun)
+                    .compilerFindings(Lists.newArrayList(compilerFindings))
                     .output(output)
                     .build()
                     .run();
@@ -601,7 +614,7 @@ public final class CommitRun {
     }
     private SubmissionContext context(IndexingSummary index, CommitAnalysis analysis) {
         Path workTree = args.getGit().getWorkTree().toPath().normalize();
-        return SubmissionContext.create(args, index, analysis, workTree, logFactory, project.getCode(), project.getName(), project.getClientInfo());
+        return SubmissionContext.create(args, index, analysis, workTree, logFactory, project.getCode(), project.getName(), project.getClientInfo(), Lists.newArrayList(compilerFindings));
     }
     private void closeProjects() {
         for (ProjectSpec spec : args.getProjects()) {

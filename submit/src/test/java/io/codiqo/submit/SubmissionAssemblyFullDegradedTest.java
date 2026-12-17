@@ -55,7 +55,7 @@ class SubmissionAssemblyFullDegradedTest {
 
         analysis = new StubAnalysis();
         ctx = SubmissionContext.create(args, index(), analysis, workTree, StubAnalysis.LOGS,
-                "group:artifact", "test", new ClientInfoModel());
+                "group:artifact", "test", new ClientInfoModel(), List.of());
         ctx.getProjectModel().setModules(Lists.newArrayList(List.of(module("a"))));
 
         ModuleQualityTracker tracker = ctx.trackerFor("a");

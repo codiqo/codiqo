@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -74,7 +75,7 @@ class ModuleWalkSessionTest {
         request.setResolveDependencies(true);
 
         List<MavenProject> collected = Lists.newArrayList();
-        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), collected).isEmpty());
+        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), Optional.empty(), Optional.empty(), collected).isEmpty());
 
         assertEquals(2, collected.size());
         assertEquals(2, moduleSessions.size());
@@ -112,7 +113,7 @@ class ModuleWalkSessionTest {
         request.setResolveDependencies(true);
 
         List<MavenProject> collected = Lists.newArrayList();
-        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), collected).isEmpty());
+        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), Optional.empty(), Optional.empty(), collected).isEmpty());
 
         assertTrue(built.contains(toolsPom), "the entry names the POM file itself");
         assertEquals(List.of(tools.resolve("cli/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList(),
@@ -306,7 +307,7 @@ class ModuleWalkSessionTest {
         request.setResolveDependencies(true);
 
         List<MavenProject> toReturn = Lists.newArrayList();
-        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), toReturn).isEmpty());
+        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), Optional.empty(), Optional.empty(), toReturn).isEmpty());
         return toReturn;
     }
     private static File pom(Path moduleDir, String artifactId, String modules) throws Exception {

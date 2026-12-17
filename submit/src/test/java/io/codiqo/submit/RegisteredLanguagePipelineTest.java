@@ -78,7 +78,7 @@ class RegisteredLanguagePipelineTest {
                 registry.identifyAffectedSymbols(index, analysis);
                 registry.collectAndCapture(index, analysis);
 
-                SubmissionContext ctx = SubmissionContext.create(args, index, analysis, workTree, StubAnalysis.LOGS, "group:artifact", "test", new ClientInfoModel());
+                SubmissionContext ctx = SubmissionContext.create(args, index, analysis, workTree, StubAnalysis.LOGS, "group:artifact", "test", new ClientInfoModel(), List.of());
                 SubmissionAssembly.full(ctx);
                 file = ctx.getSubmissionModel().getFiles().iterator().next();
             }

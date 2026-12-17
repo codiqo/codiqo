@@ -139,7 +139,8 @@ class MavenDegradedSubmissionTest {
                 new HttpCodiqoServer("http://127.0.0.1:1", RunArgs.DEFAULT_RESOURCE_URL, () -> {
                     throw new IllegalStateException("no call to Codiqo is expected");
                 }, 5, 5, "com.example:demo", SourceHiding.NONE, new MavenMessageReporter(log)),
-                MavenCommitBuild.builder().args(args).project(project).log(log).build(),
+                /** a fork that never ran, so it pinned no snapshot */
+                MavenCommitBuild.builder().args(args).fork(new MavenFork(null, null, null, null, log)).project(project).log(log).build(),
                 new AnalysedProject("com.example:demo", "demo", new ClientInfoModel()),
                 new OutputSerializer(true, logs.getLogger(OutputSerializer.class)),
                 ReviewStarter.LOCAL,

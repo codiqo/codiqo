@@ -80,6 +80,13 @@ public final class MavenCommitBuild implements CommitBuild {
     private final Collection<MavenProject> reactors = Lists.newLinkedList();
     private ProjectBuildingRequest buildingRequest;
     /**
+     * How far before the commit instant the build resolves its snapshots: the rung of the time-machine ladder the compile
+     * run is on, then the one that compiled, and empty when the time machine is off or the build fell back to the latest
+     * snapshots. The host's model building (pre-flight, root model, module walk) pins to the same offset and the test run
+     * builds at it, so neither resolves other snapshots than the run that compiled.
+     */
+    private Optional<Duration> offset = Optional.empty();
+    /**
      * How long the fork of the compile run that compiled ran, the last rung of the time-machine ladder when it ran. The
      * test run gets what that run left of the build timeout, and the time travels in the test-run record. The host's
      * root model, built after the fork, is left out: it can resolve parent and BOM POMs over the network, and counting it
@@ -207,7 +214,7 @@ public final class MavenCommitBuild implements CommitBuild {
          * older commit.
          */
         if (args.isTimeMachineEnabled()) {
-            args.setTimeMachineTargetOffset(Duration.ZERO);
+            offset = Optional.of(Duration.ZERO);
             fork.warnIfHostTimeMachineMissing();
         }
 
@@ -216,7 +223,7 @@ public final class MavenCommitBuild implements CommitBuild {
         if (Objects.nonNull(args.getJavaHome())) {
             Maven.pinJdk(buildingRequest, args.getJavaHome());
         }
-        if (Objects.nonNull(args.getTimeMachineTargetOffset())) {
+        if (offset.isPresent()) {
             Maven.isolateRepositorySession(buildingRequest);
         }
         /**
@@ -224,7 +231,7 @@ public final class MavenCommitBuild implements CommitBuild {
          * .mvn/extensions.xml environment, so its resolution failures are not authoritative — the fork build decides,
          * and a genuine dependency problem resurfaces there
          */
-        walk.preFlight(args).ifPresent(failed -> log.warn(String.format("pre-flight host model building failed (%s), deferring to fork build", failed.getReason())));
+        walk.preFlight(args, offset).ifPresent(failed -> log.warn(String.format("pre-flight host model building failed (%s), deferring to fork build", failed.getReason())));
 
         BuildVerdict compiled;
         if (args.isTimeMachineEnabled()) {
@@ -234,7 +241,8 @@ public final class MavenCommitBuild implements CommitBuild {
         }
         if (compiled instanceof BuildVerdict.Passed passed) {
             compileTook = passed.getTook().orElseThrow();
-            compiledProject = walk.rootModel(args, buildingRequest);
+            fork.snapshotPin().map(MavenFork.SnapshotPin::getUserSettings).ifPresent(args::setMavenUserSettings);
+            compiledProject = walk.rootModel(args, offset, buildingRequest);
         }
         return compiled;
     }
@@ -244,7 +252,14 @@ public final class MavenCommitBuild implements CommitBuild {
      */
     @Override
     public BuildVerdict modules() throws Exception {
-        Optional<BuildVerdict.Failed> modules = walk.buildAndCollectModules(compiledProject, args.getGit().getWorkTree(), buildingRequest, args, reactors);
+        Optional<BuildVerdict.Failed> modules = walk.buildAndCollectModules(
+                compiledProject,
+                args.getGit().getWorkTree(),
+                buildingRequest,
+                args,
+                offset,
+                fork.snapshotPin().map(MavenFork.SnapshotPin::getLocalRepository),
+                reactors);
         if (modules.isPresent()) {
             return modules.get();
         }
@@ -271,11 +286,10 @@ public final class MavenCommitBuild implements CommitBuild {
     public BuildVerdict test() throws Exception {
         outOfModuleResources.giveBack();
 
-        Duration offset = args.getTimeMachineTargetOffset();
         return fork.test(
                 args,
-                Objects.nonNull(offset),
-                Optional.ofNullable(offset).orElse(Duration.ZERO),
+                offset.isPresent(),
+                offset.orElse(Duration.ZERO),
                 args.getBuildTimeout().minus(compileTook),
                 reactors.stream().flatMap(reactor -> TestReportDirectories.resolve(reactor).stream()).distinct().toList());
     }
@@ -287,7 +301,6 @@ public final class MavenCommitBuild implements CommitBuild {
     public ClassGraphSpec projects() throws Exception {
         ClassGraphSpec toReturn = MavenProjects.scan(log, args, reactors);
         log.info(MemoryReport.snapshot("after classgraph scan"));
-        args.setClassGraph(toReturn);
         return toReturn;
     }
     @Override
@@ -296,7 +309,7 @@ public final class MavenCommitBuild implements CommitBuild {
     }
     @Override
     public void populateProjectModel(SubmissionContext ctx) {
-        new ProjectModelPopulator(log).accept(ctx);
+        new ProjectModelPopulator(log, fork.snapshotPin().map(MavenFork.SnapshotPin::getMetadataDirectory)).accept(ctx);
     }
     @Override
     public void printSummary(SubmissionContext ctx) {
@@ -307,10 +320,10 @@ public final class MavenCommitBuild implements CommitBuild {
         Instant commitTimestamp = TimeMachineSupport.resolveCommitTimestamp(args);
         List<String> attemptFailures = Lists.newArrayList();
         BuildVerdict.Failed firstSkipped = null;
-        Duration offset = Duration.ZERO;
+        Duration rung = Duration.ZERO;
         for (;;) {
-            args.setTimeMachineTargetOffset(offset);
-            BuildVerdict outcome = fork.compile(args, true, offset, args.getBuildTimeout());
+            offset = Optional.of(rung);
+            BuildVerdict outcome = fork.compile(args, true, rung, args.getBuildTimeout());
             if (outcome instanceof BuildVerdict.Passed) {
                 return outcome;
             }
@@ -324,7 +337,7 @@ public final class MavenCommitBuild implements CommitBuild {
             if (Objects.isNull(firstSkipped)) {
                 firstSkipped = skipped;
             }
-            attemptFailures.add(attemptEntry("offset " + offset, skipped));
+            attemptFailures.add(attemptEntry("offset " + rung, skipped));
 
             /**
              * a timeout is the one failure the ladder must not answer with another attempt: it is no evidence that
@@ -332,7 +345,7 @@ public final class MavenCommitBuild implements CommitBuild {
              * deadline wrapping the whole commit can absorb.
              */
             if (skipped.isTimedOut()) {
-                log.warn(String.format("commit %s: time-machine build timed out at offset %s, not retrying", args.getCommitId(), offset));
+                log.warn(String.format("commit %s: time-machine build timed out at offset %s, not retrying", args.getCommitId(), rung));
                 return new BuildVerdict.Failed(
                         firstSkipped.getReason(), firstSkipped.getCategory(), attemptHistoryDetail(attemptFailures), true, firstSkipped.getCompileFailure());
             }
@@ -341,12 +354,12 @@ public final class MavenCommitBuild implements CommitBuild {
             if (AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE == skipped.getCategory()) {
                 next = Optional.empty();
             } else {
-                List<Instant> pickedDeploys = TimeMachineBackoff.readPickedDeploys(args.getTimeMachineMetaDir());
-                next = TimeMachineBackoff.nextOffset(TIME_MACHINE_BACKOFF_LADDER, offset, commitTimestamp, pickedDeploys);
+                List<Instant> pickedDeploys = TimeMachineBackoff.readPickedDeploys(fork.snapshotPin().map(MavenFork.SnapshotPin::getMetadataDirectory).orElseThrow());
+                next = TimeMachineBackoff.nextOffset(TIME_MACHINE_BACKOFF_LADDER, rung, commitTimestamp, pickedDeploys);
             }
             if (next.isEmpty()) {
-                log.warn(String.format("commit %s: time-machine build failed at offset %s (%s), retrying with latest snapshots", args.getCommitId(), offset, skipped.getReason()));
-                args.setTimeMachineTargetOffset(null);
+                log.warn(String.format("commit %s: time-machine build failed at offset %s (%s), retrying with latest snapshots", args.getCommitId(), rung, skipped.getReason()));
+                offset = Optional.empty();
                 BuildVerdict latest = fork.compile(args, false, Duration.ZERO, args.getBuildTimeout());
                 if (latest instanceof BuildVerdict.Failed lastSkipped) {
                     attemptFailures.add(attemptEntry("latest snapshots", lastSkipped));
@@ -363,8 +376,8 @@ public final class MavenCommitBuild implements CommitBuild {
                 return latest;
             }
 
-            offset = next.get();
-            log.warn(String.format("commit %s: time-machine build failed (%s), retrying with target offset %s", args.getCommitId(), skipped.getReason(), offset));
+            rung = next.get();
+            log.warn(String.format("commit %s: time-machine build failed (%s), retrying with target offset %s", args.getCommitId(), skipped.getReason(), rung));
         }
     }
     private static String attemptEntry(String label, BuildVerdict.Failed skipped) {

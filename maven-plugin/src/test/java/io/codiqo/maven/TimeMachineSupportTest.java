@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.format.DateTimeFormatter;
+import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.plugin.logging.Log;
@@ -57,39 +58,44 @@ class TimeMachineSupportTest {
 
     @Test
     void pinsCommitTimestampDuringActionAndClearsAfter() throws Exception {
-        RunArgs args = argsWithOffset(Duration.ZERO);
+        RunArgs args = args();
+        Optional<Duration> offset = Optional.of(Duration.ZERO);
 
-        String seen = TimeMachineSupport.withHostPinning(args, LOG, () -> System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
+        String seen = TimeMachineSupport.withHostPinning(args, offset, LOG, () -> System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
 
         assertEquals(DateTimeFormatter.ISO_INSTANT.format(commit.getCommitterIdent().getWhenAsInstant()), seen);
         assertNull(System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
     }
     @Test
     void positiveOffsetIsExposedDuringAction() throws Exception {
-        RunArgs args = argsWithOffset(Duration.ofHours(4));
+        RunArgs args = args();
+        Optional<Duration> offset = Optional.of(Duration.ofHours(4));
 
-        String seen = TimeMachineSupport.withHostPinning(args, LOG, () -> System.getProperty(TimeMachineConfig.PROP_TARGET_OFFSET));
+        String seen = TimeMachineSupport.withHostPinning(args, offset, LOG, () -> System.getProperty(TimeMachineConfig.PROP_TARGET_OFFSET));
 
         assertEquals("PT4H", seen);
         assertNull(System.getProperty(TimeMachineConfig.PROP_TARGET_OFFSET));
     }
     @Test
     void zeroOffsetSetsNoOffsetProperty() throws Exception {
-        RunArgs args = argsWithOffset(Duration.ZERO);
+        RunArgs args = args();
+        Optional<Duration> offset = Optional.of(Duration.ZERO);
 
-        assertNull(TimeMachineSupport.withHostPinning(args, LOG, () -> System.getProperty(TimeMachineConfig.PROP_TARGET_OFFSET)));
+        assertNull(TimeMachineSupport.withHostPinning(args, offset, LOG, () -> System.getProperty(TimeMachineConfig.PROP_TARGET_OFFSET)));
     }
     @Test
-    void nullOffsetLeavesResolutionUnpinned() throws Exception {
-        RunArgs args = argsWithOffset(null);
+    void emptyOffsetLeavesResolutionUnpinned() throws Exception {
+        RunArgs args = args();
+        Optional<Duration> offset = Optional.empty();
 
-        assertNull(TimeMachineSupport.withHostPinning(args, LOG, () -> System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP)));
+        assertNull(TimeMachineSupport.withHostPinning(args, offset, LOG, () -> System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP)));
     }
     @Test
     void retriesUnpinnedWhenPinnedModelBuildingFails() throws Exception {
-        RunArgs args = argsWithOffset(Duration.ZERO);
+        RunArgs args = args();
+        Optional<Duration> offset = Optional.of(Duration.ZERO);
 
-        String seen = TimeMachineSupport.withHostPinning(args, LOG, () -> {
+        String seen = TimeMachineSupport.withHostPinning(args, offset, LOG, () -> {
             if (StringUtils.isNotBlank(System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP))) {
                 throw new ProjectBuildingException("project", "pinned failure", (Throwable) null);
             }
@@ -101,19 +107,19 @@ class TimeMachineSupportTest {
     }
     @Test
     void clearsPropertiesWhenActionThrows() {
-        RunArgs args = argsWithOffset(Duration.ofMinutes(15));
+        RunArgs args = args();
+        Optional<Duration> offset = Optional.of(Duration.ofMinutes(15));
 
-        assertThrows(IllegalStateException.class, () -> TimeMachineSupport.withHostPinning(args, LOG, () -> {
+        assertThrows(IllegalStateException.class, () -> TimeMachineSupport.withHostPinning(args, offset, LOG, () -> {
             throw new IllegalStateException("boom");
         }));
         assertNull(System.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
         assertNull(System.getProperty(TimeMachineConfig.PROP_TARGET_OFFSET));
     }
-    private RunArgs argsWithOffset(Duration offset) {
-        RunArgs args = new RunArgs();
-        args.setGit(repository);
-        args.setCommitId(commit.getName());
-        args.setTimeMachineTargetOffset(offset);
-        return args;
+    private RunArgs args() {
+        RunArgs toReturn = new RunArgs();
+        toReturn.setGit(repository);
+        toReturn.setCommitId(commit.getName());
+        return toReturn;
     }
 }

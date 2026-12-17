@@ -56,13 +56,14 @@ class LatestSnapshotsFallbackTest {
         File extension = tempDir.resolve("codiqo-maven-time-machine.jar").toFile();
         RunArgs args = args();
 
-        Properties props = compiled(extension, args).getProperties();
+        InvocationRequest request = compiled(extension, args);
+        Properties props = request.getProperties();
 
         assertEquals(DateTimeFormatter.ISO_INSTANT.format(COMMITTED), props.getProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP));
         assertEquals(Boolean.TRUE.toString(), props.getProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS));
         assertTrue(Strings.CS.contains(props.getProperty(EXTENSION_CLASS_PATH), extension.getAbsolutePath()), "the time machine is loaded for its plugin pins");
         assertNull(props.getProperty(TimeMachineConfig.PROP_META_DIR), "a build that pins no snapshot writes no snapshot metadata");
-        assertNull(args.getLocalRepositoryDir(), "the fallback resolves from the shared local repository");
+        assertNull(request.getLocalRepositoryDirectory(null), "the fallback resolves from the shared local repository");
     }
     @Test
     void aRunWithTheTimeMachineDisabledPinsNothing() throws Exception {

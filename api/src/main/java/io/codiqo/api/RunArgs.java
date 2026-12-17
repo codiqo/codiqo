@@ -43,7 +43,6 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import edu.umd.cs.findbugs.Priorities;
-import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.util.DownloadFailedException;
 import io.codiqo.util.Fetch;
 import lombok.Data;
@@ -452,14 +451,6 @@ public class RunArgs {
     private transient List<String> gradleArguments = Lists.newArrayList();
 
     /**
-     * Bytecode index over the built reactor, assigned by the Maven analyze mojo for the duration of the analysis.
-     * Readers reach the same scan through their own {@link ProjectSpec} rather than off this field, which is why it
-     * has no getter call sites in the engine.
-     */
-    @Nullable
-    private transient ClassGraphSpec classGraph;
-
-    /**
      * Wall clock for the whole forked build. Exceeding it is treated as a build failure, so it interacts with
      * {@link #skipOnBuildFailure} rather than merely aborting. Sized below the
      * per-commit deadline of the surrounding pipeline: a value that outlives that deadline converts a slow build
@@ -834,50 +825,18 @@ public class RunArgs {
     @Setting
     private transient File outputDirectory;
 
-    /** Sidecar directory where the time-machine extension records which snapshot timestamp each dependency resolved to. Owned by the mojo: recreated per attempt and deleted when the run leaves time-machine mode. */
-    @Nullable
-    private transient File timeMachineMetaDir;
-
     /**
-     * Private local Maven repository holding one pinned timestamp per snapshot, so the back-off ladder's attempts
-     * cannot overwrite each other's pins and the language server's own resolution reads the same versions the build
-     * used. Its path is stable per project rather than per commit, because JDT's shared index is keyed by absolute
-     * jar path and a fresh directory would re-index every dependency.
+     * Generated {@code settings.xml} pointing the language server at the private local repository the commit's build
+     * resolved its snapshots into, so its own resolution reads the versions the build used. Set by the Maven commit build
+     * from the fork's snapshot pin once the compile run passed; unset when the build pinned nothing.
      */
-    @Nullable
-    private transient File localRepositoryDir;
-
-    /** Generated {@code settings.xml} pointing the fork and the language server at {@link #localRepositoryDir}. Owned by the mojo alongside it. */
     @Nullable
     private transient File mavenUserSettings;
-
-    /**
-     * How far before the commit instant to resolve snapshots. Non-null also switches on host-side pinning and an
-     * isolated repository session for model building in this JVM, so it doubles as the "time machine is active for
-     * this attempt" signal; the back-off ladder walks it outward when a commit-date snapshot is unavailable.
-     */
-    @Nullable
-    private transient Duration timeMachineTargetOffset;
-
-    /** File the build-failure EventSpy writes structured failure detail to. Preferred over scraped stdout/stderr when present, and read under {@link #buildErrorCaptureLimit}. */
-    @Nullable
-    private transient File buildFailureReportFile;
-
-    /** File the compile-report EventSpy writes the compile run's module results to, read for the compile errors a failed build sends. */
-    @Nullable
-    private transient File compileReportFile;
 
     /** File module and analysis-stage progress is appended to, for a watcher outside the build; unset writes nothing. */
     @Nullable
     @Setting
     private transient File buildProgressFile;
-
-    /**
-     * The compiler-plugin findings (Error Prone) the successful build of the analysed commit printed, set by the
-     * build tool's integration once that build passed. The fork turns Error Prone's errors into warnings so a check
-     * failing does not exclude a commit that compiles, and these are those warnings, triaged like PMD and SpotBugs.
-     */
-    private transient List<CompilerFinding> compilerFindings = Lists.newArrayList();
 
     /**
      * The share of executed tests that, failing or erroring, holds the commit's score out of every figure until someone

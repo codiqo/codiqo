@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -43,6 +44,11 @@ public class ProjectModelPopulator implements SubmissionPopulator {
     private static final int DIRECT_TRAIL_LENGTH = 2;
 
     private final Log log;
+    /**
+     * Where the time-machine extension recorded which snapshot timestamp each dependency of the commit's build resolved
+     * to, attached to the submitted dependencies; empty when the build pinned no snapshot.
+     */
+    private final Optional<File> snapshotMetadataDirectory;
 
     @Override
     public void accept(SubmissionContext ctx) {
@@ -50,7 +56,7 @@ public class ProjectModelPopulator implements SubmissionPopulator {
             ctx.getProjectModel().setDefaultBranch(ctx.getArgs().getDefaultBranch());
         }
         populateRepositoryUrls(ctx);
-        populateDependencies(ctx);
+        populateDependencies(ctx, snapshotMetadataDirectory.map(ProjectModelPopulator::loadSnapshotMetadata).orElseGet(Maps::newHashMap));
         populateModules(ctx);
         ctx.getSubmissionModel().setProject(ctx.getProjectModel());
     }
@@ -64,8 +70,7 @@ public class ProjectModelPopulator implements SubmissionPopulator {
             }
         });
     }
-    private static void populateDependencies(SubmissionContext ctx) {
-        Map<Triple<String, String, String>, SnapshotMetadataModel> snapshotMetadataByCoordinate = loadSnapshotMetadata(ctx.getArgs().getTimeMachineMetaDir());
+    private static void populateDependencies(SubmissionContext ctx, Map<Triple<String, String, String>, SnapshotMetadataModel> snapshotMetadataByCoordinate) {
         ctx.getArgs().getProjects().stream()
                 .filter(spec -> spec instanceof MavenProjectWrapper)
                 .map(spec -> (MavenProjectWrapper) spec)
