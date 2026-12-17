@@ -4,11 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.IOException;
-import java.io.InterruptedIOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Deque;
@@ -30,10 +25,6 @@ import com.networknt.schema.Error;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 
-import io.codiqo.util.RequestAuthorizer;
-import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.HttpHeaderValues;
-import io.netty.handler.codec.http.HttpResponseStatus;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -41,11 +32,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Agents that act out a script in place of OpenCode, for tests of a whole local review. Each turn the review sends runs
- * the next scripted step, in the order the review sends them. A step answers through the review's own answer server, over
- * MCP with the calling session named as OpenCode names it, starts reviewers and calls the model through the review's
- * relay, at the end points the review starts its agents with. The sessions keep what OpenCode would record of them: the
- * agent, the children, the prompts and how each last turn ended. Every call to an answer tool is checked against the
- * tool's schema first, as OpenCode checks it, so a scripted answer is one OpenCode would let through.
+ * the next scripted step, in the order the review sends them. A step calls the review's tools on the answers the review
+ * starts its agents with ({@link ReviewAnswers#call}), naming the calling session, starts reviewers and calls the model
+ * through the review's relay. The agents call each tool by a name of their own ({@link #calledName}), so what a review
+ * names a tool by is shown to come from its agents. The sessions keep what OpenCode would record of them: the agent, the
+ * children, the prompts and how each last turn ended. Every call to an answer tool is checked against the tool's schema
+ * first, as OpenCode checks it, so a scripted answer is one OpenCode would let through.
  */
 class ScriptedAgents implements ReviewAgents {
     /** how much of an unscripted prompt a failure shows */
@@ -56,12 +48,11 @@ class ScriptedAgents implements ReviewAgents {
     final List<String> prompts = Lists.newArrayList();
 
     private final Deque<Step> steps;
-    /** read by the answer server's threads too, when a coordinator's answer looks at its running sub-agents */
+    /** read by other threads too: a step's late review is submitted from a thread of its own while the coordinator's answer looks at its running sub-agents */
     private final Map<String, Session> sessions = Collections.synchronizedMap(Maps.newLinkedHashMap());
     private final JsonMapper mapper = JsonMapper.builder().build();
-    private final HttpClient http = HttpClient.newHttpClient();
     private ReviewEndpoint model;
-    private ReviewAnswers.Endpoint answers;
+    private ReviewAnswers answers;
     private boolean closed;
     private int nextId;
     /** the next look at the running reviewers fails, as a call to OpenCode that could not be answered */
@@ -71,9 +62,13 @@ class ScriptedAgents implements ReviewAgents {
         this.steps = Queues.newArrayDeque(List.of(steps));
     }
     @Override
-    public ReviewSessions start(Path workTree, ReviewEndpoint reviewModel, ReviewAnswers.Endpoint endpointAnswers, List<String> namingRules) {
+    public String calledName(String toolName) {
+        return "scripted_" + toolName;
+    }
+    @Override
+    public ReviewSessions start(Path workTree, ReviewEndpoint reviewModel, ReviewAnswers reviewAnswers, List<String> namingRules) {
         this.model = reviewModel;
-        this.answers = endpointAnswers;
+        this.answers = reviewAnswers;
         return new Sessions();
     }
     /** whether the review stopped its agents */
@@ -136,42 +131,23 @@ class ScriptedAgents implements ReviewAgents {
         void runsOutOfTime() {
             outOfTime = true;
         }
-        /** calls a tool of the answer server as the given session and returns the tool's result */
-        JsonNode call(String callerId, String tool, String arguments) throws IOException {
-            ObjectNode request = mapper.createObjectNode().put("jsonrpc", "2.0").put("id", ++nextId).put("method", "tools/call");
-            ObjectNode params = request.putObject("params").put("name", tool);
-            params.set("arguments", mapper.readTree(arguments));
-            AnswerTool.byToolName(tool).ifPresent(answerTool -> assertEquals(List.of(), schemaErrors(answerTool, params.get("arguments")),
+        /** calls one of the review's tools as the given session and returns what the call got back */
+        ReviewAnswers.Reply call(String callerId, String tool, String arguments) {
+            JsonNode parsed = mapper.readTree(arguments);
+            AnswerTool.byToolName(tool).ifPresent(answerTool -> assertEquals(List.of(), schemaErrors(answerTool, parsed),
                     "OpenCode refuses this " + answerTool + " call before it reaches the answer server: " + arguments));
-            params.putObject("_meta").put(ReviewAnswers.SESSION_META, callerId);
-
-            HttpResponse<String> response = send(HttpRequest.newBuilder(URI.create(answers.getUrl()))
-                    .header(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(answers.getSecret()))
-                    .header(HttpHeaderNames.CONTENT_TYPE.toString(), HttpHeaderValues.APPLICATION_JSON.toString())
-                    .POST(HttpRequest.BodyPublishers.ofString(request.toString())));
-            assertEquals(HttpResponseStatus.OK.code(), response.statusCode(), response.body());
-            return mapper.readTree(response.body()).path("result");
+            return answers.call(Optional.of(callerId), tool, parsed);
         }
         /** answers this turn with its tool, after reading the reviewers' reports as a coordinator must */
-        void answer(AnswerTool tool, String arguments) throws IOException {
+        void answer(AnswerTool tool, String arguments) {
             if (tool == AnswerTool.ANSWER) {
                 call(sessionId, ReviewAnswers.REVIEWS_TOOL, "{}");
             }
-            assertFalse(call(sessionId, tool.getToolName(), arguments).path("isError").asBoolean(), tool + " refused " + arguments);
+            assertFalse(call(sessionId, tool.getToolName(), arguments).isError(), tool + " refused " + arguments);
         }
         /** one call to the model, which the provider behind the review's relay fails ({@link UnavailableProvider}) */
         void callTheModel() throws IOException {
             UnavailableProvider.callThrough(model.getBaseUrl(), model.getApiKey());
-        }
-        private HttpResponse<String> send(HttpRequest.Builder request) throws IOException {
-            try {
-                return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
-            } catch (InterruptedException err) {
-                Thread.currentThread().interrupt();
-                InterruptedIOException toThrow = new InterruptedIOException("interrupted while a scripted agent called " + request.build().uri());
-                toThrow.initCause(err);
-                throw toThrow;
-            }
         }
     }
 
@@ -256,7 +232,6 @@ class ScriptedAgents implements ReviewAgents {
         @Override
         public void close() {
             closed = true;
-            http.close();
         }
     }
 }

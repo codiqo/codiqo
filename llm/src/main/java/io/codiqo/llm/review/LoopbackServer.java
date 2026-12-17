@@ -21,7 +21,7 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 /**
  * A loop back HTTP server made for one review, its exchanges on virtual threads, with a secret of its own. Any process
  * on the machine can reach a loop back port, so the handler serves a caller only when {@link #isAuthorized} accepts
- * the secret it presents. {@link LlmRelay} and {@link ReviewAnswers} are both served this way.
+ * the secret it presents. {@link LlmRelay} and {@link OpenCodeAnswerServer} are both served this way.
  */
 public final class LoopbackServer implements AutoCloseable {
     private final HttpServer server;

@@ -23,7 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 class OpenCodeReviewConfigTest {
     private static final List<String> NAMING_RULES = List.of("For a file of the test language, the signature is Container.member(params).");
-    private static final ReviewAnswers.Endpoint ANSWERS = new ReviewAnswers.Endpoint("http://127.0.0.1:9/mcp", "answers-secret");
+    private static final OpenCodeAnswerServer.Endpoint ANSWERS = new OpenCodeAnswerServer.Endpoint("http://127.0.0.1:9/mcp", "answers-secret");
 
     @Test
     void agentsUseTheConfiguredModelsAndProvider() throws Exception {
@@ -249,7 +249,7 @@ class OpenCodeReviewConfigTest {
     @Test
     void theAgentsReachTheAnswersServerWithItsSecret() {
         JsonNode server = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LOCAL_LLM_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false)
-                .path("mcp").path("servers").path(ReviewAnswers.SERVER);
+                .path("mcp").path("servers").path(OpenCodeAnswerServer.SERVER);
 
         assertEquals("remote", server.path("type").asString());
         assertEquals("http://127.0.0.1:9/mcp", server.path("url").asString());
@@ -360,7 +360,7 @@ class OpenCodeReviewConfigTest {
         List<String> toReturn = Lists.newArrayList();
         agent.path("permissions").forEach(rule -> {
             String action = rule.path("action").asString();
-            if (BooleanUtils.and(new boolean[] { action.startsWith(ReviewAnswers.SERVER + "_"), "allow".equals(rule.path("effect").asString()) })) {
+            if (BooleanUtils.and(new boolean[] { action.startsWith(OpenCodeAnswerServer.SERVER + "_"), "allow".equals(rule.path("effect").asString()) })) {
                 toReturn.add(action);
             }
         });

@@ -73,7 +73,7 @@ public class OpenCodeReviewConfig {
      * @param namingRules how a reviewer writes a unit's signature, one rule per language the commit changes
      * @param navigation whether the answer server also serves the {@link NavigationTool}s, which every agent may then call
      */
-    public ObjectNode build(RunArgs args, ReviewEndpoint endpoint, ReviewAnswers.Endpoint answers, String conventionGuidance, List<String> namingRules, ReviewTags tags,
+    public ObjectNode build(RunArgs args, ReviewEndpoint endpoint, OpenCodeAnswerServer.Endpoint answers, String conventionGuidance, List<String> namingRules, ReviewTags tags,
             boolean navigation) {
         JsonMapper mapper = JsonMapper.builder().build();
         ObjectNode toReturn = mapper.createObjectNode();
@@ -115,7 +115,7 @@ public class OpenCodeReviewConfig {
          * JavaScript that calls them inside an "execute" tool, so an answer would be a script holding an object literal
          * rather than a tool call whose arguments OpenCode checks against the tool's schema.
          */
-        ObjectNode server = toReturn.putObject("mcp").putObject("servers").putObject(ReviewAnswers.SERVER);
+        ObjectNode server = toReturn.putObject("mcp").putObject("servers").putObject(OpenCodeAnswerServer.SERVER);
         server.put("type", "remote");
         server.put("url", answers.getUrl());
         server.putObject("headers").put(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(answers.getSecret()));
@@ -127,14 +127,14 @@ public class OpenCodeReviewConfig {
         ObjectNode reviewer = agents.putObject(REVIEWER);
         reviewer.put("mode", "subagent");
         reviewer.put("description", "Reviews part of a commit with shell and file tools that leave the checkout untouched. It submits its review with "
-                + AnswerTool.REVIEW.getOpenCodeName() + ", and " + ReviewAnswers.openCodeName(ReviewAnswers.REVIEWS_TOOL)
+                + OpenCodeAnswerServer.calledName(AnswerTool.REVIEW.getToolName()) + ", and " + OpenCodeAnswerServer.calledName(ReviewAnswers.REVIEWS_TOOL)
                 + " returns that review; its reply text is one sentence, not the review");
         reviewer.put("model", PROVIDER + "/" + args.getReviewReviewerModel());
         reviewer.put("steps", args.getReviewReviewerSteps());
         reviewer.put("system", prompt("opencode/module-reviewer", AnswerTool.REVIEW, args.getReviewReviewerSteps(), args, conventionGuidance, namingRules, tags, navigation));
         ArrayNode reviewerPermissions = reviewer.putArray("permissions");
         addReviewPermissions(reviewerPermissions, navigation);
-        rule(reviewerPermissions, AnswerTool.REVIEW.getOpenCodeName(), "*", "allow");
+        rule(reviewerPermissions, OpenCodeAnswerServer.calledName(AnswerTool.REVIEW.getToolName()), "*", "allow");
 
         ObjectNode coordinator = agents.putObject(COORDINATOR);
         coordinator.put("mode", "primary");
@@ -147,9 +147,9 @@ public class OpenCodeReviewConfig {
         rule(coordinatorPermissions, "subagent", "*", "deny");
         rule(coordinatorPermissions, "subagent", REVIEWER, "allow");
         /** the labelling and triage turns run in forks of the coordinator's session, with its permissions */
-        rule(coordinatorPermissions, ReviewAnswers.openCodeName(ReviewAnswers.REVIEWS_TOOL), "*", "allow");
+        rule(coordinatorPermissions, OpenCodeAnswerServer.calledName(ReviewAnswers.REVIEWS_TOOL), "*", "allow");
         for (AnswerTool tool : List.of(AnswerTool.ANSWER, AnswerTool.LABELS, AnswerTool.TRIAGE)) {
-            rule(coordinatorPermissions, tool.getOpenCodeName(), "*", "allow");
+            rule(coordinatorPermissions, OpenCodeAnswerServer.calledName(tool.getToolName()), "*", "allow");
         }
 
         return toReturn;
@@ -160,7 +160,7 @@ public class OpenCodeReviewConfig {
         EXPLORE_ALLOWED.forEach(allowed -> rule(permissions, allowed.getLeft(), allowed.getRight(), "allow"));
         if (navigation) {
             for (NavigationTool tool : NavigationTool.values()) {
-                rule(permissions, tool.getOpenCodeName(), "*", "allow");
+                rule(permissions, OpenCodeAnswerServer.calledName(tool.getToolName()), "*", "allow");
             }
         }
         rule(permissions, "read", "*.env", "deny");
@@ -254,10 +254,10 @@ public class OpenCodeReviewConfig {
             boolean navigation) {
         Context ctx = answering(answer, args);
         ctx.setVariable("navigation", navigation);
-        ctx.setVariable("callersTool", NavigationTool.CALLERS.getOpenCodeName());
-        ctx.setVariable("referencesTool", NavigationTool.REFERENCES.getOpenCodeName());
-        ctx.setVariable("implementationsTool", NavigationTool.IMPLEMENTATIONS.getOpenCodeName());
-        ctx.setVariable("definitionTool", NavigationTool.DEFINITION.getOpenCodeName());
+        ctx.setVariable("callersTool", OpenCodeAnswerServer.calledName(NavigationTool.CALLERS.getToolName()));
+        ctx.setVariable("referencesTool", OpenCodeAnswerServer.calledName(NavigationTool.REFERENCES.getToolName()));
+        ctx.setVariable("implementationsTool", OpenCodeAnswerServer.calledName(NavigationTool.IMPLEMENTATIONS.getToolName()));
+        ctx.setVariable("definitionTool", OpenCodeAnswerServer.calledName(NavigationTool.DEFINITION.getToolName()));
         ctx.setVariable("namingRules", namingRules);
         ctx.setVariable("technicalTags", tags.getTechnical());
         ctx.setVariable("functionalTags", tags.getFunctional());
@@ -274,9 +274,9 @@ public class OpenCodeReviewConfig {
     /** a prompt that is answered through the tool, with the calls the agent gets before its answer counts as refused */
     private static Context answering(AnswerTool answer, RunArgs args) {
         Context toReturn = new Context();
-        toReturn.setVariable("answerTool", answer.getOpenCodeName());
-        toReturn.setVariable("coordinatorTool", AnswerTool.ANSWER.getOpenCodeName());
-        toReturn.setVariable("reportsTool", ReviewAnswers.openCodeName(ReviewAnswers.REVIEWS_TOOL));
+        toReturn.setVariable("answerTool", OpenCodeAnswerServer.calledName(answer.getToolName()));
+        toReturn.setVariable("coordinatorTool", OpenCodeAnswerServer.calledName(AnswerTool.ANSWER.getToolName()));
+        toReturn.setVariable("reportsTool", OpenCodeAnswerServer.calledName(ReviewAnswers.REVIEWS_TOOL));
         toReturn.setVariable("attempts", Math.max(1, args.getReviewAnswerAttempts()));
         return toReturn;
     }

@@ -62,9 +62,6 @@ public enum NavigationTool {
     public String getToolName() {
         return toolName;
     }
-    public String getOpenCodeName() {
-        return ReviewAnswers.openCodeName(toolName);
-    }
     public String getDescription() {
         return description;
     }

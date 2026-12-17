@@ -33,10 +33,6 @@ public enum AnswerTool {
     public String getToolName() {
         return toolName;
     }
-    /** the name the agents call the tool by: OpenCode prefixes every tool of an MCP server with the server's name */
-    public String getOpenCodeName() {
-        return ReviewAnswers.openCodeName(toolName);
-    }
     public String getDescription() {
         return description;
     }

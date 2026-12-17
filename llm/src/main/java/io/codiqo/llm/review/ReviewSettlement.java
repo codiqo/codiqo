@@ -32,14 +32,16 @@ public class ReviewSettlement {
      * single 503 OpenCode retried during the coordinator's turn would make a labelling turn cut off at its step cap the
      * provider's failure, a halt that comes back on every resume when the commit's units are what ran the turn to its cap.
      * The coordinator's turn, during which the reviewers run, spans the whole review up to it.
+     *
+     * @param tool the name the agents call the session's answer tool by, which a failure names
      */
-    public Optional<ReviewVerdict> turn(Session session, AnswerTool tool, LlmRelay.ProviderCount before, LlmRelay.ProviderCount after) throws IOException {
+    public Optional<ReviewVerdict> turn(Session session, String tool, LlmRelay.ProviderCount before, LlmRelay.ProviderCount after) throws IOException {
         Optional<ReviewVerdict> failed = failureOf(session, tool, after);
         if (BooleanUtils.or(new boolean[] { failed.isPresent(), session.getAnswer().isAccepted() })) {
             return failed;
         }
         return Optional.of(unanswered(
-                "session " + session.getId() + " was cut off before it called " + tool.getOpenCodeName() + ", so it gave no answer",
+                "session " + session.getId() + " was cut off before it called " + tool + ", so it gave no answer",
                 after.failedSince(before),
                 after));
     }
@@ -54,8 +56,10 @@ public class ReviewSettlement {
      * parallel reviewers share the relay. Reviewers that failed differently settle the review as the provider's failure
      * when one of them failed on the provider, whatever order OpenCode lists them in: the halt is reported and the commit
      * reviewed again on resume, where an exclusion would leave it unscored over a review the provider broke.
+     *
+     * @param tool the name the agents call the reviewers' answer tool by, which a failure names
      */
-    public Optional<ReviewVerdict> reviewers(List<Session> reviewers, LlmRelay.ProviderCount count) throws IOException {
+    public Optional<ReviewVerdict> reviewers(List<Session> reviewers, String tool, LlmRelay.ProviderCount count) throws IOException {
         if (CollectionUtils.isEmpty(reviewers)) {
             return Optional.of(ReviewVerdict.commitFailure(new IOException("the coordinator started no reviewer, so nothing of the commit was reviewed"), count.getErrors()));
         }
@@ -63,7 +67,7 @@ public class ReviewSettlement {
         List<ReviewVerdict> failures = Lists.newArrayList();
         List<String> unanswered = Lists.newArrayList();
         for (Session reviewer : reviewers) {
-            Optional<ReviewVerdict> failed = failureOf(reviewer, AnswerTool.REVIEW, count);
+            Optional<ReviewVerdict> failed = failureOf(reviewer, tool, count);
             failed.ifPresent(failures::add);
             if (BooleanUtils.or(new boolean[] { failed.isPresent(), reviewer.getAnswer().isAccepted() })) {
                 continue;
@@ -122,7 +126,7 @@ public class ReviewSettlement {
      * before answers were tool calls. Empty when the session answered, and when it was cut off without either, at its
      * step cap for one, which its caller settles. The turn is read only when the answer does not settle the session.
      */
-    private Optional<ReviewVerdict> failureOf(Session session, AnswerTool tool, LlmRelay.ProviderCount count) throws IOException {
+    private Optional<ReviewVerdict> failureOf(Session session, String tool, LlmRelay.ProviderCount count) throws IOException {
         ReviewAnswers.AnswerState answer = session.getAnswer();
         if (answer.getUnreadable().isPresent()) {
             IllegalStateException unreadable = answer.getUnreadable().get();
@@ -143,7 +147,7 @@ public class ReviewSettlement {
             }
             case TurnEnd.Ending ending -> uncounted(session, count).or(() -> refusalOf(session, tool, count)).or(() -> switch (ending) {
                 case STOPPED_ON_ITS_OWN -> Optional.of(ReviewVerdict.commitFailure(
-                        new IOException("session " + sessionId + " ended its turn without calling " + tool.getOpenCodeName() + ", so it gave no answer"),
+                        new IOException("session " + sessionId + " ended its turn without calling " + tool + ", so it gave no answer"),
                         count.getErrors()));
                 case CUT_OFF -> Optional.empty();
             });
@@ -161,9 +165,9 @@ public class ReviewSettlement {
                 + "'s answer was turned away because OpenCode could not say whether its subagents were still reviewing", failed), count.getErrors()));
     }
     /** a refused answer, which the agent never corrected within its turn, is the commit's failure */
-    private Optional<ReviewVerdict> refusalOf(Session session, AnswerTool tool, LlmRelay.ProviderCount count) {
+    private Optional<ReviewVerdict> refusalOf(Session session, String tool, LlmRelay.ProviderCount count) {
         return session.getAnswer().getRefusal().map(refused -> ReviewVerdict.commitFailure(
-                new IOException("session " + session.getId() + "'s " + tool.getOpenCodeName() + " answer was refused: " + refused),
+                new IOException("session " + session.getId() + "'s " + tool + " answer was refused: " + refused),
                 count.getErrors()));
     }
     private ReviewVerdict unanswered(String why, boolean providerFailed, LlmRelay.ProviderCount count) {

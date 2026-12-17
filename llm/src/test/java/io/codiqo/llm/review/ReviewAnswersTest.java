@@ -6,10 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -20,10 +16,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 
 import org.apache.commons.lang3.StringUtils;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -35,13 +31,8 @@ import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.CodeReference;
 import io.codiqo.llm.NoopLog;
-import io.codiqo.util.RequestAuthorizer;
-import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.HttpHeaderValues;
-import io.netty.handler.codec.http.HttpResponseStatus;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 class ReviewAnswersTest {
     private static final String REVIEW = """
@@ -54,41 +45,27 @@ class ReviewAnswersTest {
             {"blocking":[],"major":[],"minor":[],"unitLabels":[{"file":"a/Refunds.java","signature":"refund(Order)","category":"ROUTINE","reason":"adds a guard"}],
              "observations":["adds a refund endpoint"],"notChecked":[]}""";
 
+    /** the names the agents here call the tools by, none of them OpenCode's, so a refusal is seen to use the ones it was given */
+    private static final UnaryOperator<String> NAMING = name -> "runtime_" + name;
+
     private final JsonMapper mapper = JsonMapper.builder().build();
-    private final HttpClient http = HttpClient.newHttpClient();
     private ReviewAnswers answers;
-    private int nextId;
 
     @BeforeEach
-    void start() throws Exception {
+    void start() {
         RunArgs args = new RunArgs();
         args.setReviewAnswerAttempts(2);
-        answers = ReviewAnswers.start(args, new NoopLog());
+        answers = new ReviewAnswers(args, Optional.empty(), NAMING, new NoopLog());
         answers.expectFromAnySession(new ReviewerAnswerKind());
     }
-    @AfterEach
-    void stop() {
-        answers.close();
-        http.close();
-    }
-    /** any process on the machine can reach the port, so only the review's own secret is served, and only over POST */
     @Test
-    void onlyTheReviewsSecretIsServed() throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(answers.endpoint().getUrl()));
-        assertEquals(HttpResponseStatus.UNAUTHORIZED.code(), http.send(request.copy().header(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer("guess"))
-                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
-        assertEquals(HttpResponseStatus.METHOD_NOT_ALLOWED.code(), http.send(request.copy().header(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(answers.endpoint().getSecret()))
-                .GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode());
-    }
-    @Test
-    void theAnswerToolsAreListedWithTheirSchemas() throws Exception {
-        assertEquals("2025-11-25", rpc("initialize", mapper.createObjectNode().put("protocolVersion", "2025-11-25")).path("result").path("protocolVersion").asString());
+    void theAnswerToolsAreListedWithTheirSchemas() {
+        List<ReviewAnswers.ListedTool> tools = answers.tools();
 
-        JsonNode tools = rpc("tools/list", mapper.createObjectNode()).path("result").path("tools");
         assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", ReviewAnswers.REVIEWS_TOOL),
-                tools.valueStream().map(tool -> tool.path("name").asString()).toList());
+                tools.stream().map(ReviewAnswers.ListedTool::getName).toList());
         assertEquals(List.of("blocking", "major", "minor", "unitLabels", "observations", "notChecked"),
-                tools.get(0).path("inputSchema").path("required").valueStream().map(JsonNode::asString).toList());
+                tools.getFirst().getInputSchema().path("required").valueStream().map(JsonNode::asString).toList());
     }
     /**
      * A reviewer's first accepted review is its answer: the coordinator once continued a reviewer that had answered with
@@ -96,11 +73,11 @@ class ReviewAnswersTest {
      */
     @Test
     void aReviewIsTakenFromAnySessionAndTheFirstOneStands() throws Exception {
-        JsonNode first = call("ses_r1", "submit_review", REVIEW);
-        JsonNode second = call("ses_r1", "submit_review", OTHER_REVIEW);
+        ReviewAnswers.Reply first = call("ses_r1", "submit_review", REVIEW);
+        ReviewAnswers.Reply second = call("ses_r1", "submit_review", OTHER_REVIEW);
 
-        assertFalse(first.path("isError").asBoolean(), first.toString());
-        assertTrue(text(second).contains("already accepted"), second.toString());
+        assertFalse(first.isError(), first.toString());
+        assertTrue(second.getText().contains("already accepted"), second.toString());
         assertEquals(List.of("adds a cancel endpoint"), answers.accepted("ses_r1", ReviewerAnswerKind.ReviewerAnswer.class).orElseThrow().getParsed().getObservations());
         assertEquals(Optional.empty(), answers.state("ses_r1").getRefusal());
     }
@@ -114,7 +91,7 @@ class ReviewAnswersTest {
         ExecutorService pool = Executors.newFixedThreadPool(reviewers);
         try {
             CountDownLatch start = new CountDownLatch(1);
-            List<Future<JsonNode>> calls = Lists.newArrayList();
+            List<Future<ReviewAnswers.Reply>> calls = Lists.newArrayList();
             for (int i = 0; i < reviewers; i++) {
                 String session = "ses_r" + i;
                 calls.add(pool.submit(() -> {
@@ -124,8 +101,8 @@ class ReviewAnswersTest {
             }
             start.countDown();
 
-            for (Future<JsonNode> call : calls) {
-                assertFalse(call.get(10, TimeUnit.SECONDS).path("isError").asBoolean());
+            for (Future<ReviewAnswers.Reply> call : calls) {
+                assertFalse(call.get(10, TimeUnit.SECONDS).isError());
             }
         } finally {
             pool.shutdownNow();
@@ -137,7 +114,7 @@ class ReviewAnswersTest {
         answers.expect("ses_coordinator", kind(AnswerTool.ANSWER, arguments -> arguments));
         call("ses_r1", "submit_review", REVIEW);
         call("ses_coordinator", ReviewAnswers.REVIEWS_TOOL, "{}");
-        assertFalse(call("ses_coordinator", "submit_answer", "{}").path("isError").asBoolean());
+        assertFalse(call("ses_coordinator", "submit_answer", "{}").isError());
         assertEquals(List.of(), answers.reviewersAfterAnswer("ses_coordinator"));
 
         call("ses_r2", "submit_review", OTHER_REVIEW);
@@ -153,30 +130,29 @@ class ReviewAnswersTest {
         RunArgs args = new RunArgs();
         args.setReviewAnswerAttempts(1);
         args.setReviewTimeout(SHORT_REVIEW);
-        answers.close();
-        answers = ReviewAnswers.start(args, new NoopLog());
+        answers = new ReviewAnswers(args, Optional.empty(), NAMING, new NoopLog());
         answers.expect("ses_coordinator", kind(AnswerTool.ANSWER, arguments -> arguments));
         Set<String> running = Sets.newConcurrentHashSet(List.of("ses_r1"));
         answers.watchReviewers(_ -> running);
 
-        JsonNode turnedAway = call("ses_coordinator", "submit_answer", "{}");
-        assertTrue(text(turnedAway).contains("[ses_r1] are still reviewing after " + SHORT_REVIEW), text(turnedAway));
+        ReviewAnswers.Reply turnedAway = call("ses_coordinator", "submit_answer", "{}");
+        assertTrue(turnedAway.getText().contains("[ses_r1] are still reviewing after " + SHORT_REVIEW), turnedAway.getText());
 
         running.clear();
-        assertFalse(call("ses_coordinator", "submit_answer", "{}").path("isError").asBoolean());
+        assertFalse(call("ses_coordinator", "submit_answer", "{}").isError());
     }
     /** a refused call says what is wrong, and a corrected call in the same turn is the answer */
     @Test
     void aRefusedAnswerSaysWhatIsWrongAndCanBeCorrected() throws Exception {
         answers.expect("ses_fork", new LabelsAnswerKind(U1));
 
-        JsonNode refused = call("ses_fork", "submit_labels", "{\"labels\":[]}");
-        assertTrue(refused.path("isError").asBoolean(), refused.toString());
-        assertTrue(text(refused).contains("labels: U1 has no label") && text(refused).contains("call codiqo_submit_labels again"), text(refused));
+        ReviewAnswers.Reply refused = call("ses_fork", "submit_labels", "{\"labels\":[]}");
+        assertTrue(refused.isError(), refused.toString());
+        assertTrue(refused.getText().contains("labels: U1 has no label") && refused.getText().contains("call runtime_submit_labels again"), refused.getText());
         assertEquals(Optional.of("labels: U1 has no label"), answers.state("ses_fork").getRefusal());
 
-        JsonNode corrected = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
-        assertFalse(corrected.path("isError").asBoolean(), corrected.toString());
+        ReviewAnswers.Reply corrected = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
+        assertFalse(corrected.isError(), corrected.toString());
         assertEquals("U1", answers.accepted("ses_fork", UnitLabels.class).orElseThrow().getParsed().getLabels().getFirst().getId());
         assertEquals(Optional.empty(), answers.state("ses_fork").getRefusal(), "an answer that was accepted in the end is not a refused one");
     }
@@ -186,21 +162,21 @@ class ReviewAnswersTest {
         answers.expect("ses_fork", new LabelsAnswerKind(U1));
 
         call("ses_fork", "submit_labels", "{\"labels\":[]}");
-        JsonNode last = call("ses_fork", "submit_labels", "{\"labels\":[]}");
-        JsonNode late = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
+        ReviewAnswers.Reply last = call("ses_fork", "submit_labels", "{\"labels\":[]}");
+        ReviewAnswers.Reply late = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
 
-        assertTrue(text(last).contains("That was the last call read"), text(last));
-        assertTrue(late.path("isError").asBoolean() && text(late).contains("refused 2 times"), text(late));
+        assertTrue(last.getText().contains("That was the last call read"), last.getText());
+        assertTrue(late.isError() && late.getText().contains("refused 2 times"), late.getText());
         assertEquals(Optional.empty(), answers.accepted("ses_fork", UnitLabels.class));
         assertEquals(Optional.of("labels: U1 has no label"), answers.state("ses_fork").getRefusal());
     }
     /** what Jackson cannot read is named by the answer's own path, never by the Java classes the path runs through */
     @Test
     void anUnreadableValueIsNamedByItsPathInTheAnswer() throws Exception {
-        JsonNode refused = call("ses_r1", "submit_review", """
+        ReviewAnswers.Reply refused = call("ses_r1", "submit_review", """
                 {"blocking":[],"major":[],"minor":[],"unitLabels":["Router.route (ROUTINE)"],"observations":[],"notChecked":[]}""");
 
-        assertTrue(text(refused).startsWith("Refused: unitLabels[0]: "), text(refused));
+        assertTrue(refused.getText().startsWith("Refused: unitLabels[0]: "), refused.getText());
     }
     /**
      * A fork carries the coordinator's prompt, which names the coordinator's tool, so calling it by mistake is turned
@@ -210,13 +186,13 @@ class ReviewAnswersTest {
     void aCallForAnotherToolThanTheOneAskedForIsTurnedAwayWithoutCounting() throws Exception {
         answers.expect("ses_fork", new LabelsAnswerKind(U1));
 
-        JsonNode refused = call("ses_fork", "submit_answer", "{\"tasks\":[]}");
+        ReviewAnswers.Reply refused = call("ses_fork", "submit_answer", "{\"tasks\":[]}");
         call("ses_fork", "submit_answer", "{\"tasks\":[]}");
         call("ses_fork", "submit_answer", "{\"tasks\":[]}");
-        JsonNode corrected = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
+        ReviewAnswers.Reply corrected = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
 
-        assertTrue(text(refused).contains("this turn is answered with codiqo_submit_labels, not codiqo_submit_answer"), text(refused));
-        assertFalse(corrected.path("isError").asBoolean(), corrected.toString());
+        assertTrue(refused.getText().contains("this turn is answered with runtime_submit_labels, not runtime_submit_answer"), refused.getText());
+        assertFalse(corrected.isError(), corrected.toString());
         assertTrue(answers.accepted("ses_fork", UnitLabels.class).isPresent());
     }
     /** the coordinator's answer merges the reviews, so it is turned away until the coordinator has read every one of them */
@@ -225,30 +201,30 @@ class ReviewAnswersTest {
         answers.expect("ses_coordinator", kind(AnswerTool.ANSWER, arguments -> arguments));
         call("ses_r1", "submit_review", REVIEW);
 
-        JsonNode unread = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
+        ReviewAnswers.Reply unread = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
         call("ses_coordinator", ReviewAnswers.REVIEWS_TOOL, "{\"unitLabels\":true}");
-        JsonNode stillUnread = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
+        ReviewAnswers.Reply stillUnread = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
         call("ses_coordinator", ReviewAnswers.REVIEWS_TOOL, "{}");
-        JsonNode read = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
+        ReviewAnswers.Reply read = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
 
-        assertTrue(text(unread).contains("submitted reviews you have not read"), text(unread));
-        assertTrue(text(stillUnread).contains("submitted reviews you have not read"), "the labels alone are not the reviews");
-        assertFalse(read.path("isError").asBoolean(), read.toString());
+        assertTrue(unread.getText().contains("submitted reviews you have not read"), unread.getText());
+        assertTrue(stillUnread.getText().contains("submitted reviews you have not read"), "the labels alone are not the reviews");
+        assertFalse(read.isError(), read.toString());
         assertEquals(Optional.empty(), answers.state("ses_coordinator").getRefusal(), "neither turned-away call counts as a refused answer");
     }
     @Test
     void argumentsThatAreNotAnObjectAreRefused() {
-        JsonNode refused = answers.answerCall("ses_r1", "submit_review", mapper.getNodeFactory().stringNode(REVIEW));
+        ReviewAnswers.Reply refused = answers.call(Optional.of("ses_r1"), "submit_review", mapper.getNodeFactory().stringNode(REVIEW));
 
-        assertTrue(text(refused).startsWith("Refused: the arguments are not a JSON object"), text(refused));
+        assertTrue(refused.getText().startsWith("Refused: the arguments are not a JSON object"), refused.getText());
         assertEquals(Optional.of("the arguments are not a JSON object"), answers.state("ses_r1").getRefusal());
     }
     /** the coordinator calling a fork's tool during its own review is turned away without any answer being touched */
     @Test
     void aSessionAskedForNothingIsTurnedAway() throws Exception {
-        JsonNode refused = call("ses_unknown", "submit_labels", "{\"labels\":[]}");
+        ReviewAnswers.Reply refused = call("ses_unknown", "submit_labels", "{\"labels\":[]}");
 
-        assertTrue(refused.path("isError").asBoolean() && text(refused).contains("nobody asked this session"), refused.toString());
+        assertTrue(refused.isError() && refused.getText().contains("nobody asked this session"), refused.toString());
         assertEquals(Optional.empty(), answers.state("ses_unknown").getRefusal());
     }
     /**
@@ -260,8 +236,8 @@ class ReviewAnswersTest {
         call("ses_r1", "submit_review", REVIEW);
         call("ses_r2", "submit_review", OTHER_REVIEW);
 
-        JsonNode reviews = mapper.readTree(text(call("ses_coordinator", ReviewAnswers.REVIEWS_TOOL, "{}")));
-        JsonNode labels = mapper.readTree(text(call("ses_fork", ReviewAnswers.REVIEWS_TOOL, "{\"unitLabels\":true}")));
+        JsonNode reviews = mapper.readTree(call("ses_coordinator", ReviewAnswers.REVIEWS_TOOL, "{}").getText());
+        JsonNode labels = mapper.readTree(call("ses_fork", ReviewAnswers.REVIEWS_TOOL, "{\"unitLabels\":true}").getText());
 
         assertEquals(List.of("ses_r1", "ses_r2"), reviews.valueStream().map(review -> review.path("sessionID").asString()).toList());
         assertEquals(List.of("adds a cancel endpoint", "adds a refund endpoint"), reviews.valueStream().map(review -> review.path("observations").get(0).asString()).toList());
@@ -269,22 +245,15 @@ class ReviewAnswersTest {
         assertEquals("refund(Order)", labels.get(1).path("unitLabels").get(0).path("signature").asString());
         assertFalse(labels.get(1).has("observations"), labels.toString());
     }
-    /** an answer cannot be matched to its session without the session OpenCode names in the call */
+    /** an answer cannot be matched to its session without the session the call names, so none is read after it */
     @Test
-    void aCallThatNamesNoSessionIsAnError() throws Exception {
-        ObjectNode params = mapper.createObjectNode().put("name", "submit_review");
-        params.set("arguments", mapper.readTree(REVIEW));
+    void aCallThatNamesNoSessionIsRefused() throws Exception {
+        ReviewAnswers.Reply refused = answers.call(Optional.empty(), "submit_review", mapper.readTree(REVIEW));
 
-        assertTrue(rpc("tools/call", params).path("error").path("message").asString().contains("named no calling session"));
+        assertTrue(refused.isError() && refused.getText().contains("a call to runtime_submit_review named no calling session"), refused.getText());
         IllegalStateException err = answers.state("ses_r1").getUnreadable().orElseThrow();
         assertTrue(err.getMessage().contains("no answer can be matched to its session"), err.getMessage());
         assertEquals(err.getMessage(), assertThrows(IllegalStateException.class, () -> answers.accepted("ses_r1", ReviewerAnswerKind.ReviewerAnswer.class)).getMessage());
-    }
-    @Test
-    void aNotificationIsTakenWithoutAnAnswer() throws Exception {
-        HttpResponse<String> response = post(mapper.createObjectNode().put("jsonrpc", "2.0").put("method", "notifications/initialized"));
-
-        assertEquals(HttpResponseStatus.ACCEPTED.code(), response.statusCode());
     }
     /** a read that fails on its own is Codiqo's failure: the review fails with it rather than the agent being told to retry */
     @Test
@@ -293,34 +262,34 @@ class ReviewAnswersTest {
             throw new IllegalStateException("index out of date");
         }));
 
-        JsonNode failed = call("ses_fork", "submit_labels", "{\"labels\":[]}");
+        ReviewAnswers.Reply failed = call("ses_fork", "submit_labels", "{\"labels\":[]}");
 
-        assertTrue(text(failed).contains("error on Codiqo's side"), text(failed));
+        assertTrue(failed.getText().contains("error on Codiqo's side"), failed.getText());
         IllegalStateException err = answers.state("ses_fork").getUnreadable().orElseThrow();
         assertEquals("index out of date", err.getCause().getMessage());
         assertEquals("index out of date", assertThrows(IllegalStateException.class, () -> answers.accepted("ses_fork", UnitLabels.class)).getCause().getMessage(),
                 "an unreadable answer is not one the session never gave");
     }
     @Test
-    void theNavigationToolsAreListedWhenTheReviewHasANavigation() throws Exception {
+    void theNavigationToolsAreListedWhenTheReviewHasANavigation() {
         navigating(new FakeNavigation(List.of()));
 
         assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", ReviewAnswers.REVIEWS_TOOL, "find_callers", "find_references", "find_implementations", "find_definition"),
-                rpc("tools/list", mapper.createObjectNode()).path("result").path("tools").valueStream().map(tool -> tool.path("name").asString()).toList());
+                answers.tools().stream().map(ReviewAnswers.ListedTool::getName).toList());
     }
     @Test
     void aNavigationCallAnswersWithThePlacesFound() throws Exception {
         navigating(new FakeNavigation(List.of(new CodeReference("a/Orders.java", 40, "cancel", "40: refunds.refund(order);"),
                 new CodeReference("a/Batch.java", 12, "run", "12: refunds.refund(next);"))));
 
-        JsonNode result = call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}");
-        assertFalse(result.path("isError").asBoolean());
+        ReviewAnswers.Reply result = call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}");
+        assertFalse(result.isError());
         assertEquals("""
                 2 callers of `refund` at a/Refunds.java:7:
                 a/Orders.java:40 in cancel
                 40: refunds.refund(order);
                 a/Batch.java:12 in run
-                12: refunds.refund(next);""", text(result));
+                12: refunds.refund(next);""", result.getText());
     }
     /** an agent counts lines from a diff or an earlier listing and names one a few lines off: it is told where the name was found */
     @Test
@@ -331,64 +300,43 @@ class ReviewAnswersTest {
                 `refund` is not on line 7 of a/Refunds.java; it was found on line 9, which this answers for.
                 1 callers of `refund` at a/Refunds.java:9:
                 a/Orders.java:40 in cancel
-                40: refunds.refund(order);""", text(call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}")));
+                40: refunds.refund(order);""", call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}").getText());
     }
     @Test
     void aNavigationCallWithNothingFoundSaysSo() throws Exception {
         navigating(new FakeNavigation(List.of()));
 
         assertEquals("No implementations of `Refunds` at a/Refunds.java:3: nothing implements or overrides it.",
-                text(call("ses_reviewer", "find_implementations", "{\"path\":\"a/Refunds.java\",\"line\":3,\"symbol\":\"Refunds\"}")));
+                call("ses_reviewer", "find_implementations", "{\"path\":\"a/Refunds.java\",\"line\":3,\"symbol\":\"Refunds\"}").getText());
     }
     /** a place the agent got wrong is its to correct, and a language server that fails leaves it grep: neither fails the review */
     @Test
     void aNavigationCallThatFailsAnswersWithAnError() throws Exception {
         navigating(new FakeNavigation(new IllegalArgumentException("`refund` is not on line 8 of a/Refunds.java, which reads: }")));
-        JsonNode misplaced = call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":8,\"symbol\":\"refund\"}");
-        assertTrue(misplaced.path("isError").asBoolean());
-        assertEquals("`refund` is not on line 8 of a/Refunds.java, which reads: }", text(misplaced));
+        ReviewAnswers.Reply misplaced = call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":8,\"symbol\":\"refund\"}");
+        assertTrue(misplaced.isError());
+        assertEquals("`refund` is not on line 8 of a/Refunds.java, which reads: }", misplaced.getText());
 
         navigating(new FakeNavigation(new IOException("the language server did not answer: timeout")));
-        JsonNode failed = call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}");
-        assertTrue(failed.path("isError").asBoolean());
-        assertEquals("No answer: the language server did not answer: timeout. Use grep or read the files instead.", text(failed));
+        ReviewAnswers.Reply failed = call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}");
+        assertTrue(failed.isError());
+        assertEquals("No answer: the language server did not answer: timeout. Use grep or read the files instead.", failed.getText());
     }
     @Test
     void aLongListIsCut() throws Exception {
         List<CodeReference> many = IntStream.rangeClosed(1, NavigationTool.MAX_LISTED + 5).mapToObj(line -> new CodeReference("a/Use.java", line, "use", line + ": refund();")).toList();
         navigating(new FakeNavigation(many));
 
-        String answer = text(call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}"));
+        String answer = call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}").getText();
         assertTrue(answer.startsWith((NavigationTool.MAX_LISTED + 5) + " callers of"), answer);
         assertTrue(answer.endsWith("... and 5 more, not listed."), answer);
         assertEquals(NavigationTool.MAX_LISTED, StringUtils.countMatches(answer, " in use"));
     }
-    private void navigating(CodeNavigation navigation) throws IOException {
-        answers.close();
-        answers = ReviewAnswers.start(new RunArgs(), Optional.of(navigation), new NoopLog());
+    private void navigating(CodeNavigation navigation) {
+        answers = new ReviewAnswers(new RunArgs(), Optional.of(navigation), NAMING, new NoopLog());
     }
-    private JsonNode call(String sessionId, String tool, String arguments) throws Exception {
-        ObjectNode params = mapper.createObjectNode().put("name", tool);
-        params.set("arguments", mapper.readTree(arguments));
-        params.putObject("_meta").put(ReviewAnswers.SESSION_META, sessionId).put("progressToken", 1);
-        return rpc("tools/call", params).path("result");
-    }
-    private JsonNode rpc(String method, ObjectNode params) throws Exception {
-        ObjectNode request = mapper.createObjectNode().put("jsonrpc", "2.0").put("id", ++nextId).put("method", method);
-        request.set("params", params);
-        HttpResponse<String> response = post(request);
-        assertEquals(HttpResponseStatus.OK.code(), response.statusCode(), response.body());
-        return mapper.readTree(response.body());
-    }
-    private HttpResponse<String> post(JsonNode message) throws Exception {
-        return http.send(HttpRequest.newBuilder(URI.create(answers.endpoint().getUrl()))
-                .header(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(answers.endpoint().getSecret()))
-                .header(HttpHeaderNames.CONTENT_TYPE.toString(), HttpHeaderValues.APPLICATION_JSON.toString())
-                .POST(HttpRequest.BodyPublishers.ofString(message.toString()))
-                .build(), HttpResponse.BodyHandlers.ofString());
-    }
-    private static String text(JsonNode result) {
-        return result.path("content").get(0).path("text").asString();
+    private ReviewAnswers.Reply call(String sessionId, String tool, String arguments) {
+        return answers.call(Optional.of(sessionId), tool, mapper.readTree(arguments));
     }
     /** an answer kind of the tool whose read is the function, for a test of the server rather than of an answer */
     private static <T> AnswerKind<T> kind(AnswerTool tool, Function<JsonNode, T> read) {
