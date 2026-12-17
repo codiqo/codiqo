@@ -16,8 +16,8 @@ class ForkMavenOptsTest {
     void unsetLeavesTheForkOnTheInheritedEnvironment() {
         InvocationRequest request = new DefaultInvocationRequest();
 
-        AbstractAnalyzeMojo.applyForkMavenOpts(request, null);
-        AbstractAnalyzeMojo.applyForkMavenOpts(request, "   ");
+        MavenFork.applyForkMavenOpts(request, null);
+        MavenFork.applyForkMavenOpts(request, "   ");
 
         assertNull(request.getMavenOpts());
     }
@@ -29,7 +29,7 @@ class ForkMavenOptsTest {
     void setReplacesTheForksMavenOptsWhole() {
         InvocationRequest request = new DefaultInvocationRequest();
 
-        AbstractAnalyzeMojo.applyForkMavenOpts(request, " -Xmx8g -Dmaven.build.cache.enabled=false ");
+        MavenFork.applyForkMavenOpts(request, " -Xmx8g -Dmaven.build.cache.enabled=false ");
 
         assertEquals("-Xmx8g -Dmaven.build.cache.enabled=false", request.getMavenOpts());
     }

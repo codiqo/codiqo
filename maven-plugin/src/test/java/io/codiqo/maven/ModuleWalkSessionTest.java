@@ -21,6 +21,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.DefaultProjectBuildingRequest;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.project.ProjectBuilder;
@@ -55,9 +56,8 @@ class ModuleWalkSessionTest {
 
         List<RepositorySystemSession> moduleSessions = Lists.newArrayList();
         List<RepositoryCache> moduleCaches = Lists.newArrayList();
-        SubmitCommitAnalysisMojo mojo = new SubmitCommitAnalysisMojo();
-        mojo.projectBuilder = mock(ProjectBuilder.class);
-        when(mojo.projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
+        ProjectBuilder projectBuilder = mock(ProjectBuilder.class);
+        when(projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
             ProjectBuildingRequest request = call.getArgument(1);
             if (request.isResolveDependencies()) {
                 moduleSessions.add(request.getRepositorySession());
@@ -74,7 +74,7 @@ class ModuleWalkSessionTest {
         request.setResolveDependencies(true);
 
         List<MavenProject> collected = Lists.newArrayList();
-        assertTrue(mojo.buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), collected).isEmpty());
+        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), collected).isEmpty());
 
         assertEquals(2, collected.size());
         assertEquals(2, moduleSessions.size());
@@ -98,9 +98,8 @@ class ModuleWalkSessionTest {
         pom(tools.resolve("cli"), "cli", "");
 
         List<File> built = Lists.newArrayList();
-        SubmitCommitAnalysisMojo mojo = new SubmitCommitAnalysisMojo();
-        mojo.projectBuilder = mock(ProjectBuilder.class);
-        when(mojo.projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
+        ProjectBuilder projectBuilder = mock(ProjectBuilder.class);
+        when(projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
             File pom = call.getArgument(0);
             built.add(pom);
             ProjectBuildingResult result = mock(ProjectBuildingResult.class);
@@ -113,7 +112,7 @@ class ModuleWalkSessionTest {
         request.setResolveDependencies(true);
 
         List<MavenProject> collected = Lists.newArrayList();
-        assertTrue(mojo.buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), collected).isEmpty());
+        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), collected).isEmpty());
 
         assertTrue(built.contains(toolsPom), "the entry names the POM file itself");
         assertEquals(List.of(tools.resolve("cli/pom.xml").toFile()), collected.stream().map(MavenProject::getFile).toList(),
@@ -284,9 +283,8 @@ class ModuleWalkSessionTest {
      */
     private List<MavenProject> walk(MavenProject root, Function<File, List<String>> modules, List<File> built, Predicate<File> failsPreRead, Predicate<File> pomPackaged)
             throws Exception {
-        SubmitCommitAnalysisMojo mojo = new SubmitCommitAnalysisMojo();
-        mojo.projectBuilder = mock(ProjectBuilder.class);
-        when(mojo.projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
+        ProjectBuilder projectBuilder = mock(ProjectBuilder.class);
+        when(projectBuilder.build(any(File.class), any(ProjectBuildingRequest.class))).thenAnswer(call -> {
             File pom = call.getArgument(0);
             ProjectBuildingRequest request = call.getArgument(1);
             if (BooleanUtils.and(new boolean[] { failsPreRead.test(pom), BooleanUtils.negate(request.isResolveDependencies()) })) {
@@ -308,7 +306,7 @@ class ModuleWalkSessionTest {
         request.setResolveDependencies(true);
 
         List<MavenProject> toReturn = Lists.newArrayList();
-        assertTrue(mojo.buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), toReturn).isEmpty());
+        assertTrue(new MavenReactorWalk(projectBuilder, null, null, new SystemStreamLog()).buildAndCollectModules(root, dir.toFile(), request, new RunArgs(), toReturn).isEmpty());
         return toReturn;
     }
     private static File pom(Path moduleDir, String artifactId, String modules) throws Exception {

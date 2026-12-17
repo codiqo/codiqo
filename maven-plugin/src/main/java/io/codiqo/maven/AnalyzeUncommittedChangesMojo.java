@@ -140,7 +140,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
          */
         DefaultLanguageProcessors.requireRuntime(args);
         requireIdentity(args);
-        try (ClassGraphSpec scan = scanProjects(args, reactors)) {
+        try (ClassGraphSpec scan = MavenProjects.scan(getLog(), args, reactors)) {
             /**
              * One commit object of the working tree, which the analysis reads as it reads any commit and the review
              * reads with git, so both judge the same snapshot. Diffed against HEAD by the commit path, a rename is a
@@ -212,7 +212,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
      * reactor, so nothing is built or forked here.
      */
     private Optional<SubmissionContext> analyse(RunArgs args) throws Exception {
-        purgeNonJavaSourceJars(args, reactors);
+        MavenProjects.purgeNonJavaSourceJars(getLog(), mavenSession, jdtSourceExclusions, args, reactors);
 
         LogFactory logFactory = new MavenLogFactory(getLog());
         try (Fetch fetch = new Fetch(args)) {

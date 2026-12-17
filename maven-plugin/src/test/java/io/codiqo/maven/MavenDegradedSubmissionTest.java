@@ -12,10 +12,8 @@ import java.nio.file.Path;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.MavenProject;
-import org.apache.maven.rtinfo.RuntimeInformation;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -86,31 +84,17 @@ class MavenDegradedSubmissionTest {
 
     private Git git;
     private Repository repository;
-    private SubmitCommitAnalysisMojo mojo;
+    private MavenProject project;
 
     @BeforeEach
     void init() throws Exception {
         git = Git.init().setInitialBranch("main").setDirectory(tempDir.toFile()).call();
         repository = new FileRepositoryBuilder().setGitDir(new File(tempDir.toFile(), ".git")).build();
 
-        MavenProject project = new MavenProject();
+        project = new MavenProject();
         project.setGroupId("com.example");
         project.setArtifactId("demo");
         project.setName("demo");
-
-        mojo = new SubmitCommitAnalysisMojo();
-        mojo.setLog(new SystemStreamLog());
-        mojo.project = project;
-        FieldUtils.writeField(mojo, "runtimeInformation", new RuntimeInformation() {
-            @Override
-            public String getMavenVersion() {
-                return "test";
-            }
-            @Override
-            public boolean isMavenVersion(String versionRange) {
-                return true;
-            }
-        }, true);
     }
     @AfterEach
     void close() {
@@ -148,13 +132,14 @@ class MavenDegradedSubmissionTest {
         assertNull(submission.getFullProjectCoverage(), "degraded mode captures no coverage — renders n/a, not 0%");
     }
     private CommitRun commitRun(RunArgs args) {
-        MavenLogFactory logs = new MavenLogFactory(mojo.getLog());
+        SystemStreamLog log = new SystemStreamLog();
+        MavenLogFactory logs = new MavenLogFactory(log);
         return new CommitRun(
                 args,
                 new HttpCodiqoServer("http://127.0.0.1:1", RunArgs.DEFAULT_RESOURCE_URL, () -> {
                     throw new IllegalStateException("no call to Codiqo is expected");
-                }, 5, 5, "com.example:demo", SourceHiding.NONE, new MavenMessageReporter(mojo.getLog())),
-                mojo.new MavenCommitBuild(args),
+                }, 5, 5, "com.example:demo", SourceHiding.NONE, new MavenMessageReporter(log)),
+                MavenCommitBuild.builder().args(args).project(project).log(log).build(),
                 new AnalysedProject("com.example:demo", "demo", new ClientInfoModel()),
                 new OutputSerializer(true, logs.getLogger(OutputSerializer.class)),
                 ReviewStarter.LOCAL,

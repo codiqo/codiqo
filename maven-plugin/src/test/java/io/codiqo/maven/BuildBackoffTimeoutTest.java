@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.Deque;
 import java.util.List;
 
+import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.ProjectBuildingRequest;
 import org.apache.maven.shared.invoker.DefaultInvocationRequest;
 import org.apache.maven.shared.invoker.InvocationRequest;
@@ -44,16 +45,21 @@ class BuildBackoffTimeoutTest {
     }
     @Test
     void aLastAttemptThatTimedOutSaysSo() throws Exception {
-        LadderMojo mojo = new LadderMojo(List.of(
-                new AbstractAnalyzeMojo.BuildOutcome.Skipped("unresolved dependency", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve", false, FIRST_FAILURE),
-                new AbstractAnalyzeMojo.BuildOutcome.Skipped("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true, CompileFailure.none())));
+        LadderFork fork = new LadderFork(List.of(
+                new MavenFork.BuildOutcome.Skipped("unresolved dependency", AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, "could not resolve", false, FIRST_FAILURE),
+                new MavenFork.BuildOutcome.Skipped("build failed", AnalysisExcludeCategory.BUILD_FAILURE, "build timed out", true, CompileFailure.none())));
 
-        AbstractAnalyzeMojo.BuildOutcome.Skipped skipped = (AbstractAnalyzeMojo.BuildOutcome.Skipped) mojo.new MavenCommitBuild(args()).buildWithBackoff(null);
+        MavenFork.BuildOutcome.Skipped skipped = (MavenFork.BuildOutcome.Skipped) MavenCommitBuild.builder()
+                .args(args())
+                .fork(fork)
+                .log(new SystemStreamLog())
+                .build()
+                .buildWithBackoff(null);
 
         assertTrue(skipped.isTimedOut(), "the latest-snapshots attempt timed out");
         assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, skipped.getCategory(), "the commit-faithful attempt is still the headline");
         assertEquals(FIRST_FAILURE, skipped.getCompileFailure(), "the commit-faithful attempt's errors are the ones compared with a later commit's");
-        assertEquals(0, mojo.outcomes.size(), "both attempts ran");
+        assertEquals(0, fork.outcomes.size(), "both attempts ran");
     }
     private RunArgs args() throws Exception {
         git = Git.init().setInitialBranch("main").setDirectory(tempDir.toFile()).call();
@@ -68,18 +74,19 @@ class BuildBackoffTimeoutTest {
     }
 
     /** answers each attempt of the ladder with the next scripted outcome instead of forking a build */
-    private static final class LadderMojo extends SubmitCommitAnalysisMojo {
-        private final Deque<AbstractAnalyzeMojo.BuildOutcome> outcomes;
+    private static final class LadderFork extends MavenFork {
+        private final Deque<MavenFork.BuildOutcome> outcomes;
 
-        private LadderMojo(List<AbstractAnalyzeMojo.BuildOutcome> outcomes) {
+        private LadderFork(List<MavenFork.BuildOutcome> outcomes) {
+            super(null, null, null, null, new SystemStreamLog());
             this.outcomes = Queues.newArrayDeque(outcomes);
         }
         @Override
-        protected InvocationRequest invocationRequest(RunArgs args, boolean timeMachineRequested, Duration targetOffset, BuildPhase phase, Duration deadline) {
+        public InvocationRequest invocationRequest(RunArgs args, boolean timeMachineRequested, Duration targetOffset, BuildPhase phase, Duration deadline) {
             return new DefaultInvocationRequest();
         }
         @Override
-        protected ForkRun buildProject(RunArgs args, InvocationRequest request, ProjectBuildingRequest buildingRequest, BuildPhase phase, Duration timeout) {
+        public ForkRun buildProject(RunArgs args, InvocationRequest request, ProjectBuildingRequest buildingRequest, BuildPhase phase, Duration timeout) {
             return new ForkRun(outcomes.removeFirst(), Duration.ZERO);
         }
     }
