@@ -64,6 +64,12 @@ How what a review session left behind (how its turn ended, its answer, the provi
 becomes a review verdict.
 _Avoid_: verdict mapping, failure classification
 
+**Answer kind**:
+What one answer tool accepts: its schema, how a call is read, and what it is checked against in the commit (the units
+listed for labelling, the findings asked about in the triage). A call it cannot take is refused, each problem named by
+its path in the answer.
+_Avoid_: answer reader, answer validator
+
 ## Runs
 
 **Setting**:

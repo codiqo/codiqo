@@ -15,7 +15,6 @@ import java.util.stream.Collectors;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.function.FailableFunction;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
@@ -43,7 +42,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The loop back MCP server the review's agents give their answers to, one {@link AnswerTool} per answer. Each answer is
- * read and checked as it is submitted, by the reader the review registered for it, and a refused answer is answered
+ * read and checked as it is submitted, by the {@link AnswerKind} the review registered for it, and a refused answer is answered
  * with what is wrong, so the agent corrects it within the same turn instead of the review failing after it. An agent
  * gets {@link RunArgs#getReviewAnswerAttempts()} refused calls; after that its answer stays refused and the review
  * fails for it.
@@ -79,7 +78,7 @@ public final class ReviewAnswers implements AutoCloseable {
     private final int attempts;
     private final JsonMapper mapper = JsonMapper.builder().build();
     private final Map<String, Slot<?>> slots = Maps.newConcurrentMap();
-    private final Map<AnswerTool, AnswerReader<?>> anySession = Maps.newConcurrentMap();
+    private final Map<AnswerTool, AnswerKind<?>> anySession = Maps.newConcurrentMap();
     /** the reviews accepted so far, each with the session that gave it, in the order they arrived */
     private final Queue<Pair<String, JsonNode>> reviews = Queues.newConcurrentLinkedQueue();
     /** how many reviews each session had read when it last called {@link #REVIEWS_TOOL} for the findings */
@@ -117,9 +116,9 @@ public final class ReviewAnswers implements AutoCloseable {
     public Endpoint endpoint() {
         return new Endpoint(RunArgs.loopbackUrl(loopback.getPort()).encodedPath(PATH).build().toString(), loopback.getSecret());
     }
-    /** asks the session for its answer through the tool, read by the reader as each call arrives */
-    public <T> void expect(String sessionId, AnswerTool tool, AnswerReader<T> reader) {
-        slots.put(sessionId, new Slot<>(tool, reader));
+    /** asks the session for an answer of the kind, read through its tool as each call arrives */
+    public <T> void expect(String sessionId, AnswerKind<T> kind) {
+        slots.put(sessionId, new Slot<>(kind));
     }
     /**
      * Where a coordinator's answer learns which of its sub-agents still run: from OpenCode 2.3 a reviewer runs in the
@@ -129,12 +128,12 @@ public final class ReviewAnswers implements AutoCloseable {
     public void watchReviewers(FailableFunction<String, Set<String>, IOException> running) {
         runningSubagents.set(Objects.requireNonNull(running));
     }
-    /** takes the tool's answer from any session asked for nothing else, each read by the reader as its calls arrive */
-    public <T> void expectFromAnySession(AnswerTool tool, AnswerReader<T> reader) {
-        anySession.put(tool, reader);
+    /** takes an answer of the kind from any session asked for nothing else, each read as its calls arrive */
+    public <T> void expectFromAnySession(AnswerKind<T> kind) {
+        anySession.put(kind.getTool(), kind);
     }
     /**
-     * The answer the session gave, as its reader read it, with the arguments it was read from; empty when no call of
+     * The answer the session gave, as its kind read it, with the arguments it was read from; empty when no call of
      * the session was accepted. Fails, as Codiqo's failure rather than the agent's, when the session's answer is
      * unreadable ({@link #state}): returned empty instead, it could not be told from an answer the session never gave.
      * {@link ReviewSettlement} settles an unreadable answer from the state, so this fails only a caller that reads an
@@ -150,7 +149,7 @@ public final class ReviewAnswers implements AutoCloseable {
     }
     /**
      * What the session's answer slot holds now, for {@link ReviewSettlement}. An answer is unreadable, as Codiqo's failure
-     * rather than the agent's, when the calls could not be matched to their sessions or a reader failed on something
+     * rather than the agent's, when the calls could not be matched to their sessions or a read failed on something
      * other than the answer.
      */
     public AnswerState state(String sessionId) {
@@ -160,10 +159,13 @@ public final class ReviewAnswers implements AutoCloseable {
                 .map(slot -> slot.state(unreadable, countFailure))
                 .orElseGet(() -> new AnswerState(false, unreadable, Optional.empty(), countFailure));
     }
-    /** the reviews submitted after the coordinator's answer, which the answer, the one carrier of the review's bugs, left out */
-    public List<JsonNode> reviewsAfterAnswer(String sessionId) {
+    /**
+     * The sessions whose reviews were submitted after the coordinator's answer, which the answer, the one carrier of the
+     * review's bugs, left out; each review is the session's {@link #accepted} answer.
+     */
+    public List<String> reviewersAfterAnswer(String sessionId) {
         return Optional.ofNullable(readAtAnswer.get(sessionId))
-                .map(read -> reviews.stream().skip(read).map(Pair::getRight).toList())
+                .map(read -> reviews.stream().skip(read).map(Pair::getLeft).toList())
                 .orElse(List.of());
     }
     /** what one call of a tool gets back, as {@code tools/call} answers it once the calling session is known */
@@ -176,7 +178,7 @@ public final class ReviewAnswers implements AutoCloseable {
         AnswerTool tool = AnswerTool.byToolName(toolName).orElseThrow(() -> new IllegalArgumentException("unknown tool " + toolName));
         Slot<?> slot = slots.get(sessionId);
         if (BooleanUtils.and(new boolean[] { Objects.isNull(slot), anySession.containsKey(tool) })) {
-            slot = slots.computeIfAbsent(sessionId, _ -> new Slot<>(tool, anySession.get(tool)));
+            slot = slots.computeIfAbsent(sessionId, _ -> new Slot<>(anySession.get(tool)));
         }
         if (Objects.isNull(slot)) {
             return toolResult("Refused: nobody asked this session for " + tool.getOpenCodeName() + "; carry on with what you were asked.", true);
@@ -415,28 +417,7 @@ public final class ReviewAnswers implements AutoCloseable {
         loopback.serve(PATH, toReturn::serve);
         return toReturn;
     }
-    /**
-     * What a model reads to correct its answer: Jackson's message with the path to the value it is about, written the
-     * way the answer's own fields are ({@code unitLabels[2].category}), never the Java classes the path runs through.
-     */
-    private static String describe(JacksonException err) {
-        String path = err.getPath().stream()
-                .map(step -> Objects.nonNull(step.getPropertyName()) ? "." + step.getPropertyName() : "[" + step.getIndex() + "]")
-                .collect(Collectors.joining());
-        if (StringUtils.isEmpty(path)) {
-            return err.getOriginalMessage();
-        }
-        return Strings.CS.removeStart(path, ".") + ": " + err.getOriginalMessage();
-    }
-
-    /** reads a call's arguments into an answer, or names what keeps them from being one */
-    @FunctionalInterface
-    public interface AnswerReader<T> {
-        /** @throws JacksonException or {@link RefusedAnswerException} when the arguments are not an answer the review can take */
-        T read(JsonNode arguments);
-    }
-
-    /** an answer a reader cannot take, with what is wrong with it in words the agent can act on */
+    /** an answer its {@link AnswerKind} cannot take, with what is wrong with it in words the agent can act on */
     public static final class RefusedAnswerException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
@@ -477,7 +458,7 @@ public final class ReviewAnswers implements AutoCloseable {
         }
     }
 
-    /** an accepted answer as its reader read it, and the arguments, as JSON text, it was read from */
+    /** an accepted answer as its kind read it, and the arguments, as JSON text, it was read from */
     public static final class Accepted<T> extends ImmutablePair<T, String> {
         public Accepted(T parsed, String arguments) {
             super(parsed, arguments);
@@ -493,7 +474,7 @@ public final class ReviewAnswers implements AutoCloseable {
     /** the answer one session was asked for, and what became of its calls */
     private final class Slot<T> {
         private final AnswerTool tool;
-        private final AnswerReader<T> reader;
+        private final AnswerKind<T> kind;
         private Accepted<T> accepted;
         private int refused;
         private String lastRefusal;
@@ -501,9 +482,9 @@ public final class ReviewAnswers implements AutoCloseable {
         /** when the session was asked for its answer, from which a coordinator's answer waits at most the review timeout */
         private final StopWatch asked = StopWatch.createStarted();
 
-        private Slot(AnswerTool tool, AnswerReader<T> reader) {
-            this.tool = Objects.requireNonNull(tool);
-            this.reader = Objects.requireNonNull(reader);
+        private Slot(AnswerKind<T> kind) {
+            this.kind = Objects.requireNonNull(kind);
+            this.tool = kind.getTool();
         }
         /**
          * The first accepted call is the answer. The subagent tool can continue a reviewer that already answered, and the
@@ -540,7 +521,7 @@ public final class ReviewAnswers implements AutoCloseable {
             }
             return refuse(sessionId, "the arguments are not a JSON object");
         }
-        /** whether a call can still be taken as the answer: none accepted yet, attempts left and no reader failure */
+        /** whether a call can still be taken as the answer: none accepted yet, attempts left and no failed read */
         private synchronized boolean isOpen() {
             return BooleanUtils.and(new boolean[] { Objects.isNull(failure), Objects.isNull(accepted), refused < attempts });
         }
@@ -550,13 +531,11 @@ public final class ReviewAnswers implements AutoCloseable {
         }
         private ObjectNode read(String sessionId, JsonNode arguments) {
             try {
-                accepted = new Accepted<>(reader.read(arguments), arguments.toString());
-            } catch (JacksonException err) {
-                return refuse(sessionId, describe(err));
+                accepted = new Accepted<>(kind.read(arguments), arguments.toString());
             } catch (RefusedAnswerException err) {
                 return refuse(sessionId, err.getMessage());
             } catch (RuntimeException err) {
-                /** a reader that failed on its own is no fault of the answer: the review fails with this error, never the agent */
+                /** a read that failed on its own is no fault of the answer: the review fails with this error, never the agent */
                 failure = err;
                 log.error("review answers: reading the %s answer of session %s failed: %s", tool.getOpenCodeName(), sessionId, err);
                 return toolResult(READ_FAILED, true);

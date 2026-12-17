@@ -12,7 +12,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.StopWatch;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
@@ -21,9 +20,7 @@ import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 
-import com.fasterxml.jackson.annotation.JsonFormat;
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
@@ -32,20 +29,10 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.ReviewLanguage;
-import io.codiqo.llm.client.LlmJson;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.util.JGit;
 import io.codiqo.util.ProgressStage;
-import lombok.Data;
-import lombok.NoArgsConstructor;
 import lombok.Value;
-import tools.jackson.core.JsonParser;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.annotation.JsonDeserialize;
-import tools.jackson.databind.exc.MismatchedInputException;
-import tools.jackson.databind.node.ObjectNode;
-import tools.jackson.databind.util.StdConverter;
 
 /**
  * Reviews one commit with OpenCode: a coordinator agent is given only the repository root and the commit id, works out
@@ -57,23 +44,8 @@ import tools.jackson.databind.util.StdConverter;
  */
 public class LocalReviewer {
     private static final int SHORT_SHA = 8;
-    private static final String BLOCK_CATEGORIES = "blockCategories";
     /** the follow-up turns after the build, the labelling and the triage, each in a fork of the coordinator */
     private static final int FOLLOW_UPS = 2;
-    /**
-     * Reads the coordinator's answer, whose blastRadiusAnalysis carries the signature changes flat ({@link FlatBlastRadius}):
-     * the changed signatures as "signatureChanges", with hasBreakingChanges and breakingChangeType beside them, where
-     * LlmScoringResponse nests all three in an object named "signatureChanges". Asked for that object, the coordinator model
-     * wrote "signatureChanges" as the list and moved one of the other two fields up beside it in 2 of about 100 production
-     * reviews, and each of those answers failed its review: a field named like a list that holds an object is a trap. The
-     * mix-in changes this read only; LlmScoringResponse keeps its nested shape everywhere else, the server's own reads and
-     * stored responses included.
-     */
-    private static final ObjectMapper COORDINATOR_ANSWER = LlmJson.responseMapper().rebuild()
-            .addMixIn(LlmScoringResponse.class, CoordinatorAnswer.class)
-            .build();
-    private static final ObjectMapper ANSWER = LlmJson.responseMapper();
-
     private final RunArgs args;
     private final ReviewEndpoint endpoint;
     private final List<PreviousFinding> previousFindings;
@@ -186,10 +158,10 @@ public class LocalReviewer {
             Optional<BuildSource<StaticFinding>> findings) throws IOException {
         StopWatch watch = StopWatch.createStarted();
         /** a reviewer's session exists only once the coordinator started it, so a review is taken from any session */
-        answers.expectFromAnySession(AnswerTool.REVIEW, LocalReviewer::readReviewerAnswer);
+        answers.expectFromAnySession(new ReviewerAnswerKind());
         try (ReviewSessions sessions = agents.start(workTree, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers.endpoint(), namingRules)) {
             String sessionId = sessions.createSession(OpenCodeReviewConfig.COORDINATOR, "codiqo review " + StringUtils.left(sha, SHORT_SHA));
-            answers.expect(sessionId, AnswerTool.ANSWER, LocalReviewer::readCoordinatorAnswer);
+            answers.expect(sessionId, new CoordinatorAnswerKind());
             answers.watchReviewers(sessions::runningSubagents);
             List<String> forkIds = Lists.newArrayList();
             ReviewVerdict toReturn;
@@ -258,7 +230,7 @@ public class LocalReviewer {
             if (failed.isPresent()) {
                 return failed.get();
             }
-            ReviewAnswers.Accepted<CoordinatorReport> answer = answers.accepted(sessionId, CoordinatorReport.class).orElseThrow();
+            ReviewAnswers.Accepted<CoordinatorAnswerKind.CoordinatorReport> answer = answers.accepted(sessionId, CoordinatorAnswerKind.CoordinatorReport.class).orElseThrow();
 
             List<SessionUsage> usages = Lists.newArrayList();
             usages.add(withConfiguredModel(sessions.usage(sessionId)));
@@ -292,7 +264,8 @@ public class LocalReviewer {
                     assessment,
                     reviewers.getTotal(),
                     reviewers.getObservations(),
-                    reviewers.getNotChecked());
+                    reviewers.getNotChecked(),
+                    answer.getParsed().getTasks());
             stage.detail(progressDetail(review));
             stage.succeeded();
         }
@@ -317,14 +290,7 @@ public class LocalReviewer {
             String forkId = sessions.fork(sessionId);
             forkIds.add(forkId);
             log.info("labelling %d code units in session %s, a fork of %s", units.size(), forkId, sessionId);
-            answers.expect(forkId, AnswerTool.LABELS, arguments -> {
-                UnitLabels read = ANSWER.treeToValue(arguments, UnitLabels.class);
-                List<String> problems = UnitLabelling.problems(units, read);
-                if (CollectionUtils.isNotEmpty(problems)) {
-                    throw new ReviewAnswers.RefusedAnswerException("not one label per listed unit: " + Joiner.on("; ").join(problems));
-                }
-                return read;
-            });
+            answers.expect(forkId, new LabelsAnswerKind(units));
             Optional<ReviewVerdict> failed = ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.labelPrompt(args, sha, units), AnswerTool.LABELS);
             if (failed.isPresent()) {
                 return failed.get();
@@ -357,14 +323,7 @@ public class LocalReviewer {
             String forkId = sessions.fork(sessionId);
             forkIds.add(forkId);
             log.info("triaging %d static-analysis findings in session %s, a fork of %s", findings.size(), forkId, sessionId);
-            answers.expect(forkId, AnswerTool.TRIAGE, arguments -> {
-                FindingTriage read = ANSWER.treeToValue(arguments, FindingTriage.class);
-                List<String> problems = read.problems(findings);
-                if (CollectionUtils.isNotEmpty(problems)) {
-                    throw new ReviewAnswers.RefusedAnswerException("not one verdict per listed finding: " + Joiner.on("; ").join(problems));
-                }
-                return read;
-            });
+            answers.expect(forkId, new TriageAnswerKind(findings));
             Optional<ReviewVerdict> failed = ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.triagePrompt(args, findings, previousFindings), AnswerTool.TRIAGE);
             if (failed.isPresent()) {
                 return failed.get();
@@ -415,7 +374,7 @@ public class LocalReviewer {
         Set<String> observations = Sets.newLinkedHashSet();
         Set<String> notChecked = Sets.newLinkedHashSet();
         for (String reviewerId : reviewerIds) {
-            ReviewerAnswer answer = answers.accepted(reviewerId, ReviewerAnswer.class).orElseThrow().getParsed();
+            ReviewerAnswerKind.ReviewerAnswer answer = answers.accepted(reviewerId, ReviewerAnswerKind.ReviewerAnswer.class).orElseThrow().getParsed();
             if (answer.getLabels().isEmpty()) {
                 log.warn("reviewer session %s labelled none of its code units", reviewerId);
             }
@@ -436,26 +395,6 @@ public class LocalReviewer {
                 observations.stream().limit(args.getReviewMaxObservations()).toList(),
                 notChecked.stream().limit(args.getReviewMaxNotChecked()).toList());
     }
-    /**
-     * A reviewer's labels, observations and what it could not verify. An answer without "unitLabels" is unreadable, not
-     * one that labels nothing: a reviewer with no units sends [], and a production reviewer once answered with a
-     * single finding object, which read as no labels at all and silently dropped its judgement of its units.
-     */
-    @VisibleForTesting
-    public static ReviewerAnswer readReviewerAnswer(JsonNode arguments) {
-        ReviewerFields fields = ANSWER.treeToValue(arguments, ReviewerFields.class);
-        if (Objects.isNull(fields.getUnitLabels())) {
-            throw MismatchedInputException.from((JsonParser) null, ReviewerFields.class,
-                    "the answer has no \"unitLabels\" field; it is the object the ANSWER FORMAT shows, with [] when your paths hold no unit");
-        }
-        if (fields.getUnitLabels().contains(null)) {
-            throw MismatchedInputException.from((JsonParser) null, ReviewerFields.class, "\"unitLabels\" holds a null entry; every entry is a label object");
-        }
-        return new ReviewerAnswer(
-                fields.getUnitLabels().stream().toList(),
-                CollectionUtils.emptyIfNull(fields.getObservations()).stream().toList(),
-                CollectionUtils.emptyIfNull(fields.getNotChecked()).stream().toList());
-    }
     private SessionUsage withConfiguredModel(SessionUsage usage) {
         String model = usage.getModel();
         if (StringUtils.isBlank(model)) {
@@ -472,31 +411,6 @@ public class LocalReviewer {
     public static Duration longestReview(RunArgs args) {
         return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(1 + FOLLOW_UPS));
     }
-    /** the coordinator's answer whole: a part that cannot be read refuses the answer, so it is corrected within the turn */
-    @VisibleForTesting
-    public static CoordinatorReport readCoordinatorAnswer(JsonNode arguments) {
-        return new CoordinatorReport(readBugs(arguments), readAssessment(arguments), LocalReviewModels.tasks(arguments));
-    }
-    @VisibleForTesting
-    public static LlmScoringResponse.Bugs readBugs(JsonNode arguments) {
-        LlmScoringResponse.Bugs toReturn = ANSWER.treeToValue(arguments, LlmScoringResponse.Bugs.class);
-        toReturn.setBlocking(Lists.newArrayList(CollectionUtils.emptyIfNull(toReturn.getBlocking())));
-        toReturn.setMajor(Lists.newArrayList(CollectionUtils.emptyIfNull(toReturn.getMajor())));
-        toReturn.setMinor(Lists.newArrayList(CollectionUtils.emptyIfNull(toReturn.getMinor())));
-        return toReturn;
-    }
-    /**
-     * The coordinator's assessment, read through {@code COORDINATOR_ANSWER} without its blockCategories. The unit labels
-     * are the reviewers' own ({@code reviewerAnswers}), which replace that field after the read, and a coordinator once
-     * collapsed every reviewer's labels into bare category names, a list of strings where label objects belong: read with
-     * the rest, that field alone failed an answer whose every field the review keeps was well formed.
-     */
-    @VisibleForTesting
-    public static LlmScoringResponse readAssessment(JsonNode arguments) {
-        ObjectNode answer = (ObjectNode) arguments.deepCopy();
-        answer.remove(BLOCK_CATEGORIES);
-        return COORDINATOR_ANSWER.treeToValue(answer, LlmScoringResponse.class);
-    }
     private static ReviewAgents openCode(RunArgs args, String conventionGuidance, ReviewTags tags, boolean navigation, Log log) {
         return (workTree, model, answers, namingRules) -> OpenCodeSessions.start(
                 args, OpenCodeReviewConfig.build(args, model, answers, conventionGuidance, namingRules, tags, navigation), workTree, log);
@@ -506,8 +420,9 @@ public class LocalReviewer {
      * bugs, left out ({@link ReviewSettlement#lateReviews}).
      */
     private static Optional<ReviewVerdict> lateReviews(ReviewAnswers answers, LlmRelay relay, String sessionId) {
-        long withBugs = answers.reviewsAfterAnswer(sessionId).stream()
-                .filter(review -> AnswerTool.SEVERITIES.stream().anyMatch(severity -> review.path(severity).size() > 0))
+        long withBugs = answers.reviewersAfterAnswer(sessionId).stream()
+                .map(reviewerId -> answers.accepted(reviewerId, ReviewerAnswerKind.ReviewerAnswer.class).orElseThrow().getParsed())
+                .filter(ReviewerAnswerKind.ReviewerAnswer::hasBugs)
                 .count();
         return ReviewSettlement.lateReviews(withBugs, relay.providerCount());
     }
@@ -522,83 +437,9 @@ public class LocalReviewer {
         List<String> notChecked;
     }
 
-    /**
-     * The fields of a reviewer's answer beside its bugs. The labels are {@code unitLabels}, not the scoring response's
-     * {@code blockCategories}: reviewers read that name as the topics of their review and filled it with sentences.
-     */
-    @Data
-    @NoArgsConstructor
-    public static class ReviewerFields {
-        /** strict: an entry written as a sentence, or no field at all, fails the read and with it the review */
-        private List<LlmScoringResponse.CodeBlockCategoryView> unitLabels;
-
-        /** a lone observation written as a string, not a one-item list, says the same thing and is read as one */
-        @JsonFormat(with = JsonFormat.Feature.ACCEPT_SINGLE_VALUE_AS_ARRAY)
-        private List<String> observations = Lists.newArrayList();
-
-        @JsonFormat(with = JsonFormat.Feature.ACCEPT_SINGLE_VALUE_AS_ARRAY)
-        private List<String> notChecked = Lists.newArrayList();
-    }
-
-    @Value
-    public static class ReviewerAnswer {
-        List<LlmScoringResponse.CodeBlockCategoryView> labels;
-        List<String> observations;
-        List<String> notChecked;
-    }
-
     @FunctionalInterface
     public interface BuildSource<T> {
         List<T> await() throws Exception;
-    }
-
-    /**
-     * The coordinator's answer reads its blastRadiusAnalysis as a {@link FlatBlastRadius}, see {@link #COORDINATOR_ANSWER}.
-     * Unwrapping the nested object onto its parent cannot express this format: Jackson does not unwrap a property named
-     * like a property of the object it holds, and the list is "signatureChanges" in both.
-     */
-    private interface CoordinatorAnswer {
-        @JsonDeserialize(converter = FlatBlastRadiusConverter.class)
-        void setBlastRadiusAnalysis(LlmScoringResponse.BlastRadiusAnalysis blastRadiusAnalysis);
-    }
-
-    /**
-     * The coordinator's blastRadiusAnalysis as its prompt asks for it. Only these fields are taken from the review; the
-     * caller counts are the analysis's own. The nested object written the old way fails the read: its "signatureChanges"
-     * is not a list. The signature fields stay null when the answer leaves them out, so a blastRadiusAnalysis without any
-     * of them carries no signature changes at all rather than a judgment of none, as an answer without the nested object
-     * did. One that names only some of them gets the defaults the nested object gave a left-out field: not breaking, no
-     * signatures. Both answers that failed on the nested object left one out, one of them hasBreakingChanges beside a
-     * breakingChangeType while its explanation said no caller breaks; requiring the field would fail such answers, and
-     * reading its absence as breaking would charge the breaking-change penalty the explanation rules out.
-     */
-    @Data
-    @NoArgsConstructor
-    private static class FlatBlastRadius {
-        private LlmScoringResponse.ModuleType moduleType;
-        private List<String> signatureChanges;
-        private Boolean hasBreakingChanges;
-        private LlmScoringResponse.BreakingChangeType breakingChangeType;
-        private String explanation;
-    }
-
-    private static final class FlatBlastRadiusConverter extends StdConverter<FlatBlastRadius, LlmScoringResponse.BlastRadiusAnalysis> {
-        @Override
-        public LlmScoringResponse.BlastRadiusAnalysis convert(FlatBlastRadius flat) {
-            LlmScoringResponse.BlastRadiusAnalysis toReturn = LlmScoringResponse.BlastRadiusAnalysis.builder()
-                    .moduleType(flat.getModuleType())
-                    .explanation(flat.getExplanation())
-                    .build();
-
-            if (BooleanUtils.or(new boolean[] { Objects.nonNull(flat.getSignatureChanges()), Objects.nonNull(flat.getHasBreakingChanges()), Objects.nonNull(flat.getBreakingChangeType()) })) {
-                toReturn.setSignatureChanges(LlmScoringResponse.SignatureChanges.builder()
-                        .hasBreakingChanges(Boolean.TRUE.equals(flat.getHasBreakingChanges()))
-                        .changedSignatures(Lists.newArrayList(CollectionUtils.emptyIfNull(flat.getSignatureChanges())))
-                        .breakingChangeType(flat.getBreakingChangeType())
-                        .build());
-            }
-            return toReturn;
-        }
     }
 
     private static final class ReviewTarget extends ImmutableTriple<Path, String, List<String>> {
@@ -626,21 +467,6 @@ public class LocalReviewer {
             return getMiddle();
         }
         public SessionUsage getUsage() {
-            return getRight();
-        }
-    }
-    /** the coordinator's answer as the review takes it: its findings, its assessment and its work split */
-    public static final class CoordinatorReport extends ImmutableTriple<LlmScoringResponse.Bugs, LlmScoringResponse, List<LocalReviewModels.Task>> {
-        private CoordinatorReport(LlmScoringResponse.Bugs bugs, LlmScoringResponse assessment, List<LocalReviewModels.Task> tasks) {
-            super(bugs, assessment, tasks);
-        }
-        public LlmScoringResponse.Bugs getBugs() {
-            return getLeft();
-        }
-        public LlmScoringResponse getAssessment() {
-            return getMiddle();
-        }
-        public List<LocalReviewModels.Task> getTasks() {
             return getRight();
         }
     }

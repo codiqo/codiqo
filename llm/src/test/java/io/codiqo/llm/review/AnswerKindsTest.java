@@ -1,0 +1,77 @@
+package io.codiqo.llm.review;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import java.util.List;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import io.codiqo.llm.client.LlmJson;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Each kind's schema and its read agree: an answer OpenCode lets through, one with only the required fields and one with
+ * every field, is one the kind reads without a refusal. A field the schema requires that the read cannot take, or a
+ * value the read refuses that the schema allows, would fail every review that met it, after OpenCode let the call through.
+ */
+class AnswerKindsTest {
+    private static final List<ReviewUnit> LISTED = List.of(new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30"));
+    /** a findings file given to the review goal may name no tool or rule, so the least verdict names neither */
+    private static final List<StaticFinding> ASKED = List.of(
+            new StaticFinding(null, null, "warning", "a/Service.java", 3, "possible God Class"),
+            new StaticFinding("spotbugs", "OS_OPEN_STREAM", "high", "a/Service.java", 19, "stream not closed"));
+    private static final String BUG = """
+            {"type":"RESOURCE_LEAK","title":"Stream never closed","description":"the reader leaks on every call","file":"a/Service.java","line":19,
+             "confidence":"HIGH","suggestedFix":"use try-with-resources","suggestedFileFix":"try (Reader reader = open()) { ... }"}""";
+    private static final String DIMENSION = """
+            {"score":3,"rationale":"one new call path","qualityGateMet":true}""";
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("answers")
+    void theSchemaAndTheReadAgree(AnswerTool tool, String shape, AnswerKind<?> kind, String answer) {
+        JsonNode arguments = LlmJson.responseMapper().readTree(answer);
+
+        assertEquals(List.of(), ScriptedAgents.schemaErrors(tool, arguments), "the schema refuses the " + shape + " answer");
+        assertNotNull(kind.read(arguments));
+    }
+    static Stream<Arguments> answers() {
+        return Stream.of(
+                Arguments.of(AnswerTool.REVIEW, "least", new ReviewerAnswerKind(), """
+                        {"blocking":[],"major":[],"minor":[],"unitLabels":[],"observations":[],"notChecked":[]}"""),
+                Arguments.of(AnswerTool.REVIEW, "full", new ReviewerAnswerKind(), """
+                        {"blocking":[%s],"major":[],"minor":[],
+                         "unitLabels":[{"file":"a/Service.java","signature":"handle(Request)","category":"ROUTINE","reason":"adds a guard"}],
+                         "observations":["adds a cancel endpoint"],"notChecked":["the tests were not run"]}""".formatted(BUG)),
+                Arguments.of(AnswerTool.ANSWER, "least", new CoordinatorAnswerKind(), """
+                        {"tasks":[{"paths":["a/"],"findings":0}],"blocking":[],"major":[],"minor":[],"summary":"Adds a cancel endpoint",
+                         "tags":{"technical":[],"functional":[]},"taskTypes":[],"taskComplexity":1,"taskComplexityRationale":"one guard",
+                         "qualityDimensions":{},"qualityMultiplier":{"architectureAnalysis":{"solidViolations":[],"architectureIssues":[]}},
+                         "blastRadiusAnalysis":{"moduleType":"LEAF_APPLICATION","explanation":"nothing depends on it"},
+                         "requiresSeniorReview":0,"seniorReviewReasons":[]}"""),
+                Arguments.of(AnswerTool.ANSWER, "full", new CoordinatorAnswerKind(), """
+                        {"tasks":[{"paths":["a/","README.md"],"findings":1}],"blocking":[],"major":[%s],"minor":[],"summary":"Adds a cancel endpoint",
+                         "tags":{"technical":["rest-endpoint"],"functional":["order-cancellation"]},"taskTypes":["feature","test"],
+                         "taskComplexity":6,"taskComplexityRationale":"a new state transition","taskComplexityNew":5,"taskComplexityModified":7,
+                         "qualityDimensions":{"architectureImpact":%2$s,"concurrencyRisk":%2$s,"integrationSurface":%2$s,"dataIntegrity":%2$s,
+                          "securitySensitivity":%2$s,"scalabilityImpact":%2$s,"observability":%2$s,"resilience":%2$s,"performance":%2$s},
+                         "qualityMultiplier":{"architectureAnalysis":{"solidViolations":["OrderService opens its own streams"],"architectureIssues":["a controller reads the database"]}},
+                         "blastRadiusAnalysis":{"moduleType":"CORE_LIBRARY","signatureChanges":["Orders.cancel(Order, Reason)"],"hasBreakingChanges":true,
+                          "breakingChangeType":"PARAMETER_ADDED","explanation":"every caller of cancel passes a reason now"},
+                         "requiresSeniorReview":7,"seniorReviewReasons":["changes how an order is cancelled"]}""".formatted(BUG, DIMENSION)),
+                Arguments.of(AnswerTool.LABELS, "least", new LabelsAnswerKind(LISTED), """
+                        {"labels":[{"id":"U1","category":"ROUTINE"}]}"""),
+                Arguments.of(AnswerTool.LABELS, "full", new LabelsAnswerKind(LISTED), """
+                        {"labels":[{"id":"U1","category":"SUBSTANTIVE","reason":"a new retry path"}]}"""),
+                Arguments.of(AnswerTool.TRIAGE, "least", new TriageAnswerKind(ASKED), """
+                        {"verdicts":[{"file":"a/Service.java","line":3,"verdict":"harmless","reason":"a facade"},
+                         {"tool":"spotbugs","rule":"OS_OPEN_STREAM","file":"a/Service.java","line":19,"verdict":"false_positive","reason":"closed by the caller"}]}"""),
+                Arguments.of(AnswerTool.TRIAGE, "full", new TriageAnswerKind(ASKED), """
+                        {"verdicts":[{"file":"a/Service.java","line":3,"verdict":"harmless","reason":"a facade"},
+                         {"tool":"spotbugs","rule":"OS_OPEN_STREAM","file":"a/Service.java","line":19,"verdict":"defect","severity":"major",
+                          "type":"RESOURCE_LEAK","reason":"never closed","suggestedFix":"use try-with-resources"}]}"""));
+    }
+}
