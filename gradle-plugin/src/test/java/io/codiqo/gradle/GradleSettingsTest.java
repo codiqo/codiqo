@@ -38,7 +38,7 @@ class GradleSettingsTest {
     /** the extension's properties that are the plugin's own: the login, hidden-source mode, the fork, the index, the tests */
     private static final Set<String> GRADLE_ONLY = Set.of(
             "apiUrl", "apiKey", "authUrl", "resourceUrl", "sourceHidden", "sourceHashKey", "analysisMaxHeap",
-            "commitWindow", "indexOutputFile", "indexMetadataFile", "ignoreTestFailures");
+            "indexOutputFile", "indexMetadataFile", "ignoreTestFailures");
     /** samples for the settings whose text RunArgs.validate() reads against a list of its own */
     private static final Map<String, String> CHECKED_SAMPLES = Map.of("pmdMinPriority", "LOW");
 

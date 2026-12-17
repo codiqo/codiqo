@@ -16,10 +16,13 @@ import io.codiqo.client.model.AnalysisAcceptedModel;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisResultModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CommitIndexBatchModel;
+import io.codiqo.client.model.CommitIndexBatchResultModel;
 import io.codiqo.client.model.HotspotSnapshotModel;
 import io.codiqo.llm.review.PreviousFinding;
 import io.codiqo.llm.review.ReviewEndpoint;
 import io.codiqo.llm.review.ReviewTags;
+import io.codiqo.submit.auth.CodiqoApiClients;
 import io.codiqo.submit.auth.CodiqoCredential;
 import io.codiqo.submit.hotspots.FixCommits;
 import io.codiqo.submit.hotspots.HotspotSnapshots;
@@ -77,6 +80,15 @@ public final class HttpCodiqoServer implements CodiqoServer {
     @Override
     public void requireRunning() throws Exception {
         ProjectHalts.requireRunning(log, commitIndexClient(), apiUrl, projectCode);
+    }
+    @Override
+    public CommitIndexBatchResultModel indexCommits(CommitIndexBatchModel batch) throws Exception {
+        CommitIndexApi client = commitIndexClient();
+        return ApiRetry.call(log, "indexCommits", apiUrl, () -> client.indexCommits(projectCode, batch));
+    }
+    @Override
+    public List<String> missingAnalyses(String branch, int limit) throws Exception {
+        return ProjectHalts.missingAnalyses(log, commitIndexClient(), apiUrl, projectCode, branch, limit);
     }
     @Override
     public void exclude(String commitSha, AnalysisExcludeModel exclusion) throws Exception {
@@ -141,7 +153,7 @@ public final class HttpCodiqoServer implements CodiqoServer {
     }
     private synchronized CommitIndexApi commitIndexClient() throws Exception {
         if (Objects.isNull(commitIndex)) {
-            commitIndex = CommitIndexPublisher.buildClient(apiUrl, credential(), connectTimeoutSeconds, readTimeoutSeconds);
+            commitIndex = new CommitIndexApi(CodiqoApiClients.newApiClient(apiUrl, credential(), connectTimeoutSeconds, readTimeoutSeconds));
         }
         return commitIndex;
     }

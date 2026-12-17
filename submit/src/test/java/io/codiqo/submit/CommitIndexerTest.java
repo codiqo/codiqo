@@ -1,4 +1,4 @@
-package io.codiqo.maven;
+package io.codiqo.submit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -32,12 +32,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.CommitModel;
-import io.codiqo.submit.CommitIndexPublisher.MissingAnalysesSelection;
-import io.codiqo.submit.CommitIndexPublisher;
-import io.codiqo.submit.CommitIndexer;
+import io.codiqo.submit.CommitIndexRun.MissingAnalysesSelection;
 import io.codiqo.util.RepositoryUrls;
 
-class IndexCommitsMojoTest {
+class CommitIndexerTest {
     private static final Date EPOCH = new Date(0);
     private static final String BITBUCKET_SCM_URL = "scm:git:git@bitbucket.org:acme/sample-repo/tree/master";
     private static final int GIT_OBJECT_FANOUT_LENGTH = 2;
@@ -222,7 +220,7 @@ class IndexCommitsMojoTest {
                 .setMessage("merge feature")
                 .call();
 
-        MissingAnalysesSelection selection = CommitIndexPublisher.selectAnalyzable(
+        MissingAnalysesSelection selection = CommitIndexRun.selectAnalyzable(
                 repository,
                 List.of(root.getName(), linear.getName(), merge.getNewHead().getName()));
 
@@ -235,7 +233,7 @@ class IndexCommitsMojoTest {
     void missingAnalysisSelectionCountsMissingCommitShas() throws Exception {
         RevCommit kept = commit("a.txt", "v1", "initial");
 
-        MissingAnalysesSelection selection = CommitIndexPublisher.selectAnalyzable(
+        MissingAnalysesSelection selection = CommitIndexRun.selectAnalyzable(
                 repository,
                 List.of("missing-sha", kept.getName()));
 
@@ -248,7 +246,7 @@ class IndexCommitsMojoTest {
         RevCommit kept = commit("a.txt", "v1", "initial");
         String absentFullSha = StringUtils.repeat('b', 40);
 
-        MissingAnalysesSelection selection = CommitIndexPublisher.selectAnalyzable(
+        MissingAnalysesSelection selection = CommitIndexRun.selectAnalyzable(
                 repository,
                 List.of(absentFullSha, kept.getName()));
 
@@ -265,7 +263,7 @@ class IndexCommitsMojoTest {
         deleteLooseObject(parent);
 
         try (Repository truncated = reopenRepository()) {
-            MissingAnalysesSelection selection = CommitIndexPublisher.selectAnalyzable(
+            MissingAnalysesSelection selection = CommitIndexRun.selectAnalyzable(
                     truncated,
                     List.of(child.getName()));
 
@@ -284,7 +282,7 @@ class IndexCommitsMojoTest {
         deleteLooseObject(parent);
 
         try (Repository truncated = reopenRepository()) {
-            MissingAnalysesSelection selection = CommitIndexPublisher.selectAnalyzable(
+            MissingAnalysesSelection selection = CommitIndexRun.selectAnalyzable(
                     truncated,
                     List.of(absentFullSha, child.getName(), standalone.getName()));
 

@@ -5,6 +5,12 @@ and submit them to Codiqo for scoring.
 
 ## Commits
 
+**Commit index**:
+The step before a project's per-commit runs. It walks the branch's history over the commit window, publishes it, stores
+the exclusion of listed commits by excluded authors, and writes the commits this clone can analyse that still lack an
+analysis.
+_Avoid_: commit list, indexing step
+
 **Commit outcome**:
 What one run does with one commit it analysed: the commit is submitted for scoring, excluded or deferred, or the
 project is halted. It is decided by the same rules whichever build tool ran the analysis.

@@ -33,6 +33,7 @@ import org.apache.commons.lang3.Range;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.jgit.annotations.Nullable;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.Repository;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -110,8 +111,6 @@ public class RunArgs {
      */
     public static final Duration OAUTH_ASSUMED_ACCESS_TOKEN_LIFETIME = Duration.ofMinutes(5);
     public static final long UPLOAD_BATCH_BYTES = 4L * 1024 * 1024;
-    /** commits per index request: the server refuses a batch of more than 500 (CommitIndexBatchModel's maxItems) */
-    public static final int INDEX_BATCH_SIZE = 256;
     /**
      * How many commits of a merge's merged-in line the merge gate looks up in the project's index, one request each
      * (CommitExclusions#lineMergeExclusion). A line codiqo already analyses has an indexed commit right after the few
@@ -963,6 +962,30 @@ public class RunArgs {
      */
     @Setting
     private boolean firstParentOnly = true;
+
+    /** Where the commit index walks history back from: a branch, a tag or a commit. */
+    @Setting
+    private transient String indexRef = Constants.HEAD;
+
+    /** How far back the commit index walks, an ISO-8601 period counted back from the start of today (UTC). */
+    @Setting
+    private transient String commitWindow = "P3M";
+
+    /** Commits per commit-index request. The server refuses a batch of more than 500 (CommitIndexBatchModel's maxItems). */
+    @Setting
+    private transient int indexBatchSize = 256;
+
+    /** The most commits still lacking an analysis that the commit index asks the server for and lists for the per-commit runs. */
+    @Setting
+    private transient int missingAnalysesLimit = 1024;
+
+    /**
+     * The branch the commit index publishes and asks about. Unset, the checked-out branch, or on a detached HEAD (a CI
+     * checkout) the repository's default branch.
+     */
+    @Nullable
+    @Setting
+    private transient String branch;
 
     /**
      * Divisor turning project size into the dimension less size factor {@code cbrt(totalStatements) / divisor} that

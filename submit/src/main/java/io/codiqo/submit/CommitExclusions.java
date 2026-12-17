@@ -70,7 +70,7 @@ public class CommitExclusions {
     }
     /**
      * The exclusion of a commit whose credited author {@code codiqo.excludeAuthorEmails} names. The index step stores it
-     * for such a single-parent commit once the commit is listed missing ({@link CommitIndexPublisher#selectMissingAnalyses}),
+     * for such a single-parent commit once the commit is listed missing ({@link CommitIndexRun}),
      * so the commit is excluded exactly as {@link #beforeAnalysis} would exclude it.
      */
     public static Exclusion excludedAuthor() {
@@ -136,7 +136,7 @@ public class CommitExclusions {
     }
     /**
      * Why a merge is excluded before analysis. It only reads: the commits of a merged line that no index run reached
-     * travel with the exclusion, and the index step indexes them ({@link CommitIndexPublisher#indexUnseenLines}).
+     * travel with the exclusion, and the index step indexes them ({@link CommitIndexRun}).
      */
     public static Optional<MergeExclusion> mergeExclusion(
             Repository repo,

@@ -7,7 +7,7 @@ import lombok.Setter;
 /**
  * The {@code codiqo { }} block. A property named after a setting ({@link GradleSettings}) has no default: one left
  * unset keeps the {@link RunArgs} default, and a {@code -P} property of the setting's name wins over it. The others are
- * the plugin's own: the login, the forked JVM's heap, the index window and the test tasks' failure handling.
+ * the plugin's own: the login, the forked JVM's heap, the index's files and the test tasks' failure handling.
  */
 @Getter
 @Setter
@@ -32,7 +32,7 @@ public class CodiqoExtension {
      */
     private String analysisMaxHeap = "8g";
 
-    private String commitWindow = "P3M";
+    private String commitWindow;
     private String indexOutputFile;
     /** where the resolved language-server version lands for the job's cache key; the GitHub Action reads it */
     private String indexMetadataFile;

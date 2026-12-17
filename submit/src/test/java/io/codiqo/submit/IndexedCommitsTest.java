@@ -17,7 +17,9 @@ import com.sun.net.httpserver.HttpServer;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.ApiException;
+import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.submit.auth.ApiKeyCredential;
+import io.codiqo.submit.auth.CodiqoApiClients;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -68,7 +70,7 @@ class IndexedCommitsTest {
     }
     private static IndexedCommits indexedCommits(HttpServer server) {
         String url = RunArgs.loopbackUrl(server.getAddress().getPort()).build().toString();
-        return IndexedCommits.of(new NoopLog(), CommitIndexPublisher.buildClient(url, new ApiKeyCredential("k"), 5, 5), url, "p1");
+        return IndexedCommits.of(new NoopLog(), new CommitIndexApi(CodiqoApiClients.newApiClient(url, new ApiKeyCredential("k"), 5, 5)), url, "p1");
     }
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
