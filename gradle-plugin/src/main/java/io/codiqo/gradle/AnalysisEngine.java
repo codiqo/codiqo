@@ -28,6 +28,7 @@ import io.codiqo.submit.auth.CodiqoCredential;
 import io.codiqo.submit.auth.CodiqoCredentials;
 import io.codiqo.util.JGit;
 import io.codiqo.submit.SourceHiding;
+import io.codiqo.submit.outcome.LanguageStarter;
 import io.codiqo.submit.outcome.ReviewStarter;
 import io.codiqo.submit.outcome.CommitRun;
 import io.codiqo.submit.outcome.CommitOutcome;
@@ -99,6 +100,7 @@ public class AnalysisEngine {
                 new AnalysedProject(request.getRootCode(), request.getRootName(), clientInfo(request)),
                 new OutputSerializer(true, logFactory.getLogger(OutputSerializer.class)),
                 ReviewStarter.LOCAL,
+                LanguageStarter.LOCAL,
                 logFactory);
     }
     private static ClientInfoModel clientInfo(AnalysisRequest request) {

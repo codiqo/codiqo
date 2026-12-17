@@ -1751,10 +1751,10 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   nothing is one rule for both plugins, `ProjectHalts.haltsNothing`.
 - **A run that cannot download what it needs stores nothing** (`DownloadFailedException`, which `Fetch` and the
   language-server lookup throw): no halt, no exclusion, no submission, and no `ABORT` line, so the GitHub Action fails
-  the commit and the job without halting the project, and the next scheduled run tries again. The full analysis
-  downloads the language server before the review starts (Maven once the compile run proceeded, Gradle before
-  `startReview`), so a failed download is never paid for. The default language server comes from codiqo's own GitHub
-  release, never from download.eclipse.org: `RunArgs.JDTLS_MIRRORED_VERSION` / `_ARCHIVE` / `_SHA256` name the build,
+  the commit and the job without halting the project, and the next scheduled run tries again. `CommitRun` downloads
+  the language server through its `LanguageStarter` before the review starts (Maven once the compile run proceeded,
+  Gradle before `startReview`), so a failed download is never paid for. The default language server comes from
+  codiqo's own GitHub release, never from download.eclipse.org: `RunArgs.JDTLS_MIRRORED_VERSION` / `_ARCHIVE` / `_SHA256` name the build,
   `Fetch.downloadJdtls` downloads it from the release `jdtls-<version>` on codiqo/codiqo and checks its SHA-256 before
   it enters the cache (a file that differs is a failed download). Upgrading the default means uploading the new
   build, unmodified, to a release of its own (EPL-2.0 permits it; the release notes name the source and the licence)

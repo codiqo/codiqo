@@ -57,6 +57,7 @@ import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
 import io.codiqo.submit.outcome.CommitOutcome;
 import io.codiqo.submit.outcome.CommitRun;
+import io.codiqo.submit.outcome.LanguageStarter;
 import io.codiqo.submit.outcome.ReviewStarter;
 import io.codiqo.util.JGit;
 import io.codiqo.util.MemoryReport;
@@ -134,6 +135,7 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
                 new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()),
                 new OutputSerializer(preferYaml, new MavenLogFactory(getLog()).getLogger(OutputSerializer.class)),
                 ReviewStarter.LOCAL,
+                LanguageStarter.LOCAL,
                 new MavenLogFactory(getLog()));
         if (commit.admit().isEmpty()) {
             if (JGit.isMerge(args.getGit(), args.getCommitId())) {

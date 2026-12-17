@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -41,6 +42,7 @@ import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitBuildFailedException;
 import io.codiqo.submit.CommitExclusions;
 import io.codiqo.submit.CommitExclusions.Exclusion;
+import io.codiqo.submit.FullAnalysis;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.ProjectHaltedException;
 import io.codiqo.submit.ProjectHalts;
@@ -49,7 +51,6 @@ import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.hotspots.HotspotSnapshots;
 import io.codiqo.submit.review.LocalReviewRun;
 import io.codiqo.submit.review.PendingNavigation;
-import io.codiqo.util.Fetch;
 import io.codiqo.util.Interrupts;
 import io.codiqo.util.JGit;
 import io.codiqo.util.MemoryReport;
@@ -68,12 +69,17 @@ import io.netty.handler.codec.http.HttpResponseStatus;
  * review again, every hour.
  */
 public final class CommitRun {
+    private static final Map<FullAnalysis.Step, String> MEMORY_CHECKPOINTS = Map.of(
+            FullAnalysis.Step.INDEXED, "after index",
+            FullAnalysis.Step.CAPTURED, "after coverage capture");
+
     private final RunArgs args;
     private final CodiqoServer server;
     private final CommitBuild build;
     private final AnalysedProject project;
     private final OutputSerializer output;
     private final ReviewStarter reviews;
+    private final LanguageStarter languages;
     private final LogFactory logFactory;
     private final Log log;
     /**
@@ -97,6 +103,7 @@ public final class CommitRun {
             AnalysedProject project,
             OutputSerializer output,
             ReviewStarter reviews,
+            LanguageStarter languages,
             LogFactory logFactory) {
         this.args = Objects.requireNonNull(args);
         this.server = Objects.requireNonNull(server);
@@ -104,6 +111,7 @@ public final class CommitRun {
         this.project = Objects.requireNonNull(project);
         this.output = Objects.requireNonNull(output);
         this.reviews = Objects.requireNonNull(reviews);
+        this.languages = Objects.requireNonNull(languages);
         this.logFactory = Objects.requireNonNull(logFactory);
         this.log = logFactory.getLogger(CommitRun.class);
     }
@@ -200,19 +208,18 @@ public final class CommitRun {
          * build's JVMs, and answers the agents' questions while the tests run. The server is downloaded before the
          * review is paid for.
          */
-        try (Fetch fetch = new Fetch(args)) {
-            LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch);
+        try (LanguageStarter.Languages started = languages.start(args, logFactory)) {
+            LanguageProcessors registry = started.processors();
             try {
-                return analyseCompiled((BuildVerdict.Passed) compiled, fetch, registry);
+                started.download();
+                return analyseCompiled((BuildVerdict.Passed) compiled, registry);
             } finally {
                 closeLanguages(registry);
             }
         }
     }
-    /** the full analysis of a commit that compiled, with the one language server the review and the analysis share */
-    private CommitOutcome analyseCompiled(BuildVerdict.Passed compiled, Fetch fetch, LanguageProcessors registry) throws Exception {
-        fetch.downloadJdtls(logFactory, args);
-
+    /** a commit that compiled: its review, its tests and its full analysis, with the one language server they share */
+    private CommitOutcome analyseCompiled(BuildVerdict.Passed compiled, LanguageProcessors registry) throws Exception {
         PendingNavigation navigation = new PendingNavigation(args.getLspQueryTimeout());
         Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
         try {
@@ -318,43 +325,42 @@ public final class CommitRun {
     private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
         try (ClassGraphSpec scan = build.projects()) {
             /**
-             * The work tree is readied for the language server again while it loads: the import that ran before the
-             * tests saw the relaxed POMs, and m2e configures a module again from its POM when the load detaches a
-             * project, which the POM given back for the tests would break (m2e-core#1790). A run without a review
-             * imports here. The POMs are given back before anything is sent, so the review's agents, which read the
-             * same work tree, see the commit's own POMs while the analysis runs, and a POM that could not be given back
-             * fails the run before an outcome is recorded.
+             * A capture failure in the full analysis comes after a build that passed: a module whose tests ran produced
+             * no coverage data, or the coverage it produced predates the sources. Both are a broken measurement on
+             * Codiqo's side, never the author's, so the run halts and is investigated: scored as the author's broken
+             * build, a commit whose agent did not attach to eight modules was scored with penalties only.
              */
-            try (AutoCloseable _ = build.importable()) {
-                registry.load();
+            FullAnalysis.Result analysed = FullAnalysis.builder()
+                    .args(args)
+                    .languages(registry)
+                    .logFactory(logFactory)
+                    .project(project)
+                    /**
+                     * The work tree is readied for the language server again while it loads: the import that ran before
+                     * the tests saw the relaxed POMs, and m2e configures a module again from its POM when the load
+                     * detaches a project, which the POM given back for the tests would break (m2e-core#1790). A run
+                     * without a review imports here. The POMs are given back before anything is sent, so the review's
+                     * agents, which read the same work tree, see the commit's own POMs while the analysis runs, and a
+                     * POM that could not be given back fails the run before an outcome is recorded.
+                     */
+                    .importable(build::importable)
+                    .afterStep(step -> Optional.ofNullable(MEMORY_CHECKPOINTS.get(step)).ifPresent(checkpoint -> log.info(MemoryReport.snapshot(checkpoint))))
+                    .projectModel(build::populateProjectModel)
+                    .summary(build::printSummary)
+                    .testRun(testRun)
+                    .output(output)
+                    .build()
+                    .run();
+            SubmissionContext ctx;
+            switch (analysed) {
+                case FullAnalysis.Excluded excluded -> {
+                    return excludedWithDiff(excluded.getAnalysis(), excluded.getExclusion());
+                }
+                case FullAnalysis.Analysed submission -> ctx = submission.getContext();
             }
-            CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
-
-            Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
-            if (excluded.isPresent()) {
-                return excludedWithDiff(analysis, excluded.get());
-            }
-
-            IndexingSummary index = registry.index(analysis);
-            log.info(MemoryReport.snapshot("after index"));
-            registry.identifyAffectedSymbols(index, analysis);
-            /**
-             * A capture failure here comes after a build that passed: a module whose tests ran produced no coverage
-             * data, or the coverage it produced predates the sources. Both are a broken measurement on Codiqo's
-             * side, never the author's, so the run halts and is investigated: scored as the author's broken build,
-             * a commit whose agent did not attach to eight modules was scored with penalties only.
-             */
-            registry.collectAndCapture(index, analysis);
-            log.info(MemoryReport.snapshot("after coverage capture"));
-
-            SubmissionContext ctx = context(index, analysis);
-            build.populateProjectModel(ctx);
-            SubmissionAssembly.full(ctx, build::printSummary);
-            testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);
-            output.accept(ctx);
 
             CommitOutcome toReturn;
-            if (analysis.isRevertCommit()) {
+            if (ctx.getAnalysis().isRevertCommit()) {
                 toReturn = excludedRevert(ctx, CompileFailure.none());
             } else {
                 toReturn = judged(review, ctx);

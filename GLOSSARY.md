@@ -14,6 +14,11 @@ _Avoid_: commit result, commit status
 Whose failure a commit's build is, when it failed: the author's, the environment's, a timeout, or Codiqo's own.
 _Avoid_: build result, build status
 
+**Full analysis**:
+The analysis of a commit's code once its build passed, or of the uncommitted changes, from loading the language servers
+to the submission it writes. It ends in a submission, or in an exclusion found in the commit's diff.
+_Avoid_: deep analysis, code analysis
+
 **Exclusion**:
 A commit recorded as not counting toward the project's figures, with a category and a reason. It counts again when
 someone allowed to re-includes it, or when its analysis is deleted and runs again.

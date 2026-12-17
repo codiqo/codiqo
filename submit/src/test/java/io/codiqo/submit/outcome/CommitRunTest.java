@@ -1,9 +1,13 @@
 package io.codiqo.submit.outcome;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +20,7 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -26,18 +31,25 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.event.Level;
 
+import com.google.common.collect.Lists;
+
 import io.codiqo.api.ClassGraphSpec;
+import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.CodeNavigation;
+import io.codiqo.api.testing.TestRun;
+import io.codiqo.api.testing.TestRuns;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.ClientInfoModel;
 import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.client.model.FileChangeModel;
+import io.codiqo.client.model.TestRunModel;
+import io.codiqo.core.DefaultLanguageProcessors;
 import io.codiqo.llm.review.LocalReview;
 import io.codiqo.llm.review.LocalReviewer;
 import io.codiqo.llm.review.ReviewVerdict;
@@ -46,15 +58,16 @@ import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitBuildFailedException;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.ProjectHaltedException;
+import io.codiqo.submit.ScriptedLanguages;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.review.BackgroundReview;
 import io.codiqo.submit.review.LocalReviewRun;
 import io.codiqo.util.DownloadFailedException;
 
 /**
- * A commit's run through its interface, against Codiqo kept in memory and a build scripted per test: the outcome each
- * kind of commit and failure ends in, and what the run sent for it. The full analysis starts the language server, so it
- * is left to the plugins' own runs; the rest of the run is here.
+ * A commit's run through its interface, against Codiqo kept in memory, a build scripted per test and language
+ * processors that start no language server: the outcome each kind of commit and failure ends in, and what the run sent
+ * for it.
  */
 class CommitRunTest {
     private static final PersonIdent AUTHOR = new PersonIdent("Author", "author@example.com");
@@ -70,8 +83,11 @@ class CommitRunTest {
     Path tempDir;
 
     private final InMemoryCodiqoServer server = new InMemoryCodiqoServer();
-    private final ScriptedBuild build = new ScriptedBuild();
+    /** what the build, the language processors and the review were asked to do, in the order the run asked */
+    private final List<String> steps = Lists.newArrayList();
+    private final ScriptedBuild build = new ScriptedBuild(steps);
     private final AtomicInteger reviewsStarted = new AtomicInteger();
+    private ScriptedLanguages languages = new ScriptedLanguages(steps, DefaultLanguageProcessors.supportedExtensions());
     private Git git;
 
     @BeforeEach
@@ -184,9 +200,7 @@ class CommitRunTest {
     /** a broken commit its review judged is submitted as a degraded commit, with the review's trace beside it */
     @Test
     void aBrokenCommitItsReviewJudgedIsSubmittedAsDegraded() throws Exception {
-        LocalReview review = new LocalReview("1a2b3c4d", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), COORDINATOR_ANSWER, new LlmScoringResponse(), 1, List.of(), List.of());
-
-        CommitOutcome outcome = brokenCommitReviewed(new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty())));
+        CommitOutcome outcome = brokenCommitReviewed(succeeded());
 
         assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
         assertEquals(1, server.submissions.size());
@@ -292,23 +306,139 @@ class CommitRunTest {
         assertInstanceOf(CommitOutcome.Deferred.class, run(args, this::noReview).run());
         assertEquals(List.of(), server.halts);
     }
+    /**
+     * The language server is downloaded before the review is paid for, imports the work tree beside the review while
+     * the tests run, and is loaded again for the full analysis once they passed; it is closed after the commit's
+     * outcome.
+     */
+    @Test
+    void aCommitWhoseBuildAndTestsPassedIsAnalysedInFullAndSubmitted() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+
+        CommitOutcome outcome = run(args, reviewed(succeeded())).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        assertEquals(List.of("compile", "download", "review", "modules", "ready", "import", "give back", "test", "projects", "ready", "load", "give back",
+                "index", "identify", "capture", "close class graph", "close languages", "close downloads"), steps);
+        AnalysisSubmissionModel submitted = submission();
+        assertEquals(List.of("src/main/java/a/A.java"), submitted.getFiles().stream().map(FileChangeModel::getPath).toList());
+        assertTrue(StringUtils.isNotBlank(submitted.getFiles().iterator().next().getDiff()), "the file's diff goes with it");
+        assertTrue(Objects.nonNull(submitted.getScoringConfig()), "assembled in full");
+        assertTrue(Objects.nonNull(submitted.getLocalReview()), "with the review's judgment");
+        assertTrue(Objects.isNull(submitted.getBuildFailure()), "a commit that built is no degraded commit");
+    }
+    /**
+     * Modules that could not be read are reported only once the tests ran: a test run that failed scored the commit as
+     * its author's broken build before the modules were read ahead of it, and still does.
+     */
+    @Test
+    void modulesThatCouldNotBeReadScoreTheCommitAsDegradedOnceItsTestsRan() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        build.modules = () -> new BuildVerdict.Failed("module models could not be built", AnalysisExcludeCategory.BUILD_FAILURE, "unresolvable parent POM", false, CompileFailure.none());
+
+        CommitOutcome outcome = run(args, reviewed(succeeded())).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        assertEquals("module models could not be built", submission().getBuildFailure().getReason());
+        assertTrue(steps.contains("test"), "the tests ran first");
+        assertFalse(steps.contains("import"), "the language server imports nothing whose modules could not be read");
+        assertFalse(steps.contains("load"), "and the commit is not analysed in full");
+    }
+    /** a failed import costs the review its navigation, and fails the run as that import would have once the tests pass */
+    @Test
+    void anImportThatFailedFailsTheRunOnceTheTestsPassed() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        IllegalStateException failure = new IllegalStateException("m2e could not import module app");
+        languages.failImport(failure);
+
+        CommitOutcome.Halted halted = assertInstanceOf(CommitOutcome.Halted.class, run(args, reviewed(succeeded())).run());
+
+        assertSame(failure, halted.getCause());
+        assertEquals("IllegalStateException: m2e could not import module app", haltReason());
+        assertTrue(steps.indexOf("test") > steps.indexOf("import"), "held until the tests passed");
+        assertFalse(steps.contains("load"));
+        assertTrue(server.submissions.isEmpty());
+    }
+    /** a commit whose tests then fail is scored as degraded, as it was when the analysis imported only after the tests */
+    @Test
+    void anImportThatFailedLeavesACommitWhoseTestsFailedDegraded() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        languages.failImport(new IllegalStateException("m2e could not import module app"));
+        build.test = () -> new BuildVerdict.Failed("tests failed", AnalysisExcludeCategory.BUILD_FAILURE, "ATest.a:12 expected 1", false, CompileFailure.none());
+
+        CommitOutcome outcome = run(args, reviewed(succeeded())).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        assertEquals("tests failed", submission().getBuildFailure().getReason());
+        assertEquals(List.of(), server.halts);
+    }
+    /** the revert gate comes before the review's verdict, which is never joined */
+    @Test
+    void aRevertAnalysedInFullIsExcludedAsARevert() throws Exception {
+        RevCommit reverted = commit("src/main/java/a/A.java", "class A { int a; }");
+        RevCommit revert = revertOf(reverted);
+
+        CommitOutcome outcome = run(args(revert), reviewed(new ReviewVerdict.CodiqoFailure(new IOException("the review was not to be joined")))).run();
+
+        assertInstanceOf(CommitOutcome.Excluded.class, outcome, server.halts.toString());
+        assertTrue(steps.contains("capture"), "analysed in full");
+        assertEquals(AnalysisExcludeCategory.REVERT_COMMIT, server.exclusions.get(revert.getName()).getCategory());
+        assertEquals(List.of("src/main/java/a/A.java"), paths(server.exclusions.get(revert.getName())));
+        assertEquals(AnalysisExcludeCategory.REVERTED, server.exclusions.get(reverted.getName()).getCategory());
+        assertTrue(server.submissions.isEmpty());
+    }
+    /** a run where most tests failed is scored all the same, and the server holds the score until someone accepts it */
+    @Test
+    void aTestRunThatReachedTheHoldThresholdIsHeldInTheSubmission() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        args.setReviewEnabled(false);
+        TestRun tests = TestRun.builder().tests(20).failures(15).errors(0).skipped(0).testTime(Duration.ofSeconds(3)).build();
+        build.test = () -> BuildVerdict.tested(tests, Optional.of(Duration.ofMinutes(2)));
+
+        CommitOutcome outcome = run(args, this::noReview).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        TestRunModel testRun = submission().getTestRun();
+        assertEquals(TestRuns.heldReason(tests, args.getTestFailureHoldShare(), args.getTestFailureHoldMinTests()).orElseThrow(), testRun.getHeldReason());
+        assertEquals(List.of(20, 15), List.of(testRun.getTests(), testRun.getFailures()));
+        assertEquals(Duration.ofMinutes(2).toMillis(), testRun.getTestPhaseMs());
+        assertFalse(steps.contains("import"), "a run without a review imports only when the analysis loads");
+    }
+    /** the gate after the delta reads the languages the run loaded, and the excluded commit keeps its diff */
+    @Test
+    void anExclusionFoundAfterTheDeltaIsRecordedWithItsDiff() throws Exception {
+        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
+        args.setReviewEnabled(false);
+        languages = new ScriptedLanguages(steps, List.of());
+
+        CommitOutcome.Excluded excluded = assertInstanceOf(CommitOutcome.Excluded.class, run(args, this::noReview).run());
+
+        assertEquals(AnalysisExcludeCategory.NO_ANALYZABLE_DIFF, excluded.getExclusion().getCategory());
+        assertEquals(List.of("src/main/java/a/A.java"), paths(excluded.getExclusion()));
+        assertTrue(StringUtils.isNotBlank(excluded.getExclusion().getFiles().iterator().next().getDiff()));
+        assertEquals(List.of(args.getCommitId()), List.copyOf(server.exclusions.keySet()));
+        assertFalse(steps.contains("index"));
+        assertTrue(server.submissions.isEmpty());
+    }
     /** a build the author broke, reviewed, and scored from the review's assessment: what the review's verdict does to it */
     private CommitOutcome brokenCommitReviewed(ReviewVerdict verdict) throws Exception {
         RunArgs args = args(commit("src/main/java/a/A.java", "class A { void broken( }"));
         build.compile = () -> authorsFailure();
 
-        return run(args, (_, _, _, logFactory) -> {
-            reviewsStarted.incrementAndGet();
-            return LocalReviewRun.of(BackgroundReview.start(() -> verdict), List.of(), logFactory);
-        }).run();
+        return run(args, reviewed(verdict)).run();
     }
     /** a revert whose build broke, as a review would score it: the revert gate comes before the review's verdict */
     private CommitOutcome revertReviewed(RunArgs args) {
         build.compile = () -> authorsFailure();
-        return run(args, (_, _, _, logFactory) -> {
+        return run(args, reviewed(new ReviewVerdict.CodiqoFailure(new IOException("the review was not to be joined")))).run();
+    }
+    /** a review that ends with the verdict, counted when it starts */
+    private ReviewStarter reviewed(ReviewVerdict verdict) {
+        return (_, _, _, logFactory) -> {
             reviewsStarted.incrementAndGet();
-            return LocalReviewRun.of(BackgroundReview.start(() -> new ReviewVerdict.CodiqoFailure(new IOException("the review was not to be joined"))), List.of(), logFactory);
-        }).run();
+            steps.add("review");
+            return LocalReviewRun.of(BackgroundReview.start(() -> verdict), List.of(), logFactory);
+        };
     }
     private RevCommit revertOf(RevCommit reverted) throws Exception {
         Path file = git.getRepository().getWorkTree().toPath().resolve("src/main/java/a/A.java");
@@ -327,7 +457,28 @@ class CommitRunTest {
     }
     private CommitRun run(RunArgs args, ReviewStarter reviews) {
         return new CommitRun(args, server, build, new AnalysedProject("com.example:app", "app", new ClientInfoModel()),
-                new OutputSerializer(true, LOGS.getLogger(OutputSerializer.class)), reviews, LOGS);
+                new OutputSerializer(true, LOGS.getLogger(OutputSerializer.class)), reviews, this::languages, LOGS);
+    }
+    /** the scripted language processors, with a download that never reaches the network */
+    private LanguageStarter.Languages languages(RunArgs args, LogFactory logFactory) {
+        return new LanguageStarter.Languages() {
+            @Override
+            public LanguageProcessors processors() {
+                return languages;
+            }
+            @Override
+            public void download() {
+                steps.add("download");
+            }
+            @Override
+            public void close() {
+                steps.add("close downloads");
+            }
+        };
+    }
+    private AnalysisSubmissionModel submission() {
+        assertEquals(1, server.submissions.size());
+        return server.submissions.iterator().next();
     }
     private RunArgs args(RevCommit commit) {
         RunArgs toReturn = new RunArgs();
@@ -355,18 +506,28 @@ class CommitRunTest {
     private static CompileErrorModel compileError() {
         return new CompileErrorModel().path("src/main/java/a/A.java").line(1).column(10).message("cannot find symbol");
     }
+    private static ReviewVerdict succeeded() {
+        LocalReview review = new LocalReview("1a2b3c4d", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), COORDINATOR_ANSWER, new LlmScoringResponse(), 1, List.of(), List.of());
+        return new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty()));
+    }
     private static List<String> paths(AnalysisExcludeModel exclusion) {
         return exclusion.getFiles().stream().map(FileChangeModel::getPath).toList();
     }
 
     /**
-     * Answers each step with what the test scripted. It gives no source-only project, as a build that cannot set one up
-     * would not, so a build-failed commit is scored from its diff.
+     * Answers each step with what the test scripted, and records it. It gives no source-only project, as a build that
+     * cannot set one up would not, so a build-failed commit is scored from its diff.
      */
     private static final class ScriptedBuild implements CommitBuild {
+        private final List<String> steps;
         private Callable<BuildVerdict> compile = () -> BuildVerdict.passed(Optional.empty());
+        private Callable<BuildVerdict> modules = () -> BuildVerdict.passed(Optional.empty());
+        private Callable<BuildVerdict> test = () -> BuildVerdict.passed(Optional.empty());
         private int compiled;
 
+        private ScriptedBuild(List<String> steps) {
+            this.steps = steps;
+        }
         @Override
         public AutoCloseable checkout() {
             return () -> { };
@@ -374,23 +535,31 @@ class CommitRunTest {
         @Override
         public BuildVerdict compile() throws Exception {
             compiled++;
+            steps.add("compile");
             return compile.call();
         }
         @Override
-        public BuildVerdict modules() {
-            throw new UnsupportedOperationException("the full analysis starts the language server");
+        public BuildVerdict modules() throws Exception {
+            steps.add("modules");
+            return modules.call();
         }
         @Override
         public AutoCloseable importable() {
-            throw new UnsupportedOperationException("the full analysis starts the language server");
+            steps.add("ready");
+            return () -> steps.add("give back");
         }
         @Override
-        public BuildVerdict test() {
-            throw new UnsupportedOperationException("the full analysis starts the language server");
+        public BuildVerdict test() throws Exception {
+            steps.add("test");
+            return test.call();
         }
+        /** the commit's projects: none of its files has a module, and nothing reads the class graph but its close */
         @Override
-        public ClassGraphSpec projects() {
-            throw new UnsupportedOperationException("the full analysis starts the language server");
+        public ClassGraphSpec projects() throws Exception {
+            steps.add("projects");
+            ClassGraphSpec toReturn = mock(ClassGraphSpec.class);
+            doAnswer(_ -> steps.add("close class graph")).when(toReturn).close();
+            return toReturn;
         }
         @Override
         public ProjectSpec sourceOnlyProject() throws IOException {

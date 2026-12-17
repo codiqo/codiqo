@@ -2,9 +2,9 @@ package io.codiqo.maven;
 
 import static java.util.function.Predicate.not;
 
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -16,15 +16,12 @@ import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.apache.maven.project.MavenProject;
 
 import io.codiqo.api.ClassGraphSpec;
-import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.RunArgs;
-import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.client.model.AnalysisAcceptedModel;
 import io.codiqo.client.model.AnalysisResultModel;
 import io.codiqo.core.DefaultLanguageProcessors;
-import io.codiqo.core.JGitDeltaAnalyzer;
 import io.codiqo.llm.review.ReviewVerdict;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenLogFactory;
@@ -32,13 +29,13 @@ import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.maven.populator.ProjectModelPopulator;
 import io.codiqo.maven.populator.SubmissionSummaryPrinter;
 import io.codiqo.submit.CodiqoServer;
-import io.codiqo.submit.CommitExclusions.Exclusion;
 import io.codiqo.submit.CommitExclusions;
+import io.codiqo.submit.FullAnalysis;
 import io.codiqo.submit.HttpCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
-import io.codiqo.submit.SubmissionAssembly;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.auth.CodiqoCredential;
+import io.codiqo.submit.outcome.AnalysedProject;
 import io.codiqo.submit.review.LocalReviewRun;
 import io.codiqo.util.Fetch;
 import io.codiqo.util.JGit;
@@ -59,6 +56,11 @@ import io.codiqo.util.MemoryReport;
 public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
     /** short enough that an interactive run feels responsive, long enough not to hammer the API while scoring runs */
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(3);
+    private static final Map<FullAnalysis.Step, String> MEMORY_CHECKPOINTS = Map.of(
+            FullAnalysis.Step.LOADED, "after language server load",
+            FullAnalysis.Step.INDEXED, "after index",
+            FullAnalysis.Step.IDENTIFIED, "after identify symbols",
+            FullAnalysis.Step.CAPTURED, "after collect capture");
 
     @Parameter(property = "codiqo.include.untracked")
     private Boolean includeUntracked;
@@ -213,48 +215,36 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
         purgeNonJavaSourceJars(args, reactors);
 
         LogFactory logFactory = new MavenLogFactory(getLog());
-        Path workTree = args.getGit().getWorkTree().toPath().normalize();
         try (Fetch fetch = new Fetch(args)) {
             try (LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
                 getLog().info(MemoryReport.snapshot("before language server load"));
-                registry.load();
-                getLog().info(MemoryReport.snapshot("after language server load"));
-                CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
                 /**
-                 * No branch contains the working tree's commit, which nothing references: the changes are on the branch
-                 * checked out, and on none at a detached HEAD, where git names the commit in place of a branch.
+                 * A capture failure in the full analysis is a broken measurement on Codiqo's side, never the
+                 * developer's, so the goal fails; doExecute closes the review it started.
                  */
-                Optional.ofNullable(args.getGit().getBranch()).filter(not(JGit::isDetachedHead)).ifPresent(analysis.getBranches()::add);
-
-                Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, registry.extensions());
-                if (excluded.isEmpty()) {
-                    IndexingSummary index = registry.index(analysis);
-                    getLog().info(MemoryReport.snapshot("after index"));
-                    registry.identifyAffectedSymbols(index, analysis);
-                    getLog().info(MemoryReport.snapshot("after identify symbols"));
-                    /**
-                     * A capture failure here is a broken measurement on Codiqo's side, never the developer's, so the
-                     * goal fails; doExecute closes the review it started.
-                     */
-                    registry.collectAndCapture(index, analysis);
-                    getLog().info(MemoryReport.snapshot("after collect capture"));
-
-                    SubmissionContext ctx = SubmissionContext.create(
-                            args,
-                            index,
-                            analysis,
-                            workTree,
-                            logFactory,
-                            project.getGroupId() + ":" + project.getArtifactId(),
-                            project.getName(),
-                            clientInfo());
-                    new ProjectModelPopulator(getLog()).accept(ctx);
-                    SubmissionAssembly.full(ctx, new SubmissionSummaryPrinter(getLog()));
-
-                    new OutputSerializer(preferYaml, logFactory.getLogger(OutputSerializer.class)).accept(ctx);
-                    return Optional.of(ctx);
+                FullAnalysis.Result analysed = FullAnalysis.builder()
+                        .args(args)
+                        .languages(registry)
+                        .logFactory(logFactory)
+                        .project(new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()))
+                        /**
+                         * No branch contains the working tree's commit, which nothing references: the changes are on
+                         * the branch checked out, and on none at a detached HEAD, where git names the commit in place
+                         * of a branch.
+                         */
+                        .checkedOutBranch(Optional.ofNullable(args.getGit().getBranch()).filter(not(JGit::isDetachedHead)))
+                        .afterStep(step -> Optional.ofNullable(MEMORY_CHECKPOINTS.get(step)).ifPresent(checkpoint -> getLog().info(MemoryReport.snapshot(checkpoint))))
+                        .projectModel(new ProjectModelPopulator(getLog()))
+                        .summary(new SubmissionSummaryPrinter(getLog()))
+                        .output(new OutputSerializer(preferYaml, logFactory.getLogger(OutputSerializer.class)))
+                        .build()
+                        .run();
+                switch (analysed) {
+                    case FullAnalysis.Analysed submission -> {
+                        return Optional.of(submission.getContext());
+                    }
+                    case FullAnalysis.Excluded excluded -> getLog().warn(String.format("nothing to submit: %s", excluded.getExclusion().getReason()));
                 }
-                getLog().warn(String.format("nothing to submit: %s", excluded.get().getReason()));
             }
         }
         return Optional.empty();
