@@ -8,6 +8,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.SourceLanguage;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.ReviewLanguage;
+import io.codiqo.jdtls.JdtlsDownload;
 import io.codiqo.jdtls.LanguageServerJdk;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.util.Fetch;
@@ -30,6 +31,10 @@ public class JavaLanguageSupport implements LanguageSupport {
     @Override
     public void requireRuntime(RunArgs args) throws IOException {
         LanguageServerJdk.require(args);
+    }
+    @Override
+    public void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException {
+        JdtlsDownload.archive(logFactory, args, fetch);
     }
     @Override
     public LanguageSpec analysis(LogFactory logFactory, RunArgs args, Fetch fetch) {

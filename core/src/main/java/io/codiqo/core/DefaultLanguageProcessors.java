@@ -495,6 +495,20 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
             language.requireRuntime(args);
         }
     }
+    /**
+     * Downloads what every registered language's full analysis starts ({@link LanguageSupport#downloadRuntime}).
+     * CommitRun calls it through its LanguageStarter before the local review starts, so a download that fails is never
+     * paid for with a review.
+     */
+    public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException {
+        downloadRuntime(logFactory, args, fetch, LANGUAGES);
+    }
+    @VisibleForTesting
+    public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch, List<LanguageSupport> languages) throws IOException {
+        for (LanguageSupport language : languages) {
+            language.downloadRuntime(logFactory, args, fetch);
+        }
+    }
     private static int identifyRemoved(LanguageSpec processor, ProjectSpec owner, Map<GitFileAnalysis, Set<Integer>> removedLinesByFile) throws IOException {
         List<PreviousRevision> revisions = removedLinesByFile.keySet().stream()
                 .map(gitAnalysis -> new PreviousRevision(gitAnalysis.getFile(), gitAnalysis.getOldPath(), gitAnalysis.getContentBefore()))

@@ -22,6 +22,13 @@ public interface LanguageSupport {
      * that cannot run the analysis fails the run and halts nothing.
      */
     void requireRuntime(RunArgs args) throws IOException;
+    /**
+     * Downloads what the language's full analysis starts and this machine does not hold yet, such as its language server,
+     * into the run's download cache. It runs before the local review starts, so a download that fails costs no review;
+     * a language that downloaded what it needs only when its analysis started would fail after the review was paid for.
+     * A language that starts nothing it downloads does nothing here.
+     */
+    void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException;
     /** the language's analysis for one run: built cheaply, it starts nothing until the registry loads it */
     LanguageSpec analysis(LogFactory logFactory, RunArgs args, Fetch fetch);
 }

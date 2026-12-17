@@ -33,7 +33,7 @@ public interface LanguageStarter {
             }
             @Override
             public void download() throws IOException {
-                fetch.downloadJdtls(logFactory, args);
+                DefaultLanguageProcessors.downloadRuntime(logFactory, args, fetch);
             }
             @Override
             public void close() throws IOException {
