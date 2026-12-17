@@ -2,6 +2,9 @@ package io.codiqo.submit.outcome;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.function.Supplier;
+
+import com.google.common.base.Suppliers;
 
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.RunArgs;
@@ -18,10 +21,15 @@ public interface LanguageStarter {
      */
     LanguageStarter LOCAL = (args, logFactory) -> {
         Fetch fetch = new Fetch(args);
+        /**
+         * Made on the first call, inside the run's own try block, so a registry that fails to start still has the Fetch
+         * closed, as it was when the run created both itself.
+         */
+        Supplier<LanguageProcessors> processors = Suppliers.memoize(() -> new DefaultLanguageProcessors(logFactory, args, fetch));
         return new Languages() {
             @Override
             public LanguageProcessors processors() {
-                return new DefaultLanguageProcessors(logFactory, args, fetch);
+                return processors.get();
             }
             @Override
             public void download() throws IOException {
@@ -38,6 +46,7 @@ public interface LanguageStarter {
 
     /** What a run makes its language processors with, closed once the run has closed them. */
     interface Languages extends Closeable {
+        /** the one registry of this run, the same on every call: a second registry would start servers nothing closes */
         LanguageProcessors processors();
         /** the language servers, downloaded before the review starts, so a download that fails costs no review */
         void download() throws IOException;
