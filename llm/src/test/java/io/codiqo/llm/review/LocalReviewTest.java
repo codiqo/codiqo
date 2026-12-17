@@ -40,13 +40,25 @@ import tools.jackson.databind.json.JsonMapper;
 class LocalReviewTest {
     private static final ReviewUnit UNIT = new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30");
     private static final StaticFinding FINDING = new StaticFinding("pmd", "GodClass", "warning", "a/Service.java", 3, "possible God Class");
-    private static final String REVIEW = "{\"unitLabels\":[{\"file\":\"a/Service.java\",\"signature\":\"handle(Request)\",\"category\":\"ROUTINE\",\"reason\":\"glue\"}],"
+    private static final String REVIEW = "{\"blocking\":[],\"major\":[],\"minor\":[],\"unitLabels\":[{\"file\":\"a/Service.java\",\"signature\":\"handle(Request)\",\"category\":\"ROUTINE\",\"reason\":\"glue\"}],"
             + "\"observations\":[\"the handler validates its request\"],\"notChecked\":[]}";
     /** a review that reports a bug, which only the coordinator's answer carries on */
     private static final String BUGGY_REVIEW = "{\"blocking\":[],\"major\":[{\"type\":\"LOGIC\",\"title\":\"null request\",\"description\":\"the handler "
             + "dereferences a null request\",\"file\":\"a/Service.java\",\"line\":2,\"confidence\":\"HIGH\"}],\"minor\":[],"
             + "\"unitLabels\":[],\"observations\":[],\"notChecked\":[]}";
-    private static final String ASSESSMENT = "{\"tasks\":[{\"paths\":[\"a/Service.java\"]}],\"summary\":\"Adds a request handler.\"}";
+    /**
+     * a review OpenCode lets through, its line an integer as the schema asks, that Codiqo still refuses: the line is past
+     * what a line number can be, which only the read can tell
+     */
+    private static final String REFUSED_REVIEW = "{\"blocking\":[{\"type\":\"LOGIC\",\"title\":\"null request\",\"description\":\"the handler "
+            + "dereferences a null request\",\"file\":\"a/Service.java\",\"line\":99999999999,\"confidence\":\"HIGH\"}],\"major\":[],\"minor\":[],"
+            + "\"unitLabels\":[],\"observations\":[],\"notChecked\":[]}";
+    private static final String ASSESSMENT = "{\"tasks\":[{\"paths\":[\"a/Service.java\"],\"findings\":0}],\"blocking\":[],\"major\":[],\"minor\":[],"
+            + "\"summary\":\"Adds a request handler.\",\"tags\":{\"technical\":[],\"functional\":[]},\"taskTypes\":[\"feature\"],\"taskComplexity\":2,"
+            + "\"taskComplexityRationale\":\"one handler\",\"qualityDimensions\":{},"
+            + "\"qualityMultiplier\":{\"architectureAnalysis\":{\"solidViolations\":[],\"architectureIssues\":[]}},"
+            + "\"blastRadiusAnalysis\":{\"moduleType\":\"LEAF_APPLICATION\",\"explanation\":\"nothing depends on the handler\"},"
+            + "\"requiresSeniorReview\":0,\"seniorReviewReasons\":[]}";
     private static final String LABELS = "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\",\"reason\":\"glue\"}]}";
     private static final String TRIAGE = "{\"verdicts\":[{\"tool\":\"pmd\",\"rule\":\"GodClass\",\"file\":\"a/Service.java\",\"line\":3,\"verdict\":\"harmless\",\"reason\":\"one small class\"}]}";
     private static final TurnEnd RATE_LIMITED = new TurnEnd.Failed("provider.rate-limit", "stream cut", false);
@@ -285,7 +297,7 @@ class LocalReviewTest {
             String first = turn.startReviewer();
             String second = turn.startReviewer();
             String refused = refusedFirst ? first : second;
-            turn.call(refused, AnswerTool.REVIEW.getToolName(), "{}");
+            turn.call(refused, AnswerTool.REVIEW.getToolName(), REFUSED_REVIEW);
             turn.ends(refusedFirst ? second : first, RATE_LIMITED);
             turn.answer(AnswerTool.ANSWER, ASSESSMENT);
             return TurnEnd.Ending.STOPPED_ON_ITS_OWN;
@@ -304,7 +316,7 @@ class LocalReviewTest {
 
         ReviewVerdict.CommitFailure failed = assertInstanceOf(ReviewVerdict.CommitFailure.class, review(agents));
 
-        assertTrue(failed.getError().getMessage().contains("codiqo_submit_labels answer was refused: not one label per listed unit"), failed.getError().getMessage());
+        assertTrue(failed.getError().getMessage().contains("codiqo_submit_labels answer was refused: labels: U1 has no label"), failed.getError().getMessage());
         assertEquals(2, agents.prompts.size(), "the triage is never asked for");
         assertEquals(3, sessionsTraced().size());
     }

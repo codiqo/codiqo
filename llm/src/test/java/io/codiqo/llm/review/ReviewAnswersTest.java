@@ -19,15 +19,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
@@ -36,7 +35,6 @@ import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.CodeReference;
 import io.codiqo.llm.NoopLog;
-import io.codiqo.llm.client.LlmJson;
 import io.codiqo.util.RequestAuthorizer;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
@@ -50,6 +48,8 @@ class ReviewAnswersTest {
             {"blocking":[],"major":[],"minor":[],"unitLabels":[],"observations":["adds a cancel endpoint"],"notChecked":[]}""";
     /** a review timeout short enough for a test to wait it out */
     private static final Duration SHORT_REVIEW = Duration.ofMillis(300);
+    /** the one unit a labelling turn here is asked about */
+    private static final List<ReviewUnit> U1 = List.of(new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30"));
     private static final String OTHER_REVIEW = """
             {"blocking":[],"major":[],"minor":[],"unitLabels":[{"file":"a/Refunds.java","signature":"refund(Order)","category":"ROUTINE","reason":"adds a guard"}],
              "observations":["adds a refund endpoint"],"notChecked":[]}""";
@@ -64,7 +64,7 @@ class ReviewAnswersTest {
         RunArgs args = new RunArgs();
         args.setReviewAnswerAttempts(2);
         answers = ReviewAnswers.start(args, new NoopLog());
-        answers.expectFromAnySession(AnswerTool.REVIEW, LocalReviewer::readReviewerAnswer);
+        answers.expectFromAnySession(new ReviewerAnswerKind());
     }
     @AfterEach
     void stop() {
@@ -101,7 +101,7 @@ class ReviewAnswersTest {
 
         assertFalse(first.path("isError").asBoolean(), first.toString());
         assertTrue(text(second).contains("already accepted"), second.toString());
-        assertEquals(List.of("adds a cancel endpoint"), answers.accepted("ses_r1", LocalReviewer.ReviewerAnswer.class).orElseThrow().getParsed().getObservations());
+        assertEquals(List.of("adds a cancel endpoint"), answers.accepted("ses_r1", ReviewerAnswerKind.ReviewerAnswer.class).orElseThrow().getParsed().getObservations());
         assertEquals(Optional.empty(), answers.state("ses_r1").getRefusal());
     }
     /**
@@ -134,15 +134,15 @@ class ReviewAnswersTest {
     /** a review submitted after the coordinator's answer is one the answer left out, its bugs with it */
     @Test
     void aReviewAfterTheAnswerIsCountedAsLeftOut() throws Exception {
-        answers.expect("ses_coordinator", AnswerTool.ANSWER, arguments -> arguments);
+        answers.expect("ses_coordinator", kind(AnswerTool.ANSWER, arguments -> arguments));
         call("ses_r1", "submit_review", REVIEW);
         call("ses_coordinator", ReviewAnswers.REVIEWS_TOOL, "{}");
         assertFalse(call("ses_coordinator", "submit_answer", "{}").path("isError").asBoolean());
-        assertEquals(0, answers.reviewsAfterAnswer("ses_coordinator").size());
+        assertEquals(List.of(), answers.reviewersAfterAnswer("ses_coordinator"));
 
         call("ses_r2", "submit_review", OTHER_REVIEW);
 
-        assertEquals(1, answers.reviewsAfterAnswer("ses_coordinator").size());
+        assertEquals(List.of("ses_r2"), answers.reviewersAfterAnswer("ses_coordinator"));
     }
     /**
      * An answer waits inside its call for a sub-agent that runs without having reviewed, at most the review timeout, after
@@ -155,7 +155,7 @@ class ReviewAnswersTest {
         args.setReviewTimeout(SHORT_REVIEW);
         answers.close();
         answers = ReviewAnswers.start(args, new NoopLog());
-        answers.expect("ses_coordinator", AnswerTool.ANSWER, arguments -> arguments);
+        answers.expect("ses_coordinator", kind(AnswerTool.ANSWER, arguments -> arguments));
         Set<String> running = Sets.newConcurrentHashSet(List.of("ses_r1"));
         answers.watchReviewers(_ -> running);
 
@@ -168,12 +168,12 @@ class ReviewAnswersTest {
     /** a refused call says what is wrong, and a corrected call in the same turn is the answer */
     @Test
     void aRefusedAnswerSaysWhatIsWrongAndCanBeCorrected() throws Exception {
-        answers.expect("ses_fork", AnswerTool.LABELS, ReviewAnswersTest::labels);
+        answers.expect("ses_fork", new LabelsAnswerKind(U1));
 
         JsonNode refused = call("ses_fork", "submit_labels", "{\"labels\":[]}");
         assertTrue(refused.path("isError").asBoolean(), refused.toString());
-        assertTrue(text(refused).contains("not labelled: [U1]") && text(refused).contains("call codiqo_submit_labels again"), text(refused));
-        assertEquals(Optional.of("not labelled: [U1]"), answers.state("ses_fork").getRefusal());
+        assertTrue(text(refused).contains("labels: U1 has no label") && text(refused).contains("call codiqo_submit_labels again"), text(refused));
+        assertEquals(Optional.of("labels: U1 has no label"), answers.state("ses_fork").getRefusal());
 
         JsonNode corrected = call("ses_fork", "submit_labels", "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\"}]}");
         assertFalse(corrected.path("isError").asBoolean(), corrected.toString());
@@ -183,7 +183,7 @@ class ReviewAnswersTest {
     /** an agent that keeps sending a wrong answer gets the configured calls, and its answer stays refused after them */
     @Test
     void anAnswerRefusedOnEveryAttemptStaysRefused() throws Exception {
-        answers.expect("ses_fork", AnswerTool.LABELS, ReviewAnswersTest::labels);
+        answers.expect("ses_fork", new LabelsAnswerKind(U1));
 
         call("ses_fork", "submit_labels", "{\"labels\":[]}");
         JsonNode last = call("ses_fork", "submit_labels", "{\"labels\":[]}");
@@ -192,7 +192,7 @@ class ReviewAnswersTest {
         assertTrue(text(last).contains("That was the last call read"), text(last));
         assertTrue(late.path("isError").asBoolean() && text(late).contains("refused 2 times"), text(late));
         assertEquals(Optional.empty(), answers.accepted("ses_fork", UnitLabels.class));
-        assertEquals(Optional.of("not labelled: [U1]"), answers.state("ses_fork").getRefusal());
+        assertEquals(Optional.of("labels: U1 has no label"), answers.state("ses_fork").getRefusal());
     }
     /** what Jackson cannot read is named by the answer's own path, never by the Java classes the path runs through */
     @Test
@@ -208,7 +208,7 @@ class ReviewAnswersTest {
      */
     @Test
     void aCallForAnotherToolThanTheOneAskedForIsTurnedAwayWithoutCounting() throws Exception {
-        answers.expect("ses_fork", AnswerTool.LABELS, ReviewAnswersTest::labels);
+        answers.expect("ses_fork", new LabelsAnswerKind(U1));
 
         JsonNode refused = call("ses_fork", "submit_answer", "{\"tasks\":[]}");
         call("ses_fork", "submit_answer", "{\"tasks\":[]}");
@@ -222,7 +222,7 @@ class ReviewAnswersTest {
     /** the coordinator's answer merges the reviews, so it is turned away until the coordinator has read every one of them */
     @Test
     void theCoordinatorAnswersOnlyOnceItReadTheReviews() throws Exception {
-        answers.expect("ses_coordinator", AnswerTool.ANSWER, arguments -> arguments);
+        answers.expect("ses_coordinator", kind(AnswerTool.ANSWER, arguments -> arguments));
         call("ses_r1", "submit_review", REVIEW);
 
         JsonNode unread = call("ses_coordinator", "submit_answer", "{\"tasks\":[]}");
@@ -278,7 +278,7 @@ class ReviewAnswersTest {
         assertTrue(rpc("tools/call", params).path("error").path("message").asString().contains("named no calling session"));
         IllegalStateException err = answers.state("ses_r1").getUnreadable().orElseThrow();
         assertTrue(err.getMessage().contains("no answer can be matched to its session"), err.getMessage());
-        assertEquals(err.getMessage(), assertThrows(IllegalStateException.class, () -> answers.accepted("ses_r1", LocalReviewer.ReviewerAnswer.class)).getMessage());
+        assertEquals(err.getMessage(), assertThrows(IllegalStateException.class, () -> answers.accepted("ses_r1", ReviewerAnswerKind.ReviewerAnswer.class)).getMessage());
     }
     @Test
     void aNotificationIsTakenWithoutAnAnswer() throws Exception {
@@ -286,12 +286,12 @@ class ReviewAnswersTest {
 
         assertEquals(HttpResponseStatus.ACCEPTED.code(), response.statusCode());
     }
-    /** a reader that fails on its own is Codiqo's failure: the review fails with it rather than the agent being told to retry */
+    /** a read that fails on its own is Codiqo's failure: the review fails with it rather than the agent being told to retry */
     @Test
-    void aReaderThatFailsOnItsOwnFailsTheReview() throws Exception {
-        answers.expect("ses_fork", AnswerTool.LABELS, _ -> {
+    void aReadThatFailsOnItsOwnFailsTheReview() throws Exception {
+        answers.expect("ses_fork", kind(AnswerTool.LABELS, _ -> {
             throw new IllegalStateException("index out of date");
-        });
+        }));
 
         JsonNode failed = call("ses_fork", "submit_labels", "{\"labels\":[]}");
 
@@ -390,14 +390,18 @@ class ReviewAnswersTest {
     private static String text(JsonNode result) {
         return result.path("content").get(0).path("text").asString();
     }
-    /** a labelling reader for one listed unit, U1 */
-    private static UnitLabels labels(JsonNode arguments) {
-        UnitLabels toReturn = LlmJson.responseMapper().treeToValue(arguments, UnitLabels.class);
-        List<String> problems = UnitLabelling.problems(List.of(new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30")), toReturn);
-        if (CollectionUtils.isNotEmpty(problems)) {
-            throw new ReviewAnswers.RefusedAnswerException(Joiner.on("; ").join(problems));
-        }
-        return toReturn;
+    /** an answer kind of the tool whose read is the function, for a test of the server rather than of an answer */
+    private static <T> AnswerKind<T> kind(AnswerTool tool, Function<JsonNode, T> read) {
+        return new AnswerKind<>() {
+            @Override
+            public AnswerTool getTool() {
+                return tool;
+            }
+            @Override
+            public T read(JsonNode arguments) {
+                return read.apply(arguments);
+            }
+        };
     }
 
     /** answers every question with the same places, found on the line asked about unless it names another, or fails each one the same way */

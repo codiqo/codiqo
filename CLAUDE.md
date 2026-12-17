@@ -1847,7 +1847,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   nothing triaged. Never parse a signature, a descriptor or a path convention in `llm`: add it to the language. Labels
   are applied exact match first, then loose, then sole candidate (`LocalReviewModels.applyBlockCategories`). A triaged
   tool needs a row in `StaticAnalysisLists`, the one table of the static analysis review's per-tool lists.
-- **A reviewer answers `unitLabels`, `observations` and `notChecked` beside its bugs** (`LocalReviewer.ReviewerFields`).
+- **A reviewer answers `unitLabels`, `observations` and `notChecked` beside its bugs** (`ReviewerAnswerKind`).
   `unitLabels` holds only label objects (`{"file","signature","category","reason"}`); it is not the scoring response's
   `blockCategories`, which reviewers read as the topics of their review and filled with sentences. A string entry
   is refused, and so is an answer with no `unitLabels` (a reviewer with no units sends `[]`).
@@ -1857,8 +1857,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   failed one review and silently emptied two reviewers' reports. A later call changes nothing and is logged as a
   warning. A reviewer cut off at its step cap and continued gives its review in its second turn, its first call.
 - **The coordinator writes `blastRadiusAnalysis` flat**: `signatureChanges` is the list of changed signatures, with
-  `hasBreakingChanges` and `breakingChangeType` beside it (`LocalReviewer.FlatBlastRadius`, read through the
-  `COORDINATOR_ANSWER` mix-in). Asked for the nested `signatureChanges` object, GLM-5.3 wrote it as the list in 2 of
+  `hasBreakingChanges` and `breakingChangeType` beside it (`CoordinatorAnswerKind`'s `FlatBlastRadius`, read through
+  its assessment mix-in). Asked for the nested `signatureChanges` object, GLM-5.3 wrote it as the list in 2 of
   about 100 reviews and failed them. `LlmScoringResponse` keeps the nested object everywhere else, the server included.
 - **The coordinator's `qualityDimensions` is an object keyed by dimension name**, and `assess-coordinator` shows one
   entry of it. Asked "for each of architectureImpact, …: {score, rationale, qualityGateMet}" without the wrapper,
@@ -1922,14 +1922,17 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   The same code runs OpenCode 2.2, whose subagents ran in the foreground inside the coordinator's run. Start no further
   subagent once the reviewers reported: in 1 of 48 reviews GLM-5.3 started a second "verification" subagent after its
   reviewer had reported.
-- **A wrong answer is refused within its turn, never repaired.** OpenCode checks a call's arguments against its tool's
-  schema (`AnswerTool.inputSchema`, which requires what the prompt asks for), and `ReviewAnswers` then runs the review's
-  own readers on them: `LocalReviewer.readCoordinatorAnswer` (findings, assessment, and a work split with areas and
-  paths, `LocalReviewModels.tasks`), `readReviewerAnswer`, `UnitLabelling.problems` (one label with a known category per
-  listed unit; the reviewers' labels are used by name only when no labelling turn ran) and `FindingTriage.problems` (one
-  verdict per listed finding). A refused call is answered with what is wrong, by the answer's own path
-  (`unitLabels[0]: …`), and the agent calls again in the same turn; after `reviewAnswerAttempts` (3) refused calls the
-  answer stays refused. A call to another answer tool than the session's (a fork carries the coordinator's prompt) is
+- **A wrong answer is refused within its turn, never repaired.** Each answer tool's `AnswerKind` holds its schema, its
+  read and its checks against the commit: `CoordinatorAnswerKind` (findings, assessment, and a work split with areas
+  and paths), `ReviewerAnswerKind`, `LabelsAnswerKind` (one label with a known category per listed unit; the reviewers'
+  labels are used by name only when no labelling turn ran) and `TriageAnswerKind` (one verdict per listed finding).
+  OpenCode checks a call's arguments against the kind's schema (which requires what the prompt asks for), and
+  `ReviewAnswers` then reads them through the kind; `ScriptedAgents` checks every scripted answer against the same
+  schema. The read must take every well-formed answer its schema lets through, which `AnswerKindsTest` samples per
+  kind; it may be more lenient than the schema, and it refuses what the schema cannot express. A refused call is
+  answered with what is wrong, by the answer's own path (`unitLabels[0]: …`, or the list for a problem of no single
+  entry, `labels: U5 has no label`), and the agent calls again in the same turn; after `reviewAnswerAttempts` (3) refused
+  calls the answer stays refused. A call to another answer tool than the session's (a fork carries the coordinator's prompt) is
   turned away without counting. `ReviewSettlement` settles every session the same way, in this order: an
   accepted answer stands, whatever the turn did after it (the closing sentence is one more model call); a turn
   OpenCode ended with an error fails with that error, a refused call before it included, since OpenCode has already

@@ -7,8 +7,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.google.common.collect.Lists;
-
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.CodeUnitModel;
 import io.codiqo.client.model.FileChangeModel;
@@ -40,8 +38,6 @@ class UnitLabellingTest {
                 label("U1", CodeBlockCategory.SUBSTANTIVE, "a new retry path"),
                 label("U2", CodeBlockCategory.MECHANICAL, "a builder"),
                 label("U3", CodeBlockCategory.MECHANICAL, null));
-
-        assertEquals(List.of(), UnitLabelling.problems(checklist.getListed(), labels));
         UnitLabelling.Applied applied = UnitLabelling.apply(checklist, labels);
 
         assertEquals(CodeUnitModel.CategoryEnum.SUBSTANTIVE, handle.getCategory());
@@ -51,29 +47,6 @@ class UnitLabellingTest {
         assertEquals(CodeUnitModel.CategoryEnum.INTRICATE, kept.getCategory());
         assertEquals(3, applied.getUnits());
         assertEquals(2, applied.getLabelled());
-    }
-    /** anything but one label with a known category per listed id is named, so the review fails on it */
-    @Test
-    void anAnswerThatIsNotOneLabelPerUnitIsNamed() {
-        List<ReviewUnit> listed = List.of(
-                new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30"),
-                new ReviewUnit("U2", "a/Service.java", "build()", "NEW", "41-44"),
-                new ReviewUnit("U3", "a/Service.java", "kept()", "NEW", "50-52"));
-        UnitLabels nullList = new UnitLabels();
-        nullList.setLabels(null);
-        List<UnitLabels.UnitLabel> withNull = Lists.newArrayList(label("U1", CodeBlockCategory.ROUTINE, "glue"), null);
-        UnitLabels nullEntry = new UnitLabels();
-        nullEntry.setLabels(withNull);
-
-        assertEquals(List.of("no \"labels\" list"), UnitLabelling.problems(listed, nullList));
-        assertEquals(List.of("a null label", "not labelled: [U2, U3]"), UnitLabelling.problems(listed, nullEntry));
-        assertEquals(List.of("U1 is labelled twice", "U2 has no known category", " U3 is not a listed id", "U9 is not a listed id", "not labelled: [U3]"),
-                UnitLabelling.problems(listed, labels(
-                        label("U1", CodeBlockCategory.ROUTINE, "glue"),
-                        label("U1", CodeBlockCategory.INTRICATE, "a lock"),
-                        label("U2", null, "unknown category"),
-                        label(" U3", CodeBlockCategory.MECHANICAL, null),
-                        label("U9", CodeBlockCategory.ROUTINE, "not listed"))));
     }
     private static AnalysisSubmissionModel submission(FileChangeModel file) {
         return new AnalysisSubmissionModel().addFilesItem(file);

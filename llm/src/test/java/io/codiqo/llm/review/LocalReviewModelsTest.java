@@ -2,7 +2,6 @@ package io.codiqo.llm.review;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -30,16 +29,13 @@ import io.codiqo.client.model.SignatureChangesModel;
 import io.codiqo.client.model.StaticAnalysisFindingModel;
 import io.codiqo.client.model.StaticAnalysisReviewModel;
 import io.codiqo.client.model.TaskTypeModel;
-import io.codiqo.llm.client.LlmJson;
 import io.codiqo.llm.schema.LlmScoringResponse;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 class LocalReviewModelsTest {
     /** a coordinator answer with the one-area work split every review now carries */
     private static final String PLAN = "{\"tasks\":[{\"paths\":[\"a/\"],\"findings\":0}]}";
+    /** the work split PLAN holds, as the coordinator's answer was read */
+    private static final List<LocalReviewModels.Task> AREAS = List.of(task(0, "a/"));
 
     /** a made-up language whose units are named Container.member, as its index signature spells them */
     private static final ReviewLanguage DOTTED = new ReviewLanguage() {
@@ -80,7 +76,7 @@ class LocalReviewModelsTest {
         LlmScoringResponse.Bugs bugs = LlmScoringResponse.Bugs.builder().blocking(List.of(bug)).minor(List.of(bug)).build();
         LocalReview review = new LocalReview("abc", bugs, List.of(
                 new SessionUsage("ses_1", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 10, 100, 2, 1),
-                new SessionUsage("ses_2", OpenCodeReviewConfig.REVIEWER, "reviewer-model", 5, 1_000, 3, 0)), Duration.ofSeconds(90), PLAN, null, 2, List.of(), List.of());
+                new SessionUsage("ses_2", OpenCodeReviewConfig.REVIEWER, "reviewer-model", 5, 1_000, 3, 0)), Duration.ofSeconds(90), PLAN, null, 2, List.of(), List.of(), AREAS);
 
         LocalReviewModel model = LocalReviewModels.toModel(review);
 
@@ -121,7 +117,7 @@ class LocalReviewModelsTest {
 
         LlmScoringResponse.Bug known = LlmScoringResponse.Bug.builder().title("possible null on the error path").description("the error path reads it unchecked").file("a/Service.java").line(12).build();
         LocalReview alreadyFound = new LocalReview("abc", LlmScoringResponse.Bugs.builder().minor(List.of(known)).build(), List.of(), Duration.ofSeconds(1), PLAN,
-                new LlmScoringResponse(), 0, List.of(), List.of());
+                new LlmScoringResponse(), 0, List.of(), List.of(), AREAS);
         LocalReviewModel deduplicated = LocalReviewModels.toModel(alreadyFound, Optional.of(triage));
         assertEquals(List.of("possible null on the error path"), deduplicated.getBugs().getMinor().stream().map(BugModel::getTitle).toList());
         assertTrue(deduplicated.getBugs().getMajor().isEmpty(), "the review already reported the bug on that line, so the confirmed finding is not listed twice");
@@ -153,16 +149,8 @@ class LocalReviewModelsTest {
     /** the commit page's digest: the coordinator's areas, the reviewers' observations, and what the triage concluded */
     @Test
     void theReviewTravelsAsADigestWithItsObservations() {
-        ObjectNode coordinator = JsonNodeFactory.instance.objectNode();
-        ArrayNode tasks = coordinator.putArray("tasks");
-        tasks.addObject().put("findings", 1).putArray("paths").add("payments/");
-        tasks.addObject().put("findings", 0).putArray("paths").add("docs/").add("README.md");
-        coordinator.putArray("blocking");
-        coordinator.putArray("major");
-        coordinator.putArray("minor");
-        String answer = coordinator.toString();
-        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), answer, null, 2,
-                List.of("adds a refund endpoint that writes the ledger"), List.of());
+        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), "{}", null, 2,
+                List.of("adds a refund endpoint that writes the ledger"), List.of(), List.of(task(1, "payments/"), task(0, "docs/", "README.md")));
         FindingTriage triage = new FindingTriage();
         triage.setVerdicts(List.of(verdict("spotbugs", "OS_OPEN_STREAM", 19, FindingVerdict.Verdict.DEFECT, FindingVerdict.Severity.MAJOR),
                 verdict("pmd", "AssignmentInOperand", 21, FindingVerdict.Verdict.HARMLESS, null)));
@@ -182,12 +170,8 @@ class LocalReviewModelsTest {
      */
     @Test
     void theDigestIsRenderedExactly() {
-        ObjectNode coordinator = JsonNodeFactory.instance.objectNode();
-        ArrayNode tasks = coordinator.putArray("tasks");
-        tasks.addObject().put("findings", 1).putArray("paths").add("payments/");
-        tasks.addObject().put("findings", 3).putArray("paths").add("docs/").add("README.md");
-        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), coordinator.toString(), null, 4, List.of("adds a refund endpoint that writes the ledger", "retries the payment twice"),
-                List.of("tests were not run", "the enum default comes from an external protobuf artifact"));
+        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), "{}", null, 4, List.of("adds a refund endpoint that writes the ledger", "retries the payment twice"),
+                List.of("tests were not run", "the enum default comes from an external protobuf artifact"), List.of(task(1, "payments/"), task(3, "docs/", "README.md")));
         FindingVerdict unexplained = verdict("spotbugs", "NP_NULL_ON_SOME_PATH", 7, FindingVerdict.Verdict.DEFECT, FindingVerdict.Severity.MINOR);
         unexplained.setReason(null);
         FindingVerdict unjudged = verdict("pmd", "GodClass", 1, null, null);
@@ -220,7 +204,7 @@ class LocalReviewModelsTest {
     /** a review with nothing more than its areas digests to them alone; the triage's line follows when it ran */
     @Test
     void aDigestWithoutObservationsHoldsTheAreas() {
-        LocalReview silent = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, null, 1, null, List.of());
+        LocalReview silent = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, null, 1, null, List.of(), AREAS);
         FindingTriage empty = new FindingTriage();
         empty.setVerdicts(List.of());
 
@@ -231,14 +215,6 @@ class LocalReviewModelsTest {
 
                 **Tool findings checked after the build**: 0 — 0 defects, 0 false positives, 0 harmless""",
                 LocalReviewModels.toModel(silent, Optional.of(empty)).getReasoning());
-    }
-    /** a coordinator that split the commit into no area, or into one it named no paths for, reviewed none of it */
-    @Test
-    void aPlanWithoutAreasFails() {
-        for (String answer : List.of("{}", "{\"tasks\":null}", "{\"tasks\":[]}", "{\"tasks\":[null]}", "{\"tasks\":[{\"findings\":2}]}",
-                "{\"tasks\":[{\"paths\":[],\"findings\":2}]}", "{\"tasks\":[{\"paths\":\"core/\",\"findings\":2}]}")) {
-            assertThrows(JacksonException.class, () -> LocalReviewModels.tasks(LlmJson.responseMapper().readTree(answer)), answer);
-        }
     }
     /** a label above MECHANICAL carries the reviewer's reason to the unit; a MECHANICAL one never does */
     @Test
@@ -274,12 +250,18 @@ class LocalReviewModelsTest {
     @Test
     void aBugWithoutADescriptionIsLeftOut() {
         LlmScoringResponse.Bug incomplete = LlmScoringResponse.Bug.builder().title("no description").file("A.java").line(1).build();
-        LocalReview review = new LocalReview("abc", LlmScoringResponse.Bugs.builder().blocking(List.of(incomplete)).build(), List.of(), Duration.ofSeconds(1), PLAN, null, 0, List.of(), List.of());
+        LocalReview review = new LocalReview("abc", LlmScoringResponse.Bugs.builder().blocking(List.of(incomplete)).build(), List.of(), Duration.ofSeconds(1), PLAN, null, 0, List.of(), List.of(), AREAS);
 
         LocalReviewModel model = LocalReviewModels.toModel(review);
 
         assertTrue(model.getBugs().getBlocking().isEmpty());
         assertEquals(Boolean.FALSE, model.getBugs().getHasBlockingBugs());
+    }
+    private static LocalReviewModels.Task task(int findings, String... paths) {
+        LocalReviewModels.Task toReturn = new LocalReviewModels.Task();
+        toReturn.setPaths(List.of(paths));
+        toReturn.setFindings(findings);
+        return toReturn;
     }
     private static FindingVerdict verdict(String tool, String rule, int line, FindingVerdict.Verdict verdict, FindingVerdict.Severity severity) {
         FindingVerdict toReturn = new FindingVerdict();
@@ -328,7 +310,7 @@ class LocalReviewModelsTest {
         LlmScoringResponse.QualityDimensions dims = new LlmScoringResponse.QualityDimensions();
         dims.setIntegrationSurface(new LlmScoringResponse.DimensionScore(6, "adds a topic", true));
         assessment.setQualityDimensions(dims);
-        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, assessment, 0, List.of(), List.of());
+        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, assessment, 0, List.of(), List.of(), AREAS);
 
         LocalAssessmentModel model = LocalReviewModels.toModel(review).getAssessment();
 
@@ -359,7 +341,7 @@ class LocalReviewModelsTest {
                 .build());
         assessment.setRequiresSeniorReview(6);
         assessment.setSeniorReviewReasons(List.of("changes a shared contract"));
-        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, assessment, 0, List.of(), List.of());
+        LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, assessment, 0, List.of(), List.of(), AREAS);
 
         LocalAssessmentModel model = LocalReviewModels.toModel(review).getAssessment();
 
@@ -430,7 +412,7 @@ class LocalReviewModelsTest {
     void theFollowUpForksCountAmongTheSubmittedSessions() {
         LocalReview review = new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(
                 new SessionUsage("ses_1", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 10, 100, 2, 0),
-                new SessionUsage("ses_2", OpenCodeReviewConfig.REVIEWER, "reviewer-model", 5, 1_000, 3, 0)), Duration.ofSeconds(90), PLAN, null, 1, List.of(), List.of());
+                new SessionUsage("ses_2", OpenCodeReviewConfig.REVIEWER, "reviewer-model", 5, 1_000, 3, 0)), Duration.ofSeconds(90), PLAN, null, 1, List.of(), List.of(), AREAS);
         UnitLabels labels = new UnitLabels();
         labels.setUsage(new SessionUsage("ses_3", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 7, 800, 4, 0));
         FindingTriage triage = new FindingTriage();
@@ -455,6 +437,6 @@ class LocalReviewModelsTest {
     private static LocalReview assessed(LlmScoringResponse.CodeBlockCategoryView... labels) {
         LlmScoringResponse assessment = new LlmScoringResponse();
         assessment.setBlockCategories(List.of(labels));
-        return new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, assessment, 0, List.of(), List.of());
+        return new LocalReview("abc", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), PLAN, assessment, 0, List.of(), List.of(), AREAS);
     }
 }

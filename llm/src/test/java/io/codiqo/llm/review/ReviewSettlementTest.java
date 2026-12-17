@@ -24,7 +24,7 @@ class ReviewSettlementTest {
     private static final LlmRelay.ProviderCount ONE_FAILURE = new LlmRelay.ProviderCount(1, Optional.of(PROVIDER_ERRORS));
     private static final ReviewAnswers.AnswerState ANSWERED = new ReviewAnswers.AnswerState(true, Optional.empty(), Optional.empty(), Optional.empty());
     private static final ReviewAnswers.AnswerState SILENT = new ReviewAnswers.AnswerState(false, Optional.empty(), Optional.empty(), Optional.empty());
-    private static final ReviewAnswers.AnswerState REFUSED = new ReviewAnswers.AnswerState(false, Optional.empty(), Optional.of("not labelled: [U1]"), Optional.empty());
+    private static final ReviewAnswers.AnswerState REFUSED = new ReviewAnswers.AnswerState(false, Optional.empty(), Optional.of("labels: U1 has no label"), Optional.empty());
     private static final ReviewAnswers.AnswerState UNREADABLE = new ReviewAnswers.AnswerState(
             false, Optional.of(new IllegalStateException("reading the codiqo_submit_labels answer failed")), Optional.empty(), Optional.empty());
     private static final ReviewAnswers.AnswerState UNCOUNTED = new ReviewAnswers.AnswerState(
@@ -79,7 +79,7 @@ class ReviewSettlementTest {
         for (TurnEnd.Ending ending : TurnEnd.Ending.values()) {
             ReviewVerdict.CommitFailure failed = assertInstanceOf(ReviewVerdict.CommitFailure.class, turn(REFUSED, ending, ONE_FAILURE).orElseThrow());
 
-            assertEquals("session ses_fork's codiqo_submit_labels answer was refused: not labelled: [U1]", failed.getFailure());
+            assertEquals("session ses_fork's codiqo_submit_labels answer was refused: labels: U1 has no label", failed.getFailure());
         }
     }
     /** the answer it gave was never read, so neither the commit nor the provider failed */

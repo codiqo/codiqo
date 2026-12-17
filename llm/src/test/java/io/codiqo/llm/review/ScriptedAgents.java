@@ -26,6 +26,10 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Queues;
 
+import com.networknt.schema.Error;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
+
 import io.codiqo.util.RequestAuthorizer;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
@@ -40,11 +44,13 @@ import tools.jackson.databind.node.ObjectNode;
  * the next scripted step, in the order the review sends them. A step answers through the review's own answer server, over
  * MCP with the calling session named as OpenCode names it, starts reviewers and calls the model through the review's
  * relay, at the end points the review starts its agents with. The sessions keep what OpenCode would record of them: the
- * agent, the children, the prompts and how each last turn ended.
+ * agent, the children, the prompts and how each last turn ended. Every call to an answer tool is checked against the
+ * tool's schema first, as OpenCode checks it, so a scripted answer is one OpenCode would let through.
  */
 class ScriptedAgents implements ReviewAgents {
     /** how much of an unscripted prompt a failure shows */
     private static final int PROMPT_PREVIEW = 80;
+    private static final SchemaRegistry SCHEMAS = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
 
     /** every prompt the review sent, in order */
     final List<String> prompts = Lists.newArrayList();
@@ -82,6 +88,10 @@ class ScriptedAgents implements ReviewAgents {
         String toReturn = "ses_" + (++nextId) + "_" + agent;
         sessions.put(toReturn, new Session(agent, parent));
         return toReturn;
+    }
+    /** what OpenCode would refuse in the arguments of a call to the tool, as the schema the answer server lists says */
+    static List<String> schemaErrors(AnswerTool tool, JsonNode arguments) {
+        return SCHEMAS.getSchema(tool.inputSchema().toString()).validate(arguments).stream().map(Error::toString).toList();
     }
 
     /** what one turn of a session does */
@@ -131,6 +141,8 @@ class ScriptedAgents implements ReviewAgents {
             ObjectNode request = mapper.createObjectNode().put("jsonrpc", "2.0").put("id", ++nextId).put("method", "tools/call");
             ObjectNode params = request.putObject("params").put("name", tool);
             params.set("arguments", mapper.readTree(arguments));
+            AnswerTool.byToolName(tool).ifPresent(answerTool -> assertEquals(List.of(), schemaErrors(answerTool, params.get("arguments")),
+                    "OpenCode refuses this " + answerTool + " call before it reaches the answer server: " + arguments));
             params.putObject("_meta").put(ReviewAnswers.SESSION_META, callerId);
 
             HttpResponse<String> response = send(HttpRequest.newBuilder(URI.create(answers.getUrl()))

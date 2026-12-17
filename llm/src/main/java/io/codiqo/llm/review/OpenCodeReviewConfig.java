@@ -235,7 +235,7 @@ public class OpenCodeReviewConfig {
         toReturn.put("description", "what is wrong, the input or path that triggers it, and the lines you checked as path:line");
         toReturn.put("file", "repository-relative path");
         toReturn.put("line", "new-file line number, as a JSON number");
-        toReturn.put("confidence", Joiner.on('|').join(AnswerTool.REPORTED_CONFIDENCE));
+        toReturn.put("confidence", Joiner.on('|').join(AnswerKinds.REPORTED_CONFIDENCE));
         toReturn.put("suggestedFix", "one line");
         toReturn.put("suggestedFileFix", "how to fix it");
         return toReturn.toString();
