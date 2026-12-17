@@ -220,7 +220,7 @@ public final class CommitRun {
     }
     /** a commit that compiled: its review, its tests and its full analysis, with the one language server they share */
     private CommitOutcome analyseCompiled(BuildVerdict.Passed compiled, LanguageProcessors registry) throws Exception {
-        PendingNavigation navigation = new PendingNavigation(args.getLspQueryTimeout());
+        PendingNavigation navigation = new PendingNavigation(args.getReviewNavigationImportWait());
         Optional<LocalReviewRun> review = startReview(Optional.of(navigation));
         try {
             /**

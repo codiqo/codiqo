@@ -9,24 +9,29 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import com.google.common.base.Stopwatch;
+
 import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.CodeNavigation;
 
 /**
  * The language's answers, once the build imported the work tree. The review starts as soon as the commit compiled and
- * the language server imports the work tree after that, so a question asked during the import waits for it; one asked
- * after the run gave the import up is answered with the reason, which the review's tool turns into an answer telling
- * the agent to read the files instead. The run settles it on every path, or the question would wait until the review
- * timed out.
+ * the language server imports the work tree after that, so a question asked during the import waits for it, up to a
+ * deadline counted from the review's start; one asked after the run gave the import up is answered with the reason,
+ * which the review's tool turns into an answer telling the agent to read the files instead. The run settles it on every
+ * path, or every question would wait out the deadline and then be told that the import still runs.
  */
 public final class PendingNavigation implements CodeNavigation {
     private final CompletableFuture<CodeNavigation> imported = new CompletableFuture<>();
     /**
-     * How long a question waits for the import. An import can take many minutes on a large project, and the prompt
-     * sends the agents to these tools first, so an unbounded wait would hold every reviewer's first question that
-     * long while the review's own timeout runs; past it the agent reads the files and greps, and can ask again later.
+     * How long the questions wait for the import, counted from this navigation's creation, which the run creates as it
+     * starts the review. An import can take many minutes on a large project, and the prompt sends the agents to these
+     * tools first, so a wait counted per question would hold each of an agent's questions that long in turn while the
+     * review's own timeout runs. Past the deadline a question asked during the import is refused at once, and the agent
+     * reads the files and greps, and can ask again later.
      */
     private final Duration wait;
+    private final Stopwatch started = Stopwatch.createStarted();
 
     public PendingNavigation(Duration wait) {
         this.wait = Objects.requireNonNull(wait);
@@ -57,7 +62,7 @@ public final class PendingNavigation implements CodeNavigation {
     }
     private CodeNavigation navigation() throws IOException {
         try {
-            return imported.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+            return imported.get(Math.max(0, wait.minus(started.elapsed()).toMillis()), TimeUnit.MILLISECONDS);
         } catch (TimeoutException err) {
             throw new IOException("the language server is still importing the work tree: read the files and grep for now, and ask again later", err);
         } catch (InterruptedException err) {
