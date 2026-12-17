@@ -14,9 +14,11 @@ import io.codiqo.llm.client.LlmJson;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Each kind's schema and its read agree: an answer OpenCode lets through, one with only the required fields and one with
- * every field, is one the kind reads without a refusal. A field the schema requires that the read cannot take, or a
- * value the read refuses that the schema allows, would fail every review that met it, after OpenCode let the call through.
+ * Each kind's schema and its read agree on a well-formed answer: one with only the required fields and one with every
+ * field pass the schema and read without a refusal. A field the schema requires that the read cannot take would refuse
+ * every such answer after OpenCode let the call through, and the agent could not correct it. They are not equal at the
+ * edges, and need not be: a JSON Schema integer has no bound while the read takes a Java int, so a line past its range
+ * passes OpenCode and is refused by the read under its path, within the turn, as any other refused value is.
  */
 class AnswerKindsTest {
     private static final List<ReviewUnit> LISTED = List.of(new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30"));

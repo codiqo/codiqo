@@ -51,6 +51,7 @@ import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.TestRunModel;
 import io.codiqo.core.DefaultLanguageProcessors;
 import io.codiqo.llm.review.LocalReview;
+import io.codiqo.llm.review.LocalReviewModels;
 import io.codiqo.llm.review.LocalReviewer;
 import io.codiqo.llm.review.ReviewVerdict;
 import io.codiqo.llm.schema.LlmScoringResponse;
@@ -507,7 +508,10 @@ class CommitRunTest {
         return new CompileErrorModel().path("src/main/java/a/A.java").line(1).column(10).message("cannot find symbol");
     }
     private static ReviewVerdict succeeded() {
-        LocalReview review = new LocalReview("1a2b3c4d", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), COORDINATOR_ANSWER, new LlmScoringResponse(), 1, List.of(), List.of());
+        LocalReviewModels.Task area = new LocalReviewModels.Task();
+        area.setPaths(List.of("src/main/java/a/A.java"));
+        LocalReview review = new LocalReview("1a2b3c4d", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), COORDINATOR_ANSWER, new LlmScoringResponse(), 1, List.of(), List.of(),
+                List.of(area));
         return new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty()));
     }
     private static List<String> paths(AnalysisExcludeModel exclusion) {

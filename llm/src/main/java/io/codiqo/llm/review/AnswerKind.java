@@ -9,6 +9,13 @@ import tools.jackson.databind.JsonNode;
  * judged twice). Every refusal names the path of the value it is about ({@code labels[2].category: ...}), and a problem
  * that belongs to no single entry names the list ({@code labels: U5 has no label}), so the agent corrects exactly that
  * within its turn. A kind that checks an answer against the commit is built per review, with what it checks against.
+ *
+ * <p>
+ * The schema is the kind class's static {@code schema()}, not a method of the instance: {@link AnswerTool#inputSchema()}
+ * lists every tool's schema when the answer server starts, and the labelling and triage kinds can be built only once the
+ * build hands over the units and findings they check against. A kind registered with {@link ReviewAnswers} is therefore
+ * read against the schema of its tool's own class, and one whose read accepts what that schema refuses, or refuses what
+ * it requires, is wrong: AnswerKindsTest keeps the four in agreement.
  */
 public interface AnswerKind<T> {
     AnswerTool getTool();
