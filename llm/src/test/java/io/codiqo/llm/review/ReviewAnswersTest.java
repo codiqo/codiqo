@@ -2,6 +2,7 @@ package io.codiqo.llm.review;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -277,6 +278,7 @@ class ReviewAnswersTest {
         assertTrue(rpc("tools/call", params).path("error").path("message").asString().contains("named no calling session"));
         IllegalStateException err = answers.state("ses_r1").getUnreadable().orElseThrow();
         assertTrue(err.getMessage().contains("no answer can be matched to its session"), err.getMessage());
+        assertEquals(err.getMessage(), assertThrows(IllegalStateException.class, () -> answers.accepted("ses_r1", LocalReviewer.ReviewerAnswer.class)).getMessage());
     }
     @Test
     void aNotificationIsTakenWithoutAnAnswer() throws Exception {
@@ -296,7 +298,8 @@ class ReviewAnswersTest {
         assertTrue(text(failed).contains("error on Codiqo's side"), text(failed));
         IllegalStateException err = answers.state("ses_fork").getUnreadable().orElseThrow();
         assertEquals("index out of date", err.getCause().getMessage());
-        assertEquals(Optional.empty(), answers.accepted("ses_fork", UnitLabels.class));
+        assertEquals("index out of date", assertThrows(IllegalStateException.class, () -> answers.accepted("ses_fork", UnitLabels.class)).getCause().getMessage(),
+                "an unreadable answer is not one the session never gave");
     }
     @Test
     void theNavigationToolsAreListedWhenTheReviewHasANavigation() throws Exception {

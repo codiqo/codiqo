@@ -135,9 +135,15 @@ public final class ReviewAnswers implements AutoCloseable {
     }
     /**
      * The answer the session gave, as its reader read it, with the arguments it was read from; empty when no call of
-     * the session was accepted. Whether the session's answer could be read at all is part of its {@link #state}.
+     * the session was accepted. Fails, as Codiqo's failure rather than the agent's, when the session's answer is
+     * unreadable ({@link #state}): returned empty instead, it could not be told from an answer the session never gave.
+     * {@link ReviewSettlement} settles an unreadable answer from the state, so this fails only a caller that reads an
+     * answer settlement did not take.
      */
     public <T> Optional<Accepted<T>> accepted(String sessionId, Class<T> type) {
+        state(sessionId).getUnreadable().ifPresent(unreadable -> {
+            throw unreadable;
+        });
         return Optional.ofNullable(slots.get(sessionId))
                 .flatMap(Slot::accepted)
                 .map(answer -> new Accepted<>(type.cast(answer.getParsed()), answer.getArguments()));
