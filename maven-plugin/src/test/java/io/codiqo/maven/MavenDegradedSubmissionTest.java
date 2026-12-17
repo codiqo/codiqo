@@ -39,6 +39,7 @@ import io.codiqo.submit.outcome.AnalysedProject;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitRun;
 import io.codiqo.submit.outcome.CompileFailure;
+import io.codiqo.submit.outcome.LanguageStarter;
 import io.codiqo.submit.outcome.ReviewStarter;
 
 /**
@@ -157,6 +158,7 @@ class MavenDegradedSubmissionTest {
                 new AnalysedProject("com.example:demo", "demo", new ClientInfoModel()),
                 new OutputSerializer(true, logs.getLogger(OutputSerializer.class)),
                 ReviewStarter.LOCAL,
+                LanguageStarter.LOCAL,
                 logs);
     }
     private RunArgs argsFor(RevCommit commit) {
