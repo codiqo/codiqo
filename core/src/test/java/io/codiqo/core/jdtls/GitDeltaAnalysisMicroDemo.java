@@ -13,6 +13,7 @@ import ch.qos.logback.classic.LoggerContext;
 import io.codiqo.api.DeltaAnalyzer;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.Settings;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -46,11 +47,11 @@ public class GitDeltaAnalysisMicroDemo {
 
         try (Fetch fetch = new Fetch(run)) {
             try (LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, run, fetch)) {
-                registry.load();
+                registry.load(ModuleSet.of());
 
-                DeltaAnalyzer analyzer = new JGitDeltaAnalyzer(logFactory, run);
+                DeltaAnalyzer analyzer = new JGitDeltaAnalyzer(logFactory, run, ModuleSet.of());
                 CommitAnalysis analysis = analyzer.analyze();
-                IndexingSummary index = registry.index(analysis);
+                IndexingSummary index = registry.index(ModuleSet.of(), analysis);
                 registry.collectAndCapture(index, analysis);
             }
         } finally {

@@ -61,6 +61,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import io.codiqo.api.LanguageServerProjectImporter;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
@@ -109,11 +110,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
      * what the review's questions are answered with until then.
      */
     @Override
-    public void load() {
+    public void load(ModuleSet modules) {
         for (;;) {
             try {
                 importWorkTree();
-                detachShadowingProjects();
+                detachShadowingProjects(modules);
                 limitCallerSearchesToSources();
                 return;
             } catch (Throwable err) {
@@ -166,8 +167,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
      * output folders, which for a module like kryo's are linked to the forked build's own target/classes. ECJ's class
      * files replace javac's, the class ids stop matching the JaCoCo execution data, and coverage drops to zero.
      */
-    private void detachShadowingProjects() {
-        List<File> externalRoots = ShadowingProjects.externalSourceRoots(args.getProjects());
+    private void detachShadowingProjects(ModuleSet modules) {
+        List<File> externalRoots = ShadowingProjects.externalSourceRoots(modules.getProjects());
         if (CollectionUtils.isEmpty(externalRoots)) {
             return;
         }

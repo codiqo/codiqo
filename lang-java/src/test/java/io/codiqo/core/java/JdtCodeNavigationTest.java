@@ -33,6 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.event.Level;
 
 import io.codiqo.api.BuildTool;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
@@ -466,7 +467,7 @@ class JdtCodeNavigationTest {
         args.setGit(git.getRepository());
         fetch = new Fetch(args);
         importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch);
-        importer.load();
+        importer.load(ModuleSet.of());
         /** as a commit's run does: the first questions arrive the moment the import ends */
         navigation = new JdtCodeNavigation(importer, root.normalize(), args.getLspQueryTimeout(), ASKING.readLock());
     }

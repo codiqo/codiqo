@@ -24,7 +24,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOCase;
 import org.apache.commons.io.IOUtils;
@@ -537,10 +536,6 @@ public class RunArgs {
      */
     private double cpdIntroducedThreshold = 0.4;
 
-    /** The reactor's modules, one {@link ProjectSpec} each. {@link #owner(File)} maps a changed path back to the module that owns it. */
-    @Nullable
-    private transient List<ProjectSpec> projects = Lists.newArrayList();
-
     /**
      * Java agent jars attached to the language-server JVM. Lombok is added here so JDT resolves generated members
      * (builders, accessors) and call hierarchy does not stop dead at them.
@@ -895,12 +890,6 @@ public class RunArgs {
     @Nullable
     @Setting
     private String excludeProjects;
-
-    /**
-     * Base directories of the modules {@link #excludeProjects} dropped, recorded as the build tool resolves the
-     * reactor so the indexer can skip those trees. Transient: derived from {@link #excludeProjects}, never an input.
-     */
-    private transient List<File> excludedProjectDirs = Lists.newArrayList();
 
     /**
      * Comma-separated <b>glob</b> patterns matched against each path relative to the work tree, dropping whole
@@ -1668,34 +1657,6 @@ public class RunArgs {
         }
         throw new IllegalArgumentException(name + " must be a finite number, got: " + value);
     }
-    /**
-     * The build tool's declared source roots decide ownership; the directory only decides it for a file no root holds,
-     * such as a pom.xml or a resource. Ranked, first module in the order the build lists them within each rank: a module
-     * that both contains and declares the file, then one that only declares it, then one that only contains it. That
-     * order is Maven's reactor order, but Gradle's getAllprojects() is a TreeSet, so on Gradle it is project-path
-     * order. A declaration never reaches into a module removed with excludeProjects.
-     */
-    public Optional<ProjectSpec> owner(File filePath) {
-        Optional<ProjectSpec> declaring = Optional.empty();
-        Optional<ProjectSpec> containing = Optional.empty();
-        for (ProjectSpec proj : projects) {
-            if (proj.contains(filePath)) {
-                if (proj.declaresSource(filePath)) {
-                    return Optional.of(proj);
-                }
-                if (containing.isEmpty()) {
-                    containing = Optional.of(proj);
-                }
-            } else if (declaring.isEmpty() && proj.declaresSource(filePath)) {
-                declaring = Optional.of(proj);
-            }
-        }
-
-        if (isExcludedProjectPath(filePath)) {
-            return containing;
-        }
-        return declaring.isPresent() ? declaring : containing;
-    }
     public boolean matchesByBranch(List<String> branches) {
         if (StringUtils.isEmpty(includeBranches)) {
             return true;
@@ -1740,12 +1701,6 @@ public class RunArgs {
                     .toList();
         }
         return excludePathMatchers;
-    }
-    public boolean isExcludedProjectPath(File file) {
-        if (CollectionUtils.isEmpty(excludedProjectDirs)) {
-            return false;
-        }
-        return excludedProjectDirs.stream().anyMatch(dir -> PathContainment.isUnder(dir, file));
     }
     public boolean isExcludedProject(String groupId, String artifactId) {
         if (StringUtils.isEmpty(excludeProjects)) {

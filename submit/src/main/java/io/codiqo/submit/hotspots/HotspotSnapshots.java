@@ -155,7 +155,7 @@ public class HotspotSnapshots {
                 .recentFixCommits(ranked.getChurn().getRecentFixCommits())
                 .maxCognitiveComplexity(blocks.stream().mapToInt(block -> block.metrics().cognitive()).max().orElse(0))
                 .findings(HotspotFindings.collect(file, blocks, ctx.getAnalysis().cpd(), ctx.getWorkTree()));
-        ctx.getArgs().owner(file).ifPresent(module -> toReturn.setModule(module.getName()));
+        ctx.getModules().owner(file).ifPresent(module -> toReturn.setModule(module.getName()));
 
         /**
          * Only outermost blocks are counted: a block's coverage spans its whole line range, so a nested block's lines

@@ -2,7 +2,6 @@ package io.codiqo.api;
 
 import java.io.File;
 import java.nio.file.Path;
-import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 
@@ -24,7 +23,7 @@ import lombok.Getter;
 @Getter
 public class IndexingSummary {
     private File projectRoot;
-    private Collection<ProjectSpec> projects;
+    private ModuleSet modules;
     private Multimap<File, CodeBlockInfo> blocks;
     @Builder.Default
     private Set<File> parsedFiles = Sets.newHashSet();

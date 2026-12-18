@@ -18,6 +18,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Multimap;
 
 import io.codiqo.api.IndexingSummary;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CodeBlockInfo;
 import io.codiqo.api.metrics.DriverScaler;
@@ -192,7 +193,7 @@ class MetricsAggregatorAggregationTest {
     }
     private static SubmissionContext context(String... moduleIds) {
         SubmissionContext toReturn = SubmissionContext.create(
-                new RunArgs(), index(), new StubAnalysis(), Path.of("."), StubAnalysis.LOGS,
+                new RunArgs(), ModuleSet.of(), index(), new StubAnalysis(), Path.of("."), StubAnalysis.LOGS,
                 "group:artifact", "test", new ClientInfoModel(), List.of());
         toReturn.getProjectModel().setModules(Lists.newArrayList(Arrays.stream(moduleIds).map(MetricsAggregatorAggregationTest::module).toList()));
         return toReturn;
@@ -207,7 +208,7 @@ class MetricsAggregatorAggregationTest {
         Multimap<File, CodeBlockInfo> blocks = HashMultimap.create();
         return IndexingSummary.builder()
                 .projectRoot(new File("."))
-                .projects(List.of())
+                .modules(ModuleSet.of())
                 .blocks(blocks)
                 .totalFiles(List.of(Path.of("A.java"), Path.of("B.java")))
                 .skippedFiles(List.of())

@@ -26,9 +26,12 @@ import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.repository.LocalRepositoryManager;
 
 import com.google.common.base.Splitter;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.ClassGraphSpec;
+import io.codiqo.api.ModuleSet;
+import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.core.ClassGraphWrapper;
 import lombok.experimental.UtilityClass;
@@ -41,14 +44,16 @@ public class MavenProjects {
     private static final String SOURCES_CLASSIFIER = "sources";
     private static final String JACOCO_EXEC_FILE = "jacoco.exec";
 
-    public ClassGraphSpec scan(Log log, RunArgs args, Collection<MavenProject> projects) {
+    public ModuleSet scan(Log log, RunArgs args, Collection<MavenProject> projects) {
         Set<URI> jars = Sets.newLinkedHashSet();
+        List<ProjectSpec> modules = Lists.newArrayList();
+        List<File> excludedDirectories = Lists.newArrayList();
         projects.stream()
                 .filter(reactor -> BooleanUtils.negate(NON_CODE_PACKAGINGS.contains(reactor.getPackaging())))
                 .filter(reactor -> {
                     if (args.isExcludedProject(reactor.getGroupId(), reactor.getArtifactId())) {
                         log.info("excluding module " + reactor.getGroupId() + ":" + reactor.getArtifactId() + " (codiqo.excludeProjects)");
-                        args.getExcludedProjectDirs().add(reactor.getBasedir());
+                        excludedDirectories.add(reactor.getBasedir());
                         return false;
                     }
                     return true;
@@ -130,12 +135,12 @@ public class MavenProjects {
                             toReturn.getArtifacts().forcePut(artifact, file);
                         }
                     });
-                    args.getProjects().add(toReturn);
+                    modules.add(toReturn);
                 });
 
         StopWatch stopWatch = StopWatch.createStarted();
         ClassGraphSpec graphSpec = ClassGraphWrapper.scan(jars);
-        args.getProjects().forEach(spec -> {
+        modules.forEach(spec -> {
             if (spec instanceof MavenProjectWrapper wrapper) {
                 wrapper.setScan(graphSpec);
             }
@@ -143,7 +148,7 @@ public class MavenProjects {
 
         stopWatch.stop();
         log.info(String.format(Locale.ROOT, "configured maven projects in %s, classgraph classes: %d", stopWatch, graphSpec.getAllClasses().size()));
-        return graphSpec;
+        return new ModuleSet(modules, excludedDirectories, graphSpec);
     }
     @SuppressWarnings("deprecation")
     public void purgeNonJavaSourceJars(Log log, MavenSession mavenSession, String jdtSourceExclusions, RunArgs args, Collection<MavenProject> projects) throws IOException {

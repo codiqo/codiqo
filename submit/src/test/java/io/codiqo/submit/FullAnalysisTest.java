@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.google.common.collect.Lists;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.ClientInfoModel;
 import io.codiqo.core.DefaultLanguageProcessors;
@@ -51,6 +52,7 @@ class FullAnalysisTest {
 
             FullAnalysis.Result result = FullAnalysis.builder()
                     .args(args)
+                    .modules(ModuleSet.of())
                     .languages(new ScriptedLanguages(Lists.newArrayList(), DefaultLanguageProcessors.supportedExtensions()))
                     .logFactory(StubAnalysis.LOGS)
                     .project(new AnalysedProject("com.example:app", "app", new ClientInfoModel()))

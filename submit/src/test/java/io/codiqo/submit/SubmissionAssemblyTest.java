@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.ClientInfoModel;
 
@@ -78,6 +79,6 @@ class SubmissionAssemblyTest {
         clientInfo.setName("test");
 
         return SubmissionContext.create(
-                args, null, new StubAnalysis(), tempDir, StubAnalysis.LOGS, "group:artifact", "test", clientInfo, List.of());
+                args, ModuleSet.of(), null, new StubAnalysis(), tempDir, StubAnalysis.LOGS, "group:artifact", "test", clientInfo, List.of());
     }
 }

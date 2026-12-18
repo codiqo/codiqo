@@ -24,7 +24,7 @@ public class ModuleLevelMetricsPopulator implements SubmissionPopulator {
     public void accept(SubmissionContext ctx) {
         for (Entry<File, Collection<CodeBlockInfo>> entry : ctx.getIndex().getBlocks().asMap().entrySet()) {
             File sourceFile = entry.getKey();
-            ctx.getArgs().owner(sourceFile).ifPresent(spec -> {
+            ctx.getModules().owner(sourceFile).ifPresent(spec -> {
                 ModuleQualityTracker tracker = ctx.trackerFor(spec.getId());
                 for (CodeBlockInfo block : entry.getValue()) {
                     List<Finding> findings = block.getFindings();

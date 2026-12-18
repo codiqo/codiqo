@@ -47,7 +47,7 @@ public class GradleProjectModelPopulator implements SubmissionPopulator {
         });
     }
     private static void populateDependencies(SubmissionContext ctx) {
-        ctx.getArgs().getProjects().forEach(spec -> {
+        ctx.getModules().getProjects().forEach(spec -> {
             if (spec instanceof GradleProjectWrapper wrapper) {
                 for (DependencyData dependency : wrapper.getDependencies()) {
                     MavenDependencyModel mavenDependencyModel = new MavenDependencyModel();
@@ -68,7 +68,7 @@ public class GradleProjectModelPopulator implements SubmissionPopulator {
     }
     private static void populateModules(SubmissionContext ctx) {
         Path workTree = ctx.getWorkTree();
-        ctx.getArgs().getProjects().forEach(spec -> {
+        ctx.getModules().getProjects().forEach(spec -> {
             if (spec instanceof JvmProjectSpec jvm) {
                 Path projectDir = workTree.relativize(jvm.getBaseDirectory().toPath()).normalize();
 

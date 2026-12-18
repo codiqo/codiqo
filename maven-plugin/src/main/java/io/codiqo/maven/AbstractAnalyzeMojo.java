@@ -358,14 +358,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
             doExecute(args);
         } catch (Exception err) {
             throw new MojoFailureException(err);
-        } finally {
-            args.getProjects().forEach(prj -> {
-                try {
-                    prj.close();
-                } catch (IOException e) {
-                    getLog().warn("failed to close project: " + project.getName(), e);
-                }
-            });
         }
     }
     protected void doPrepare(RunArgs args) throws Exception {

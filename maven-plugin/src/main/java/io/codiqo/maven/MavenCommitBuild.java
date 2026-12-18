@@ -32,7 +32,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 
-import io.codiqo.api.ClassGraphSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
@@ -298,8 +298,8 @@ public final class MavenCommitBuild implements CommitBuild {
      * module's coverage file is read here.
      */
     @Override
-    public ClassGraphSpec projects() throws Exception {
-        ClassGraphSpec toReturn = MavenProjects.scan(log, args, reactors);
+    public ModuleSet projects() throws Exception {
+        ModuleSet toReturn = MavenProjects.scan(log, args, reactors);
         log.info(MemoryReport.snapshot("after classgraph scan"));
         return toReturn;
     }

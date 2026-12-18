@@ -8,6 +8,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 
 import io.codiqo.api.IndexingSummary;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -26,6 +27,7 @@ import lombok.Setter;
 @Builder
 public class SubmissionContext {
     private final RunArgs args;
+    private final ModuleSet modules;
     private final IndexingSummary index;
     private final CommitAnalysis analysis;
     private final Path workTree;
@@ -87,6 +89,7 @@ public class SubmissionContext {
     }
     public static SubmissionContext create(
             RunArgs args,
+            ModuleSet modules,
             IndexingSummary index,
             CommitAnalysis analysis,
             Path workTree,
@@ -106,6 +109,7 @@ public class SubmissionContext {
 
         return SubmissionContext.builder()
                 .args(args)
+                .modules(modules)
                 .index(index)
                 .analysis(analysis)
                 .workTree(workTree)

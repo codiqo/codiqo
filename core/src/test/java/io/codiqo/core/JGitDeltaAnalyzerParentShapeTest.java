@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.core.diff.GitCommitAnalysis;
@@ -69,7 +70,7 @@ class JGitDeltaAnalyzerParentShapeTest {
         args = new RunArgs();
         args.setGit(repository);
 
-        analyzer = new JGitDeltaAnalyzer(new SlfLogFactory(), args);
+        analyzer = new JGitDeltaAnalyzer(new SlfLogFactory(), args, ModuleSet.of());
         mainline = repository.getBranch();
     }
     @AfterEach

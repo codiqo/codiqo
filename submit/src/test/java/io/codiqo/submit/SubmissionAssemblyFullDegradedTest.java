@@ -22,6 +22,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Multimap;
 
 import io.codiqo.api.IndexingSummary;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CodeBlockInfo;
 import io.codiqo.api.coverage.CoverageExclusionReason;
@@ -54,7 +55,7 @@ class SubmissionAssemblyFullDegradedTest {
         args.setGit(repository);
 
         analysis = new StubAnalysis();
-        ctx = SubmissionContext.create(args, index(), analysis, workTree, StubAnalysis.LOGS,
+        ctx = SubmissionContext.create(args, ModuleSet.of(), index(), analysis, workTree, StubAnalysis.LOGS,
                 "group:artifact", "test", new ClientInfoModel(), List.of());
         ctx.getProjectModel().setModules(Lists.newArrayList(List.of(module("a"))));
 
@@ -148,7 +149,7 @@ class SubmissionAssemblyFullDegradedTest {
         Multimap<File, CodeBlockInfo> blocks = HashMultimap.create();
         return IndexingSummary.builder()
                 .projectRoot(new File("."))
-                .projects(List.of())
+                .modules(ModuleSet.of())
                 .blocks(blocks)
                 .totalFiles(List.of(Path.of("A.java")))
                 .skippedFiles(List.of())

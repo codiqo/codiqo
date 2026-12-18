@@ -11,6 +11,7 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -35,6 +36,7 @@ import lombok.Value;
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 public final class FullAnalysis {
     private final RunArgs args;
+    private final ModuleSet modules;
     private final LanguageProcessors languages;
     private final LogFactory logFactory;
     private final AnalysedProject project;
@@ -69,11 +71,11 @@ public final class FullAnalysis {
 
     public Result run() throws Exception {
         try (AutoCloseable _ = importable.get()) {
-            languages.load();
+            languages.load(modules);
         }
         afterStep.accept(Step.LOADED);
 
-        CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
+        CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args, modules).analyze();
         checkedOutBranch.ifPresent(analysis.getBranches()::add);
 
         Optional<Exclusion> excluded = CommitExclusions.afterDelta(analysis, languages.extensions());
@@ -81,7 +83,7 @@ public final class FullAnalysis {
             return new Excluded(analysis, excluded.get());
         }
 
-        IndexingSummary index = languages.index(analysis);
+        IndexingSummary index = languages.index(modules, analysis);
         afterStep.accept(Step.INDEXED);
         languages.identifyAffectedSymbols(index, analysis);
         afterStep.accept(Step.IDENTIFIED);
@@ -90,6 +92,7 @@ public final class FullAnalysis {
 
         SubmissionContext ctx = SubmissionContext.create(
                 args,
+                modules,
                 index,
                 analysis,
                 args.getGit().getWorkTree().toPath().normalize(),

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.event.Level;
 
 import io.codiqo.api.BuildTool;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
@@ -76,7 +77,7 @@ class JavaLanguageSpecRestartTest {
                     server.onExit().get(EXIT_SECONDS, TimeUnit.SECONDS);
                 }
 
-                spec.load();
+                spec.load(ModuleSet.of());
                 assertEquals(List.of(PATH + ":7"), places(navigation));
             }
         }

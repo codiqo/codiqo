@@ -110,7 +110,6 @@ class AnalysisEngineDegradedTest {
 
             assertNotNull(submission.getProject(), "the project model is sent with a diff-only submission too");
             assertTrue(submission.getProject().getModules().isEmpty(), "without the module that stood for the whole tree");
-            assertTrue(args.getProjects().isEmpty());
         } finally {
             Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("rwx------"));
         }

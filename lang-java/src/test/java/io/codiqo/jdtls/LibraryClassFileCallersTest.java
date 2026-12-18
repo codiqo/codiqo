@@ -22,6 +22,7 @@ import org.slf4j.event.Level;
 
 import io.codiqo.api.BuildTool;
 import io.codiqo.api.JvmProjectSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
@@ -92,13 +93,12 @@ class LibraryClassFileCallersTest {
         RunArgs args = new RunArgs();
         args.setBuildTool(BuildTool.MAVEN);
         args.setJavaHome(new File(System.getProperty("java.home")));
-        args.getProjects().add(module(root, root.resolve("src/main/java"), root.resolve("target/classes")));
 
         try (Git git = Git.init().setDirectory(root.toFile()).call();
                 Fetch fetch = new Fetch(args);
                 JdtLspProjectImporter importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch)) {
             args.setGit(git.getRepository());
-            importer.load();
+            importer.load(ModuleSet.of(module(root, root.resolve("src/main/java"), root.resolve("target/classes"))));
 
             List<CallHierarchyIncomingCall> calls = importer.callHierarchyIncomingCalls(applyItem())
                     .get(args.getLspQueryTimeout().getSeconds(), TimeUnit.SECONDS);

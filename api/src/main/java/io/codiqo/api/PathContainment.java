@@ -33,7 +33,7 @@ public class PathContainment {
     /**
      * The lexical comparison is tried first and is the answer whenever the two sides already agree on
      * spelling — which is every build outside a symlinked work tree. This sits on a per-file × per-module hot
-     * loop ({@code RunArgs.owner} streams every module, and both the indexer and the caller populator call
+     * loop ({@code ModuleSet.owner} streams every module, and both the indexer and the caller populator call
      * it), so a 10k-file / 40-module reactor makes it hundreds of thousands of calls; resolving
      * unconditionally turned that into millions of stat/realpath syscalls where there had been none.
      *

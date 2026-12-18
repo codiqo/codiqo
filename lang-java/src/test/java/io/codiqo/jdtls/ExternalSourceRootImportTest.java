@@ -32,6 +32,7 @@ import com.google.common.hash.Hashing;
 
 import io.codiqo.api.BuildTool;
 import io.codiqo.api.JvmProjectSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
@@ -88,13 +89,12 @@ class ExternalSourceRootImportTest {
         RunArgs args = new RunArgs();
         args.setBuildTool(buildTool);
         args.setJavaHome(new File(System.getProperty("java.home")));
-        args.getProjects().add(module(root.resolve("main"), root.resolve("src"), classes));
 
         try (Git git = Git.init().setDirectory(root.toFile()).call();
                 Fetch fetch = new Fetch(args);
                 JdtLspProjectImporter importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch)) {
             args.setGit(git.getRepository());
-            importer.load();
+            importer.load(ModuleSet.of(module(root.resolve("main"), root.resolve("src"), classes)));
 
             List<CallHierarchyIncomingCall> calls = importer.callHierarchyIncomingCalls(helperItem())
                     .get(args.getLspQueryTimeout().getSeconds(), TimeUnit.SECONDS);
