@@ -33,9 +33,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Whole local reviews of one commit, run by scripted agents ({@link ScriptedAgents}) through the review's real answer
- * server and relay: the coordinator's turn and its reviewers, the labelling and triage forks once the build hands over
- * its units and findings, the verdict each way a review ends makes, and the trace every review leaves.
+ * Whole local reviews of one commit, run by scripted agents ({@link ScriptedAgents}) through the review's real answers
+ * and relay: the coordinator's turn and its reviewers, the labelling and triage forks once the build hands over its units
+ * and findings, the verdict each way a review ends makes, and the trace every review leaves.
  */
 class LocalReviewTest {
     private static final ReviewUnit UNIT = new ReviewUnit("U1", "a/Service.java", "handle(Request)", "MODIFY", "12-30");
@@ -123,14 +123,14 @@ class LocalReviewTest {
                     String reviewer = turn.startBackgroundReviewer();
                     turn.call(turn.sessionId, ReviewAnswers.REVIEWS_TOOL, "{}");
                     try (ExecutorService reviewing = Executors.newVirtualThreadPerTaskExecutor()) {
-                        Future<JsonNode> late = reviewing.submit(() -> {
+                        Future<ReviewAnswers.Reply> late = reviewing.submit(() -> {
                             Thread.sleep(LATE_REVIEW);
                             return turn.call(reviewer, AnswerTool.REVIEW.getToolName(), REVIEW);
                         });
-                        JsonNode waited = turn.call(turn.sessionId, AnswerTool.ANSWER.getToolName(), ASSESSMENT);
-                        assertTrue(waited.toString().contains("submitted reviews you have not read"), waited.toString());
-                        JsonNode review = Futures.getUnchecked(late);
-                        assertFalse(review.path("isError").asBoolean(), review.toString());
+                        ReviewAnswers.Reply waited = turn.call(turn.sessionId, AnswerTool.ANSWER.getToolName(), ASSESSMENT);
+                        assertTrue(waited.getText().contains("submitted reviews you have not read"), waited.getText());
+                        ReviewAnswers.Reply review = Futures.getUnchecked(late);
+                        assertFalse(review.isError(), review.getText());
                     }
 
                     turn.answer(AnswerTool.ANSWER, ASSESSMENT);
@@ -153,8 +153,8 @@ class LocalReviewTest {
                     turn.call(turn.startReviewer(), AnswerTool.REVIEW.getToolName(), REVIEW);
                     turn.call(turn.sessionId, ReviewAnswers.REVIEWS_TOOL, "{}");
                     turn.reviewersCannotBeCounted();
-                    JsonNode blind = turn.call(turn.sessionId, AnswerTool.ANSWER.getToolName(), ASSESSMENT);
-                    assertTrue(blind.toString().contains("could not be checked"), blind.toString());
+                    ReviewAnswers.Reply blind = turn.call(turn.sessionId, AnswerTool.ANSWER.getToolName(), ASSESSMENT);
+                    assertTrue(blind.getText().contains("could not be checked"), blind.getText());
 
                     turn.answer(AnswerTool.ANSWER, ASSESSMENT);
                     return TurnEnd.Ending.STOPPED_ON_ITS_OWN;
@@ -316,7 +316,7 @@ class LocalReviewTest {
 
         ReviewVerdict.CommitFailure failed = assertInstanceOf(ReviewVerdict.CommitFailure.class, review(agents));
 
-        assertTrue(failed.getError().getMessage().contains("codiqo_submit_labels answer was refused: labels: U1 has no label"), failed.getError().getMessage());
+        assertTrue(failed.getError().getMessage().contains("scripted_submit_labels answer was refused: labels: U1 has no label"), failed.getError().getMessage());
         assertEquals(2, agents.prompts.size(), "the triage is never asked for");
         assertEquals(3, sessionsTraced().size());
     }
@@ -373,7 +373,7 @@ class LocalReviewTest {
 
         ReviewVerdict.CommitFailure unanswered = assertInstanceOf(ReviewVerdict.CommitFailure.class, review(agents));
 
-        assertTrue(unanswered.getReason().endsWith("was cut off before it called codiqo_submit_labels, so it gave no answer; the LLM provider answered 503 once during the review"),
+        assertTrue(unanswered.getReason().endsWith("was cut off before it called scripted_submit_labels, so it gave no answer; the LLM provider answered 503 once during the review"),
                 unanswered.getReason());
     }
     private ReviewVerdict review(ScriptedAgents agents) {

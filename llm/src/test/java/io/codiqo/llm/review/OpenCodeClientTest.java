@@ -162,7 +162,7 @@ class OpenCodeClientTest {
         mcpStates(null, "pending", "connected");
 
         try (OpenCodeClient client = new OpenCodeClient(url, PASSWORD, TIMEOUT)) {
-            client.awaitMcpConnected(ReviewAnswers.SERVER, TIMEOUT);
+            client.awaitMcpConnected(OpenCodeAnswerServer.SERVER, TIMEOUT);
         }
         assertEquals(3, MCP_POLLS.get());
     }
@@ -172,7 +172,7 @@ class OpenCodeClientTest {
         mcpStates("pending", "failed");
 
         try (OpenCodeClient client = new OpenCodeClient(url, PASSWORD, TIMEOUT)) {
-            IOException err = assertThrows(IOException.class, () -> client.awaitMcpConnected(ReviewAnswers.SERVER, TIMEOUT));
+            IOException err = assertThrows(IOException.class, () -> client.awaitMcpConnected(OpenCodeAnswerServer.SERVER, TIMEOUT));
             assertTrue(err.getMessage().contains("Unable to connect"), err.getMessage());
         }
     }
@@ -198,7 +198,7 @@ class OpenCodeClientTest {
         ObjectNode toReturn = JSON.objectNode();
         ArrayNode servers = toReturn.putArray("data");
         if (Objects.nonNull(state)) {
-            servers.addObject().put("name", ReviewAnswers.SERVER).set("status", state);
+            servers.addObject().put("name", OpenCodeAnswerServer.SERVER).set("status", state);
         }
         return toReturn.toString();
     }

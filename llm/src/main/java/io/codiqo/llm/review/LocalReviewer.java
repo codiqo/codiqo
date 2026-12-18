@@ -79,8 +79,7 @@ public class LocalReviewer {
             List<ReviewLanguage> languages,
             Optional<CodeNavigation> navigation,
             Log log) {
-        this(args, endpoint, previousFindings, languages, navigation, log,
-                openCode(args, Objects.requireNonNull(conventionGuidance), Objects.requireNonNull(tags), navigation.isPresent(), log));
+        this(args, endpoint, previousFindings, languages, navigation, log, new OpenCodeAgents(args, conventionGuidance, tags, navigation.isPresent(), log));
     }
     /**
      * A reviewer whose agents are the given ones, a script that stands in for OpenCode in a test of a whole review. The
@@ -110,9 +109,9 @@ public class LocalReviewer {
     public ReviewVerdict reviewThenFollowUp(Path directory, String commit, Optional<BuildSource<ReviewUnit>> units, Optional<BuildSource<StaticFinding>> findings) {
         try {
             ReviewTarget target = target(directory, commit);
-            try (LlmRelay relay = LlmRelay.start(args, endpoint, log); ReviewAnswers answers = ReviewAnswers.start(args, navigation, log)) {
+            try (LlmRelay relay = LlmRelay.start(args, endpoint, log)) {
                 try {
-                    return runReview(target.getWorkTree(), target.getSha(), target.getNamingRules(), relay, answers, units, findings);
+                    return runReview(target.getWorkTree(), target.getSha(), target.getNamingRules(), relay, new ReviewAnswers(args, navigation, agents::calledName, log), units, findings);
                 } catch (IOException | RuntimeException err) {
                     return ReviewVerdict.unexpected(err, relay.providerErrors());
                 }
@@ -135,7 +134,7 @@ public class LocalReviewer {
         sessions.prompt(sessionId, prompt);
         promptedRelay.compareAndSet(null, relay);
         if (sessions.awaitTurn(sessionId, () -> answers.state(sessionId).isFinal())) {
-            return ReviewSettlement.turn(session(sessions, answers, sessionId), tool, before, relay.providerCount());
+            return ReviewSettlement.turn(session(sessions, answers, sessionId), agents.calledName(tool.getToolName()), before, relay.providerCount());
         }
         return Optional.of(ReviewSettlement.outOfTime(sessionId, args.getReviewTimeout(), before, relay.providerCount()));
     }
@@ -159,7 +158,7 @@ public class LocalReviewer {
         StopWatch watch = StopWatch.createStarted();
         /** a reviewer's session exists only once the coordinator started it, so a review is taken from any session */
         answers.expectFromAnySession(new ReviewerAnswerKind());
-        try (ReviewSessions sessions = agents.start(workTree, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers.endpoint(), namingRules)) {
+        try (ReviewSessions sessions = agents.start(workTree, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers, namingRules)) {
             String sessionId = sessions.createSession(OpenCodeReviewConfig.COORDINATOR, "codiqo review " + StringUtils.left(sha, SHORT_SHA));
             answers.expect(sessionId, new CoordinatorAnswerKind());
             answers.watchReviewers(sessions::runningSubagents);
@@ -242,7 +241,8 @@ public class LocalReviewer {
                     .filter(session -> OpenCodeReviewConfig.REVIEWER.equals(session.getAgent()))
                     .map(SessionUsage::getSessionId)
                     .toList();
-            failed = ReviewSettlement.reviewers(reviewerIds.stream().map(reviewerId -> session(sessions, answers, reviewerId)).toList(), relay.providerCount());
+            failed = ReviewSettlement.reviewers(reviewerIds.stream().map(reviewerId -> session(sessions, answers, reviewerId)).toList(), agents.calledName(AnswerTool.REVIEW.getToolName()),
+                    relay.providerCount());
             if (failed.isPresent()) {
                 return failed.get();
             }
@@ -410,10 +410,6 @@ public class LocalReviewer {
      */
     public static Duration longestReview(RunArgs args) {
         return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(1 + FOLLOW_UPS));
-    }
-    private static ReviewAgents openCode(RunArgs args, String conventionGuidance, ReviewTags tags, boolean navigation, Log log) {
-        return (workTree, model, answers, namingRules) -> OpenCodeSessions.start(
-                args, OpenCodeReviewConfig.build(args, model, answers, conventionGuidance, namingRules, tags, navigation), workTree, log);
     }
     /**
      * The reviews with bugs submitted after the coordinator's answer, which the answer, the one carrier of the review's

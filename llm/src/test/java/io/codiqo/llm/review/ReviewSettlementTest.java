@@ -18,6 +18,9 @@ import org.junit.jupiter.api.Test;
  */
 class ReviewSettlementTest {
     private static final String SESSION = "ses_fork";
+    /** the labelling turn's tool and the reviewers' tool, named as the agents call them */
+    private static final String LABELS = "codiqo_submit_labels";
+    private static final String REVIEW = "codiqo_submit_review";
     private static final String TURN_ERROR = "provider.invalid-output";
     private static final String PROVIDER_ERRORS = "the LLM provider answered 503 once during the review";
     private static final LlmRelay.ProviderCount NONE = LlmRelay.ProviderCount.NONE;
@@ -36,7 +39,7 @@ class ReviewSettlementTest {
         assertEquals(Optional.empty(), turn(ANSWERED, providerError(), ONE_FAILURE));
         assertEquals(Optional.empty(), ReviewSettlement.turn(new ReviewSettlement.Session(SESSION, ANSWERED, () -> {
             throw new IOException("the turn is not read once the session answered");
-        }), AnswerTool.LABELS, NONE, NONE));
+        }), LABELS, NONE, NONE));
     }
     /**
      * An answer Codiqo could not read fails the same way on every later run, so it is the commit's failure whatever the
@@ -120,23 +123,23 @@ class ReviewSettlementTest {
     }
     @Test
     void aCoordinatorThatStartedNoReviewerReviewedNothing() throws Exception {
-        ReviewVerdict.CommitFailure failed = assertInstanceOf(ReviewVerdict.CommitFailure.class, ReviewSettlement.reviewers(List.of(), ONE_FAILURE).orElseThrow());
+        ReviewVerdict.CommitFailure failed = assertInstanceOf(ReviewVerdict.CommitFailure.class, ReviewSettlement.reviewers(List.of(), REVIEW, ONE_FAILURE).orElseThrow());
 
         assertEquals("the coordinator started no reviewer, so nothing of the commit was reviewed", failed.getFailure());
     }
     @Test
     void reviewersThatAllAnsweredSettleNothing() throws Exception {
-        assertEquals(Optional.empty(), ReviewSettlement.reviewers(List.of(reviewer("ses_r1", ANSWERED, providerError()), reviewer("ses_r2", ANSWERED, TurnEnd.Ending.CUT_OFF)), ONE_FAILURE));
+        assertEquals(Optional.empty(), ReviewSettlement.reviewers(List.of(reviewer("ses_r1", ANSWERED, providerError()), reviewer("ses_r2", ANSWERED, TurnEnd.Ending.CUT_OFF)), REVIEW, ONE_FAILURE));
     }
     /** the parallel reviewers share the relay, so a reviewer cut off is decided by the provider's failures over the whole review */
     @Test
     void reviewersCutOffLeaveTheirAreasUnreviewed() throws Exception {
         List<ReviewSettlement.Session> reviewers = List.of(reviewer("ses_r1", ANSWERED, TurnEnd.Ending.STOPPED_ON_ITS_OWN), reviewer("ses_r2", SILENT, TurnEnd.Ending.CUT_OFF));
 
-        ReviewVerdict.ProviderFailure failed = assertInstanceOf(ReviewVerdict.ProviderFailure.class, ReviewSettlement.reviewers(reviewers, ONE_FAILURE).orElseThrow());
+        ReviewVerdict.ProviderFailure failed = assertInstanceOf(ReviewVerdict.ProviderFailure.class, ReviewSettlement.reviewers(reviewers, REVIEW, ONE_FAILURE).orElseThrow());
         assertEquals("1 of 2 reviewer sessions ended without an answer, so their areas went unreviewed: [ses_r2]", failed.getFailure());
 
-        assertInstanceOf(ReviewVerdict.CommitFailure.class, ReviewSettlement.reviewers(reviewers, NONE).orElseThrow());
+        assertInstanceOf(ReviewVerdict.CommitFailure.class, ReviewSettlement.reviewers(reviewers, REVIEW, NONE).orElseThrow());
     }
     /** the halt is reported and the commit reviewed again on resume, whatever order OpenCode lists the reviewers in */
     @Test
@@ -144,9 +147,9 @@ class ReviewSettlementTest {
         ReviewSettlement.Session refused = reviewer("ses_r1", REFUSED, TurnEnd.Ending.STOPPED_ON_ITS_OWN);
         ReviewSettlement.Session providers = reviewer("ses_r2", SILENT, providerError());
 
-        assertInstanceOf(ReviewVerdict.ProviderFailure.class, ReviewSettlement.reviewers(List.of(refused, providers), NONE).orElseThrow());
-        assertInstanceOf(ReviewVerdict.ProviderFailure.class, ReviewSettlement.reviewers(List.of(providers, refused), NONE).orElseThrow());
-        assertInstanceOf(ReviewVerdict.CommitFailure.class, ReviewSettlement.reviewers(List.of(refused, reviewer("ses_r3", UNREADABLE, providerError())), ONE_FAILURE).orElseThrow());
+        assertInstanceOf(ReviewVerdict.ProviderFailure.class, ReviewSettlement.reviewers(List.of(refused, providers), REVIEW, NONE).orElseThrow());
+        assertInstanceOf(ReviewVerdict.ProviderFailure.class, ReviewSettlement.reviewers(List.of(providers, refused), REVIEW, NONE).orElseThrow());
+        assertInstanceOf(ReviewVerdict.CommitFailure.class, ReviewSettlement.reviewers(List.of(refused, reviewer("ses_r3", UNREADABLE, providerError())), REVIEW, ONE_FAILURE).orElseThrow());
     }
     /** only the coordinator's answer carries bugs, so a review with bugs submitted after it would lose them without a word */
     @Test
@@ -175,10 +178,10 @@ class ReviewSettlementTest {
     }
     /** a labelling turn that ended as given, with the relay counting the given failures from before the turn to after it */
     private static Optional<ReviewVerdict> turn(ReviewAnswers.AnswerState answer, TurnEnd end, LlmRelay.ProviderCount after) throws IOException {
-        return ReviewSettlement.turn(new ReviewSettlement.Session(SESSION, answer, () -> end), AnswerTool.LABELS, NONE, after);
+        return ReviewSettlement.turn(new ReviewSettlement.Session(SESSION, answer, () -> end), LABELS, NONE, after);
     }
     private static ReviewVerdict cutOff(LlmRelay.ProviderCount before, LlmRelay.ProviderCount after) throws IOException {
-        return ReviewSettlement.turn(new ReviewSettlement.Session(SESSION, SILENT, () -> TurnEnd.Ending.CUT_OFF), AnswerTool.LABELS, before, after).orElseThrow();
+        return ReviewSettlement.turn(new ReviewSettlement.Session(SESSION, SILENT, () -> TurnEnd.Ending.CUT_OFF), LABELS, before, after).orElseThrow();
     }
     private static ReviewSettlement.Session reviewer(String id, ReviewAnswers.AnswerState answer, TurnEnd end) {
         return new ReviewSettlement.Session(id, answer, () -> end);

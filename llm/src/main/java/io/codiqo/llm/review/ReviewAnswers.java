@@ -1,7 +1,6 @@
 package io.codiqo.llm.review;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -10,71 +9,54 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.function.FailableFunction;
 import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.lang3.time.StopWatch;
 
-import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Queues;
 import com.google.common.collect.Sets;
-import com.sun.net.httpserver.HttpExchange;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.review.CodeNavigation;
-import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.HttpHeaderValues;
-import io.netty.handler.codec.http.HttpMethod;
-import io.netty.handler.codec.http.HttpResponseStatus;
 import lombok.Value;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The loop back MCP server the review's agents give their answers to, one {@link AnswerTool} per answer. Each answer is
- * read and checked as it is submitted, by the {@link AnswerKind} the review registered for it, and a refused answer is answered
- * with what is wrong, so the agent corrects it within the same turn instead of the review failing after it. An agent
- * gets {@link RunArgs#getReviewAnswerAttempts()} refused calls; after that its answer stays refused and the review
- * fails for it.
+ * The review's tools, one {@link AnswerTool} per answer, as the agents call them through their runtime's transport
+ * ({@link OpenCodeAnswerServer} for OpenCode). Each answer is read and checked as it is submitted, by the
+ * {@link AnswerKind} the review registered for it, and a refused answer is answered with what is wrong, so the agent
+ * corrects it within the same turn instead of the review failing after it. An agent gets
+ * {@link RunArgs#getReviewAnswerAttempts()} refused calls; after that its answer stays refused and the review fails for
+ * it.
  *
  * <p>
- * OpenCode 2.1 names the calling session in every call's {@code _meta} ({@link #SESSION_META}, checked on 2.1.1 and
- * 2.1.2), which is how an answer is matched to the session that was asked for it: a reviewer's session exists only once
- * the coordinator started it, so any session may answer with a tool registered through {@link #expectFromAnySession}.
- * Only what OpenCode sends is served: JSON-RPC requests over POST, each answered with JSON, never an event stream.
+ * Every call names the session that made it, which is how an answer is matched to the session that was asked for it: a
+ * reviewer's session exists only once the coordinator started it, so any session may answer with a tool registered
+ * through {@link #expectFromAnySession}. What the agents read names each tool as their runtime does, which the review
+ * is built with.
  */
-public final class ReviewAnswers implements AutoCloseable {
-    /** the server's name in OpenCode's configuration, which OpenCode puts in front of every tool name it offers */
-    public static final String SERVER = "codiqo";
-    public static final String PATH = "/mcp";
+public final class ReviewAnswers {
     /** the tool the coordinator reads its reviewers' reviews with: a subagent's reply text is only the end of its turn */
     public static final String REVIEWS_TOOL = "reviewer_reports";
     /** the argument of {@link #REVIEWS_TOOL} that asks for the reviewers' unit labels instead of their findings */
     public static final String LABELS_ARGUMENT = "unitLabels";
 
-    /** where OpenCode 2.1 names the calling session of an MCP call, the one a scripted agent of a test names too */
-    @VisibleForTesting
-    public static final String SESSION_META = "ai.opencode/sessionID";
-
-    private static final String DEFAULT_PROTOCOL = "2025-06-18";
-    private static final String JSONRPC_VERSION = "2.0";
-    private static final int PARSE_ERROR = -32700;
-    private static final int METHOD_NOT_FOUND = -32601;
-    private static final int INVALID_PARAMS = -32602;
     private static final String STOPPING = "Refused: the review is being stopped. End your turn.";
     private static final String READ_FAILED = "Your answer could not be read because of an error on Codiqo's side, so the review fails. End your turn.";
 
-    private final LoopbackServer loopback;
     private final int attempts;
     private final JsonMapper mapper = JsonMapper.builder().build();
     private final Map<String, Slot<?>> slots = Maps.newConcurrentMap();
@@ -84,7 +66,7 @@ public final class ReviewAnswers implements AutoCloseable {
     /** how many reviews each session had read when it last called {@link #REVIEWS_TOOL} for the findings */
     private final Map<String, Integer> reviewsRead = Maps.newConcurrentMap();
     /**
-     * Set when a call named no session: the OpenCode in use does not say who calls, so no answer can be matched to its
+     * Set when a call named no session: the agents' runtime does not say who calls, so no answer can be matched to its
      * session and every review would be paid for in full and then fail on a missing answer.
      */
     private final AtomicReference<String> unmatchable = new AtomicReference<>();
@@ -104,17 +86,52 @@ public final class ReviewAnswers implements AutoCloseable {
     private final Duration reviewTimeout;
     /** the language's answers about the code the {@link NavigationTool}s ask, when the review has them */
     private final Optional<CodeNavigation> navigation;
+    /** the name the agents call a tool by, from the tool's own name ({@link ReviewAgents#calledName}) */
+    private final UnaryOperator<String> naming;
     private final Log log;
 
-    private ReviewAnswers(LoopbackServer loopback, RunArgs args, Optional<CodeNavigation> navigation, Log log) {
-        this.loopback = Objects.requireNonNull(loopback);
+    /**
+     * @param navigation answers the {@link NavigationTool}s, which are listed only when it is given
+     * @param naming the name the agents call a tool by, from the tool's own name ({@link ReviewAgents#calledName})
+     */
+    public ReviewAnswers(RunArgs args, Optional<CodeNavigation> navigation, UnaryOperator<String> naming, Log log) {
         this.navigation = Objects.requireNonNull(navigation);
+        this.naming = Objects.requireNonNull(naming);
         this.attempts = Math.max(1, args.getReviewAnswerAttempts());
         this.reviewTimeout = args.getReviewTimeout();
         this.log = Objects.requireNonNull(log);
     }
-    public Endpoint endpoint() {
-        return new Endpoint(RunArgs.loopbackUrl(loopback.getPort()).encodedPath(PATH).build().toString(), loopback.getSecret());
+    /**
+     * Every tool the agents may call, by its own name, in the order a runtime offers them: the answer tools, the
+     * reviews, and the {@link NavigationTool}s when the review has a navigation.
+     */
+    public List<ListedTool> tools() {
+        List<ListedTool> toReturn = Lists.newArrayList();
+        for (AnswerTool tool : AnswerTool.values()) {
+            toReturn.add(new ListedTool(tool.getToolName(), tool.getDescription(), tool.inputSchema()));
+        }
+
+        ObjectNode reports = mapper.createObjectNode().put("type", "object");
+        reports.putObject("properties").putObject(LABELS_ARGUMENT).put("type", "boolean");
+        toReturn.add(new ListedTool(REVIEWS_TOOL, "Returns every review your subagents submitted, each with its subagent's sessionID, in the order they arrived: their findings, "
+                + "observations and notChecked, which are here only. With unitLabels true it returns only their unitLabels instead.", reports));
+
+        if (navigation.isPresent()) {
+            for (NavigationTool tool : NavigationTool.values()) {
+                toReturn.add(new ListedTool(tool.getToolName(), tool.getDescription(), NavigationTool.inputSchema()));
+            }
+        }
+        return toReturn;
+    }
+    /**
+     * What one call of a listed tool gets back. A call that names no session is refused, and no answer of the review
+     * can be read after it ({@link #state}): without the session, none can be matched to the session that was asked.
+     *
+     * @param caller the session that made the call, as the agents' runtime names it
+     * @param tool the tool's own name, one {@link #tools} lists
+     */
+    public Reply call(Optional<String> caller, String tool, JsonNode arguments) {
+        return caller.map(sessionId -> answer(sessionId, tool, arguments)).orElseGet(() -> unmatched(tool));
     }
     /** asks the session for an answer of the kind, read through its tool as each call arrives */
     public <T> void expect(String sessionId, AnswerKind<T> kind) {
@@ -168,11 +185,13 @@ public final class ReviewAnswers implements AutoCloseable {
                 .map(read -> reviews.stream().skip(read).map(Pair::getLeft).toList())
                 .orElse(List.of());
     }
-    /** what one call of a tool gets back, as {@code tools/call} answers it once the calling session is known */
-    @VisibleForTesting
-    public ObjectNode answerCall(String sessionId, String toolName, JsonNode arguments) {
+    private Reply answer(String sessionId, String toolName, JsonNode arguments) {
         if (REVIEWS_TOOL.equals(toolName)) {
             return reviewsFor(sessionId, arguments.path(LABELS_ARGUMENT).asBoolean(false));
+        }
+        Optional<NavigationTool> asked = NavigationTool.byToolName(toolName).filter(_ -> navigation.isPresent());
+        if (asked.isPresent()) {
+            return navigate(sessionId, asked.get(), arguments);
         }
 
         AnswerTool tool = AnswerTool.byToolName(toolName).orElseThrow(() -> new IllegalArgumentException("unknown tool " + toolName));
@@ -181,23 +200,25 @@ public final class ReviewAnswers implements AutoCloseable {
             slot = slots.computeIfAbsent(sessionId, _ -> new Slot<>(anySession.get(tool)));
         }
         if (Objects.isNull(slot)) {
-            return toolResult("Refused: nobody asked this session for " + tool.getOpenCodeName() + "; carry on with what you were asked.", true);
+            return Reply.error("Refused: nobody asked this session for " + calledName(tool) + "; carry on with what you were asked.");
         }
         /**
-         * Asked of OpenCode before the slot is locked, a slow answer holding up none of its other calls, and only while
-         * the slot still takes an answer: one already accepted or out of attempts says so instead.
+         * Asked of the agents' runtime before the slot is locked, a slow answer holding up none of its other calls, and
+         * only while the slot still takes an answer: one already accepted or out of attempts says so instead.
          */
         if (BooleanUtils.and(new boolean[] { tool == AnswerTool.ANSWER, slot.tool == AnswerTool.ANSWER, slot.isOpen() })) {
-            Optional<ObjectNode> refused = awaitReviewers(sessionId, slot);
+            Optional<Reply> refused = awaitReviewers(sessionId, slot);
             if (refused.isPresent()) {
                 return refused.get();
             }
         }
         return slot.submit(sessionId, tool, arguments);
     }
-    @Override
-    public void close() {
-        loopback.close();
+    private Reply unmatched(String toolName) {
+        String failure = "a call to " + naming.apply(toolName) + " named no calling session, so no answer can be matched to its session";
+        unmatchable.compareAndSet(null, failure);
+        log.error("review answers: %s", failure);
+        return Reply.error("Refused: " + failure + ". End your turn.");
     }
     /**
      * Holds the coordinator's answer while a sub-agent it started still runs without having submitted a review: only the
@@ -208,18 +229,18 @@ public final class ReviewAnswers implements AutoCloseable {
      * submitted is not waited for: its closing sentence adds nothing. Two refusals here do not count against the answer's
      * attempts: running out of the review timeout, and OpenCode unable to say which sub-agents run, Codiqo's failure if no
      * later answer is taken ({@link #reviewerCountFailure}). The review timeout is counted from when the answer was asked
-     * for, just before the coordinator was prompted, so the hold never outlives the coordinator's turn. An interrupt, as
-     * {@link #close} sends, is the review being stopped, never a failed count. It runs on the call's own thread and holds
-     * no slot's lock.
+     * for, just before the coordinator was prompted, so the hold never outlives the coordinator's turn. An interrupt, as a
+     * transport that stops sends its calls ({@link OpenCodeAnswerServer#close}), is the review being stopped, never a
+     * failed count. It runs on the call's own thread and holds no slot's lock.
      */
-    private Optional<ObjectNode> awaitReviewers(String sessionId, Slot<?> slot) {
+    private Optional<Reply> awaitReviewers(String sessionId, Slot<?> slot) {
         reviewerCountFailures.remove(sessionId);
         try {
             Set<String> waitingFor = stillReviewing(sessionId);
             while (CollectionUtils.isNotEmpty(waitingFor)) {
                 if (slot.asked.getDuration().compareTo(reviewTimeout) >= 0) {
-                    return Optional.of(toolResult("Refused: your subagents " + waitingFor + " are still reviewing after " + reviewTimeout
-                            + ". Call " + slot.tool.getOpenCodeName() + " again with your whole answer.", true));
+                    return Optional.of(Reply.error("Refused: your subagents " + waitingFor + " are still reviewing after " + reviewTimeout
+                            + ". Call " + calledName(slot.tool) + " again with your whole answer."));
                 }
                 Thread.sleep(RunArgs.REVIEW_HOLD_POLL);
                 waitingFor = stillReviewing(sessionId);
@@ -227,15 +248,15 @@ public final class ReviewAnswers implements AutoCloseable {
             return Optional.empty();
         } catch (IOException err) {
             if (Thread.currentThread().isInterrupted()) {
-                return Optional.of(toolResult(STOPPING, true));
+                return Optional.of(Reply.error(STOPPING));
             }
             reviewerCountFailures.put(sessionId, err);
             log.warn("review answers: could not tell whether the subagents of %s are still reviewing, so its answer was turned away: %s", sessionId, err.getMessage());
-            return Optional.of(toolResult("Refused: whether your subagents are still reviewing could not be checked. Call " + slot.tool.getOpenCodeName()
-                    + " again with your whole answer.", true));
+            return Optional.of(Reply.error("Refused: whether your subagents are still reviewing could not be checked. Call " + calledName(slot.tool)
+                    + " again with your whole answer."));
         } catch (InterruptedException err) {
             Thread.currentThread().interrupt();
-            return Optional.of(toolResult(STOPPING, true));
+            return Optional.of(Reply.error(STOPPING));
         }
     }
     /** the session's sub-agents still running that have not submitted a review: those an answer has to wait for */
@@ -244,110 +265,21 @@ public final class ReviewAnswers implements AutoCloseable {
                 .filter(child -> Optional.ofNullable(slots.get(child)).filter(Slot::hasAnswer).isEmpty())
                 .collect(Collectors.toCollection(Sets::newTreeSet));
     }
-    private void serve(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            if (loopback.isAuthorized(exchange)) {
-                if (HttpMethod.POST.name().equals(exchange.getRequestMethod())) {
-                    if (PATH.equals(exchange.getRequestURI().getRawPath())) {
-                        answer(exchange);
-                    } else {
-                        respond(exchange, HttpResponseStatus.NOT_FOUND.code(), null);
-                    }
-                } else {
-                    /** the event stream a GET would open carries nothing here, and the MCP transport answers it with 405 */
-                    exchange.getResponseHeaders().set(HttpHeaderNames.ALLOW.toString(), HttpMethod.POST.name());
-                    respond(exchange, HttpResponseStatus.METHOD_NOT_ALLOWED.code(), null);
-                }
-            } else {
-                respond(exchange, HttpResponseStatus.UNAUTHORIZED.code(), null);
-            }
-        }
-    }
-    private void answer(HttpExchange exchange) throws IOException {
-        JsonNode request;
-        try {
-            request = mapper.readTree(exchange.getRequestBody());
-        } catch (JacksonException err) {
-            respond(exchange, HttpResponseStatus.BAD_REQUEST.code(), error(mapper.nullNode(), PARSE_ERROR, "not a JSON-RPC message: " + err.getOriginalMessage()));
-            return;
-        }
-        if (request.has("id")) {
-            respond(exchange, HttpResponseStatus.OK.code(), response(request));
-        } else {
-            /** a notification ("notifications/initialized") or a response, neither of which is answered */
-            respond(exchange, HttpResponseStatus.ACCEPTED.code(), null);
-        }
-    }
-    private ObjectNode response(JsonNode request) {
-        JsonNode id = request.get("id");
-        JsonNode params = request.path("params");
-        String method = request.path("method").asString();
-        return switch (method) {
-            case "initialize" -> result(id, initialized(params));
-            case "ping" -> result(id, mapper.createObjectNode());
-            case "tools/list" -> result(id, tools());
-            case "tools/call" -> call(id, params);
-            default -> error(id, METHOD_NOT_FOUND, "unknown method " + method);
-        };
-    }
-    private ObjectNode initialized(JsonNode params) {
-        ObjectNode toReturn = mapper.createObjectNode();
-        toReturn.put("protocolVersion", StringUtils.defaultIfBlank(params.path("protocolVersion").asString(), DEFAULT_PROTOCOL));
-        toReturn.putObject("capabilities").putObject("tools").put("listChanged", false);
-        toReturn.putObject("serverInfo").put("name", SERVER).put("version", "1");
-        return toReturn;
-    }
-    private ObjectNode tools() {
-        ObjectNode toReturn = mapper.createObjectNode();
-        ArrayNode tools = toReturn.putArray("tools");
-        for (AnswerTool tool : AnswerTool.values()) {
-            ObjectNode listed = tools.addObject().put("name", tool.getToolName()).put("description", tool.getDescription());
-            listed.set("inputSchema", tool.inputSchema());
-        }
-        ObjectNode reports = tools.addObject()
-                .put("name", REVIEWS_TOOL)
-                .put("description", "Returns every review your subagents submitted, each with its subagent's sessionID, in the order they arrived: their findings, "
-                        + "observations and notChecked, which are here only. With unitLabels true it returns only their unitLabels instead.");
-        ObjectNode schema = reports.putObject("inputSchema").put("type", "object");
-        schema.putObject("properties").putObject(LABELS_ARGUMENT).put("type", "boolean");
-
-        if (navigation.isPresent()) {
-            for (NavigationTool tool : NavigationTool.values()) {
-                tools.addObject().put("name", tool.getToolName()).put("description", tool.getDescription()).set("inputSchema", NavigationTool.inputSchema());
-            }
-        }
-        return toReturn;
-    }
-    private ObjectNode call(JsonNode id, JsonNode params) {
-        String name = params.path("name").asString();
-        String sessionId = params.path("_meta").path(SESSION_META).asString();
-        if (StringUtils.isBlank(sessionId)) {
-            String failure = "OpenCode named no calling session in _meta[" + SESSION_META + "] of a call to " + name + ", so no answer can be matched to its session";
-            unmatchable.compareAndSet(null, failure);
-            log.error("review answers: %s", failure);
-            return error(id, INVALID_PARAMS, failure);
-        }
-        if (BooleanUtils.or(new boolean[] { REVIEWS_TOOL.equals(name), AnswerTool.byToolName(name).isPresent() })) {
-            return result(id, answerCall(sessionId, name, params.path("arguments")));
-        }
-        Optional<NavigationTool> asked = NavigationTool.byToolName(name).filter(_ -> navigation.isPresent());
-        if (asked.isPresent()) {
-            return result(id, navigate(sessionId, asked.get(), params.path("arguments")));
-        }
-        return error(id, INVALID_PARAMS, "unknown tool " + name);
+    private String calledName(AnswerTool tool) {
+        return naming.apply(tool.getToolName());
     }
     /**
      * A question about the code, answered from the language's model of it. Every failure is answered as the tool's error,
      * which the agent reads, and never fails the review: the agent's shell still answers the same question by text.
      */
-    private ObjectNode navigate(String sessionId, NavigationTool tool, JsonNode arguments) {
+    private Reply navigate(String sessionId, NavigationTool tool, JsonNode arguments) {
         try {
-            return toolResult(tool.answer(navigation.get(), arguments), false);
+            return Reply.ok(tool.answer(navigation.get(), arguments));
         } catch (IllegalArgumentException err) {
-            return toolResult(err.getMessage(), true);
+            return Reply.error(err.getMessage());
         } catch (IOException | RuntimeException err) {
             log.warn("review answers: %s of %s could not answer %s: %s", tool.getToolName(), sessionId, arguments, err.getMessage());
-            return toolResult("No answer: " + err.getMessage() + ". Use grep or read the files instead.", true);
+            return Reply.error("No answer: " + err.getMessage() + ". Use grep or read the files instead.");
         }
     }
     /**
@@ -356,7 +288,7 @@ public final class ReviewAnswers implements AutoCloseable {
      * for: OpenCode cuts a tool's output at 51,200 bytes by default, and the five reviews of one production commit were
      * 36,000 characters, 21,000 of them labels.
      */
-    private ObjectNode reviewsFor(String sessionId, boolean labels) {
+    private Reply reviewsFor(String sessionId, boolean labels) {
         ArrayNode submitted = mapper.createArrayNode();
         for (Pair<String, JsonNode> review : reviews) {
             ObjectNode entry = submitted.addObject().put("sessionID", review.getLeft());
@@ -368,54 +300,10 @@ public final class ReviewAnswers implements AutoCloseable {
             }
         }
         if (labels) {
-            return toolResult(submitted.toString(), false);
+            return Reply.ok(submitted.toString());
         }
         reviewsRead.put(sessionId, submitted.size());
-        return toolResult(submitted.toString(), false);
-    }
-    private ObjectNode toolResult(String text, boolean isError) {
-        ObjectNode toReturn = mapper.createObjectNode();
-        toReturn.putArray("content").addObject().put("type", "text").put("text", text);
-        toReturn.put("isError", isError);
-        return toReturn;
-    }
-    private ObjectNode result(JsonNode id, JsonNode result) {
-        ObjectNode toReturn = mapper.createObjectNode().put("jsonrpc", JSONRPC_VERSION);
-        toReturn.set("id", id);
-        toReturn.set("result", result);
-        return toReturn;
-    }
-    private ObjectNode error(JsonNode id, int code, String message) {
-        ObjectNode toReturn = mapper.createObjectNode().put("jsonrpc", JSONRPC_VERSION);
-        toReturn.set("id", id);
-        toReturn.putObject("error").put("code", code).put("message", message);
-        return toReturn;
-    }
-    private void respond(HttpExchange exchange, int status, JsonNode body) throws IOException {
-        if (Objects.isNull(body)) {
-            exchange.sendResponseHeaders(status, -1);
-            return;
-        }
-        byte[] bytes = mapper.writeValueAsBytes(body);
-        exchange.getResponseHeaders().set(HttpHeaderNames.CONTENT_TYPE.toString(), HttpHeaderValues.APPLICATION_JSON.toString());
-        exchange.sendResponseHeaders(status, bytes.length);
-        try (OutputStream out = exchange.getResponseBody()) {
-            out.write(bytes);
-        }
-    }
-    /** the name an agent calls a tool of this server by: OpenCode puts the server's name in front of every tool name it offers */
-    public static String openCodeName(String toolName) {
-        return SERVER + "_" + toolName;
-    }
-    public static ReviewAnswers start(RunArgs args, Log log) throws IOException {
-        return start(args, Optional.empty(), log);
-    }
-    /** @param navigation answers the {@link NavigationTool}s, which are listed only when it is given */
-    public static ReviewAnswers start(RunArgs args, Optional<CodeNavigation> navigation, Log log) throws IOException {
-        LoopbackServer loopback = LoopbackServer.create();
-        ReviewAnswers toReturn = new ReviewAnswers(loopback, args, navigation, log);
-        loopback.serve(PATH, toReturn::serve);
-        return toReturn;
+        return Reply.ok(submitted.toString());
     }
     /** an answer its {@link AnswerKind} cannot take, with what is wrong with it in words the agent can act on */
     public static final class RefusedAnswerException extends RuntimeException {
@@ -426,15 +314,37 @@ public final class ReviewAnswers implements AutoCloseable {
         }
     }
 
-    /** where the agents reach the answers: the URL OpenCode is configured with and the secret it presents */
-    public static final class Endpoint extends ImmutablePair<String, String> {
-        public Endpoint(String url, String secret) {
-            super(url, secret);
+    /** what a call gets back: the text the agent reads, and whether the call failed */
+    public static final class Reply extends ImmutablePair<String, Boolean> {
+        private Reply(String text, boolean error) {
+            super(text, error);
         }
-        public String getUrl() {
+        public String getText() {
             return getLeft();
         }
-        public String getSecret() {
+        public boolean isError() {
+            return getRight();
+        }
+        public static Reply ok(String text) {
+            return new Reply(text, false);
+        }
+        public static Reply error(String text) {
+            return new Reply(text, true);
+        }
+    }
+
+    /** a tool the agents may call: its own name, the description they read and the schema of its arguments */
+    public static final class ListedTool extends ImmutableTriple<String, String, ObjectNode> {
+        public ListedTool(String name, String description, ObjectNode inputSchema) {
+            super(name, description, inputSchema);
+        }
+        public String getName() {
+            return getLeft();
+        }
+        public String getDescription() {
+            return getMiddle();
+        }
+        public ObjectNode getInputSchema() {
             return getRight();
         }
     }
@@ -497,24 +407,24 @@ public final class ReviewAnswers implements AutoCloseable {
          * shape. A fork carries the coordinator's prompt, which names the coordinator's tool, and the coordinator is
          * allowed the forks' tools, so either can be called by mistake.
          */
-        private synchronized ObjectNode submit(String sessionId, AnswerTool called, JsonNode arguments) {
+        private synchronized Reply submit(String sessionId, AnswerTool called, JsonNode arguments) {
             if (Objects.nonNull(failure)) {
-                return toolResult(READ_FAILED, true);
+                return Reply.error(READ_FAILED);
             }
             if (Objects.nonNull(accepted)) {
-                log.warn("review answers: session %s called %s again after its answer was accepted; the first answer stands", sessionId, called.getOpenCodeName());
-                return toolResult("Your answer was already accepted and is final; this call changed nothing. End your turn.", false);
+                log.warn("review answers: session %s called %s again after its answer was accepted; the first answer stands", sessionId, calledName(called));
+                return Reply.ok("Your answer was already accepted and is final; this call changed nothing. End your turn.");
             }
             if (refused >= attempts) {
-                return toolResult("Your answer was refused " + refused + " times, so no further call is read and the review fails. End your turn.", true);
+                return Reply.error("Your answer was refused " + refused + " times, so no further call is read and the review fails. End your turn.");
             }
             if (called != tool) {
-                return toolResult("Refused: this turn is answered with " + tool.getOpenCodeName() + ", not " + called.getOpenCodeName() + "; call "
-                        + tool.getOpenCodeName() + " with your answer.", true);
+                return Reply.error("Refused: this turn is answered with " + calledName(tool) + ", not " + calledName(called) + "; call "
+                        + calledName(tool) + " with your answer.");
             }
             if (BooleanUtils.and(new boolean[] { tool == AnswerTool.ANSWER, reviews.size() > reviewsRead.getOrDefault(sessionId, 0) })) {
-                return toolResult("Refused: your subagents submitted reviews you have not read. Call " + openCodeName(REVIEWS_TOOL)
-                        + ", merge the findings it returns, then call " + tool.getOpenCodeName() + " again.", true);
+                return Reply.error("Refused: your subagents submitted reviews you have not read. Call " + naming.apply(REVIEWS_TOOL)
+                        + ", merge the findings it returns, then call " + calledName(tool) + " again.");
             }
             if (arguments.isObject()) {
                 return read(sessionId, arguments);
@@ -529,7 +439,7 @@ public final class ReviewAnswers implements AutoCloseable {
         private synchronized boolean hasAnswer() {
             return Objects.nonNull(accepted);
         }
-        private ObjectNode read(String sessionId, JsonNode arguments) {
+        private Reply read(String sessionId, JsonNode arguments) {
             try {
                 accepted = new Accepted<>(kind.read(arguments), arguments.toString());
             } catch (RefusedAnswerException err) {
@@ -537,8 +447,8 @@ public final class ReviewAnswers implements AutoCloseable {
             } catch (RuntimeException err) {
                 /** a read that failed on its own is no fault of the answer: the review fails with this error, never the agent */
                 failure = err;
-                log.error("review answers: reading the %s answer of session %s failed: %s", tool.getOpenCodeName(), sessionId, err);
-                return toolResult(READ_FAILED, true);
+                log.error("review answers: reading the %s answer of session %s failed: %s", calledName(tool), sessionId, err);
+                return Reply.error(READ_FAILED);
             }
             if (tool == AnswerTool.REVIEW) {
                 reviews.add(Pair.of(sessionId, arguments));
@@ -546,16 +456,16 @@ public final class ReviewAnswers implements AutoCloseable {
             if (tool == AnswerTool.ANSWER) {
                 readAtAnswer.put(sessionId, reviewsRead.getOrDefault(sessionId, 0));
             }
-            return toolResult("Accepted; your answer is final. End your turn with one short sentence.", false);
+            return Reply.ok("Accepted; your answer is final. End your turn with one short sentence.");
         }
-        private ObjectNode refuse(String sessionId, String problems) {
+        private Reply refuse(String sessionId, String problems) {
             refused++;
             lastRefusal = problems;
-            log.warn("review answers: refused the %s answer of session %s (%d of %d): %s", tool.getOpenCodeName(), sessionId, refused, attempts, problems);
+            log.warn("review answers: refused the %s answer of session %s (%d of %d): %s", calledName(tool), sessionId, refused, attempts, problems);
             String next = refused < attempts
-                    ? " Correct exactly that and call " + tool.getOpenCodeName() + " again with your whole answer."
+                    ? " Correct exactly that and call " + calledName(tool) + " again with your whole answer."
                     : " That was the last call read: the review fails. End your turn.";
-            return toolResult("Refused: " + problems + "." + next, true);
+            return Reply.error("Refused: " + problems + "." + next);
         }
         private synchronized Optional<Accepted<T>> accepted() {
             return Optional.ofNullable(accepted);
@@ -563,7 +473,7 @@ public final class ReviewAnswers implements AutoCloseable {
         /** a refusal counts only while no call was accepted: an answer accepted in the end is no refused one */
         private synchronized AnswerState state(Optional<IllegalStateException> unmatched, Optional<IOException> countFailure) {
             Optional<IllegalStateException> unreadable = unmatched.or(() -> Optional.ofNullable(failure)
-                    .map(err -> new IllegalStateException("reading the " + tool.getOpenCodeName() + " answer failed", err)));
+                    .map(err -> new IllegalStateException("reading the " + calledName(tool) + " answer failed", err)));
             if (Objects.nonNull(accepted)) {
                 return new AnswerState(true, unreadable, Optional.empty(), countFailure);
             }

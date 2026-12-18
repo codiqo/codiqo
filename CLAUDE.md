@@ -1834,11 +1834,14 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   string of the trace first (the Action's rules: the variables it names, variables named like secrets, raw and
   Base64). The server keeps it 90 days and shows it only to those who may act on the commit.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
-  `ReviewAgents` starts from the relay, the answer server and the naming rules: OpenCode's adapter, `OpenCodeSessions`,
-  reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`), whether a turn ran
-  out of time and which part of a message is a tool's output, and
-  `LocalReviewTest` runs whole reviews with scripted agents (`ScriptedAgents`) through the real answer server and relay.
-  A new OpenCode record format is read in the adapter, never in the review.
+  `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
+  `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),
+  whether a turn ran out of time and which part of a message is a tool's output, and `OpenCodeAnswerServer` speaks MCP
+  to OpenCode: its JSON-RPC, its secret, the session a call's `_meta` names and the `codiqo_` prefix of every tool name
+  (`ReviewAgents.calledName`, which every refusal and failed review names a tool by). `LocalReviewTest` runs whole
+  reviews with scripted agents (`ScriptedAgents`), which call `ReviewAnswers` directly by names of their own, through
+  the review's real answers and relay. A new OpenCode record format or MCP detail is read in the adapter, never in the
+  review.
 - **The review knows no language.** What it needs from one comes from that language's module through
   `io.codiqo.api.review.ReviewLanguage` (`JavaReviewLanguage` in lang-java, listed by
   `DefaultLanguageProcessors.reviewLanguages()`): the rule telling reviewers how to write a unit's signature (the
@@ -1866,8 +1869,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   entry of it. Asked "for each of architectureImpact, …: {score, rationale, qualityGateMet}" without the wrapper,
   GLM-5.3 wrote a list in 2 of 48 reviews (once of single-key objects, once of nameless score objects whose dimension
   cannot be known), and each failed the read.
-- **Every answer is a tool call** (`AnswerTool`), served by `ReviewAnswers`, a loopback MCP server beside `LlmRelay`
-  (both are a `LoopbackServer`, each with a secret of its own): `codiqo_submit_review` (reviewers),
+- **Every answer is a tool call** (`AnswerTool`), taken by `ReviewAnswers`, which OpenCode reaches through
+  `OpenCodeAnswerServer`, a loopback MCP server beside `LlmRelay` (both are a `LoopbackServer`, each with a secret of
+  its own): `codiqo_submit_review` (reviewers),
   `codiqo_submit_answer` (the coordinator), `codiqo_submit_labels` and `codiqo_submit_triage` (the forks). The
   coordinator reads its reviewers' reviews with `codiqo_reviewer_reports`, since the subagent tool hands it only the
   text of a reviewer's last message: each review with its session, and without its `unitLabels`, which come only with

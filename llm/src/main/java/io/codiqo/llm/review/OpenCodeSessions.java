@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -298,25 +299,35 @@ public class OpenCodeSessions implements ReviewSessions {
         return TurnEnd.Ending.CUT_OFF;
     }
     /**
-     * Starts OpenCode for one review of the work tree and waits until it has connected to the answer server: without it
-     * no answer can be given, and every agent would run to its step cap for nothing. Whatever fails before the sessions
-     * are handed over stops the server, whose home holds the configuration with the relay's secret; a failure to stop it
-     * is kept with the failure that stopped it.
+     * Starts the answer server the agents reach the review's tools through, then OpenCode for one review of the work tree,
+     * configured with it, and waits until OpenCode has connected to that server: without it no answer can be given, and
+     * every agent would run to its step cap for nothing. Closing the sessions stops OpenCode, then the answer server.
+     * Whatever fails before the sessions are handed over stops both, OpenCode's home holding the configuration with the
+     * relay's secret; a failure to stop one is kept with the failure that stopped it.
+     *
+     * @param configuration OpenCode's configuration, given where the answer server is reached
      */
-    public static OpenCodeSessions start(RunArgs args, ObjectNode configuration, Path workTree, Log log) throws IOException {
-        OpenCodeServer server = OpenCodeServer.start(args, configuration, workTree, log);
+    public static OpenCodeSessions start(RunArgs args, Function<OpenCodeAnswerServer.Endpoint, ObjectNode> configuration, ReviewAnswers answers, Path workTree, Log log)
+            throws IOException {
+        OpenCodeAnswerServer answerServer = OpenCodeAnswerServer.start(answers, log);
         try {
-            OpenCodeClient client = new OpenCodeClient(server.getUrl(), server.getPassword(), args.getReviewTimeout());
+            OpenCodeServer server = OpenCodeServer.start(args, configuration.apply(answerServer.endpoint()), workTree, log);
             try {
-                client.awaitMcpConnected(ReviewAnswers.SERVER, args.getReviewStartupTimeout());
-                client.within(RunArgs.REVIEW_LOOK_TIMEOUT).requireBackgroundRoutes();
-                return new OpenCodeSessions(client, workTree, args.getReviewTimeout(), server::close, log);
+                OpenCodeClient client = new OpenCodeClient(server.getUrl(), server.getPassword(), args.getReviewTimeout());
+                try {
+                    client.awaitMcpConnected(OpenCodeAnswerServer.SERVER, args.getReviewStartupTimeout());
+                    client.within(RunArgs.REVIEW_LOOK_TIMEOUT).requireBackgroundRoutes();
+                    return new OpenCodeSessions(client, workTree, args.getReviewTimeout(), () -> stop(server, answerServer), log);
+                } catch (Throwable err) {
+                    closeAfter(err, client::close);
+                    throw err;
+                }
             } catch (Throwable err) {
-                closeAfter(err, client::close);
+                closeAfter(err, server::close);
                 throw err;
             }
         } catch (Throwable err) {
-            closeAfter(err, server::close);
+            closeAfter(err, answerServer::close);
             throw err;
         }
     }
@@ -334,6 +345,16 @@ public class OpenCodeSessions implements ReviewSessions {
             client.childUsage(sessionId).stream().map(SessionUsage::getSessionId).filter(active::contains).forEach(toReturn::add);
         }
         return toReturn;
+    }
+    /** OpenCode first, so no agent calls the answer server once it stops */
+    private static void stop(OpenCodeServer server, OpenCodeAnswerServer answers) {
+        try {
+            server.close();
+        } catch (RuntimeException err) {
+            closeAfter(err, answers::close);
+            throw err;
+        }
+        answers.close();
     }
     private static void closeAfter(Throwable failure, Runnable close) {
         try {
