@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Repository;
@@ -77,6 +78,6 @@ class SubmissionAssemblyTest {
         clientInfo.setName("test");
 
         return SubmissionContext.create(
-                args, null, new StubAnalysis(), tempDir, StubAnalysis.LOGS, "group:artifact", "test", clientInfo);
+                args, null, new StubAnalysis(), tempDir, StubAnalysis.LOGS, "group:artifact", "test", clientInfo, List.of());
     }
 }

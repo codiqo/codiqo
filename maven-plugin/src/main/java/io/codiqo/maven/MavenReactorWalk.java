@@ -5,6 +5,7 @@ import static java.util.function.Predicate.not;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -49,7 +50,11 @@ public final class MavenReactorWalk {
     private final MavenSession mavenSession;
     private final Log log;
 
-    public Optional<BuildVerdict.Failed> preFlight(RunArgs args) throws Exception {
+    /**
+     * The root model before the fork, at the offset the compile run starts at (empty when the time machine is off). It
+     * runs before any fork pinned a snapshot, so it resolves through an isolated session of the host's own repository.
+     */
+    public Optional<BuildVerdict.Failed> preFlight(RunArgs args, Optional<Duration> offset) throws Exception {
         File rootPom = new File(args.getGit().getWorkTree(), "pom.xml");
 
         ProjectBuildingRequest request = Maven.buildingRequest(mavenSession);
@@ -67,42 +72,46 @@ public final class MavenReactorWalk {
         if (StringUtils.isNotBlank(args.getCommitId())) {
             request.setResolveDependencies(false);
         }
-        if (Objects.nonNull(args.getTimeMachineTargetOffset())) {
+        if (offset.isPresent()) {
             Maven.isolateRepositorySession(request);
-        }
-        if (Objects.nonNull(args.getLocalRepositoryDir())) {
-            Maven.pinLocalRepository(repositorySystem, request, args.getLocalRepositoryDir());
         }
 
         try {
-            TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, request));
+            TimeMachineSupport.withHostPinning(args, offset, log, () -> projectBuilder.build(rootPom, request));
             return Optional.empty();
         } catch (ProjectBuildingException pbe) {
             return Optional.of(classifyProjectBuildingException(pbe));
         }
     }
-    /** the root model after a compile run that passed, built with the request the module walk then builds on */
-    public MavenProject rootModel(RunArgs args, ProjectBuildingRequest request) throws Exception {
+    /**
+     * the root model after a compile run that passed, built at the offset that compiled with the request the module walk
+     * then builds on
+     */
+    public MavenProject rootModel(RunArgs args, Optional<Duration> offset, ProjectBuildingRequest request) throws Exception {
         File rootPom = new File(args.getGit().getWorkTree(), "pom.xml");
-        return TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(rootPom, request)).getProject();
+        return TimeMachineSupport.withHostPinning(args, offset, log, () -> projectBuilder.build(rootPom, request)).getProject();
     }
+    /**
+     * Every module's model, at the offset that compiled and from the private local repository the compile run pinned its
+     * snapshots in, so the models the language server imports and the analysis reads name the versions the build used.
+     */
     public Optional<BuildVerdict.Failed> buildAndCollectModules(
             MavenProject parent,
             File baseDir,
             ProjectBuildingRequest buildingRequest,
             RunArgs args,
+            Optional<Duration> offset,
+            Optional<File> localRepository,
             Collection<MavenProject> collected) throws Exception {
         ReactorWorkspaceReader reactor = ReactorWorkspaceReader.fromPoms(parent.getFile(), log::warn);
 
         ProjectBuildingRequest reactorRequest = new DefaultProjectBuildingRequest(buildingRequest);
         reactorRequest.setResolveDependencies(false);
         Maven.isolateRepositorySession(reactorRequest);
-        if (Objects.nonNull(args.getLocalRepositoryDir())) {
-            Maven.pinLocalRepository(repositorySystem, reactorRequest, args.getLocalRepositoryDir());
-        }
+        localRepository.ifPresent(repository -> Maven.pinLocalRepository(repositorySystem, reactorRequest, repository));
         Maven.attachReactor(reactorRequest, reactor);
         reactor.add(parent);
-        readReactor(parent, baseDir, reactorRequest, args, reactor, visitedFrom(parent.getFile()));
+        readReactor(parent, baseDir, reactorRequest, args, offset, reactor, visitedFrom(parent.getFile()));
 
         /**
          * One isolated session for the whole walk, each module building on a fresh cache of its own (below). The
@@ -118,13 +127,11 @@ public final class MavenReactorWalk {
          */
         ProjectBuildingRequest walkRequest = new DefaultProjectBuildingRequest(buildingRequest);
         Maven.isolateRepositorySession(walkRequest);
-        if (Objects.nonNull(args.getLocalRepositoryDir())) {
-            Maven.pinLocalRepository(repositorySystem, walkRequest, args.getLocalRepositoryDir());
-        }
+        localRepository.ifPresent(repository -> Maven.pinLocalRepository(repositorySystem, walkRequest, repository));
         Maven.attachReactor(walkRequest, reactor);
 
         List<MavenProject> leaves = Lists.newArrayList();
-        Optional<BuildVerdict.Failed> toReturn = buildAndCollectModules(parent, baseDir, walkRequest, args, reactor, visitedFrom(parent.getFile()), leaves);
+        Optional<BuildVerdict.Failed> toReturn = buildAndCollectModules(parent, baseDir, walkRequest, args, offset, reactor, visitedFrom(parent.getFile()), leaves);
         if (toReturn.isEmpty()) {
             collectLeaves(leaves, collected);
         }
@@ -142,6 +149,7 @@ public final class MavenReactorWalk {
             File baseDir,
             ProjectBuildingRequest walkRequest,
             RunArgs args,
+            Optional<Duration> offset,
             ReactorWorkspaceReader reactor,
             Set<Path> walked,
             Collection<MavenProject> leaves) throws Exception {
@@ -157,7 +165,7 @@ public final class MavenReactorWalk {
                 walked.add(Maven.inRealDirectory(modulePom));
                 ProjectBuildingResult moduleResult;
                 try {
-                    moduleResult = TimeMachineSupport.withHostPinning(args, log, () -> buildModule(modulePom, walkRequest));
+                    moduleResult = TimeMachineSupport.withHostPinning(args, offset, log, () -> buildModule(modulePom, walkRequest));
                 } catch (ProjectBuildingException pbe) {
                     return Optional.of(classifyProjectBuildingException(pbe));
                 }
@@ -171,6 +179,7 @@ public final class MavenReactorWalk {
                             modulePom.getParentFile(),
                             walkRequest,
                             args,
+                            offset,
                             reactor,
                             walked,
                             leaves);
@@ -253,7 +262,7 @@ public final class MavenReactorWalk {
      * the module the fork built, and its siblings would resolve that module from the variant's output directory, which
      * the fork never wrote. A module named by its directory and read later still replaces it, as add() always does.
      */
-    private void readReactor(MavenProject parent, File baseDir, ProjectBuildingRequest request, RunArgs args, ReactorWorkspaceReader reactor, Set<Path> read) throws Exception {
+    private void readReactor(MavenProject parent, File baseDir, ProjectBuildingRequest request, RunArgs args, Optional<Duration> offset, ReactorWorkspaceReader reactor, Set<Path> read) throws Exception {
         for (String moduleName : parent.getModules()) {
             File modulePom = Maven.modulePom(baseDir, moduleName);
             /**
@@ -262,13 +271,13 @@ public final class MavenReactorWalk {
              */
             if (modulePom.isFile() && read.add(Maven.inRealDirectory(modulePom))) {
                 try {
-                    MavenProject module = TimeMachineSupport.withHostPinning(args, log, () -> projectBuilder.build(modulePom, request)).getProject();
+                    MavenProject module = TimeMachineSupport.withHostPinning(args, offset, log, () -> projectBuilder.build(modulePom, request)).getProject();
                     if (Maven.POM_FILE.equals(modulePom.getName())) {
                         reactor.add(module);
                     } else {
                         reactor.addIfAbsent(module);
                     }
-                    readReactor(module, modulePom.getParentFile(), request, args, reactor, read);
+                    readReactor(module, modulePom.getParentFile(), request, args, offset, reactor, read);
                 } catch (ProjectBuildingException err) {
                     log.warn(String.format("reactor module %s not readable, it resolves from the repository: %s", modulePom, err.getMessage()));
                 }

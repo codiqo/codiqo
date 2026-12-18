@@ -1,12 +1,15 @@
 package io.codiqo.submit;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.metrics.DriverScaler;
@@ -30,6 +33,10 @@ public class SubmissionContext {
     private final String projectCode;
     private final String projectName;
     private final ClientInfoModel clientInfo;
+
+    /** the compiler findings (Error Prone) of the runs of the commit's build that passed, attached on added lines */
+    @Builder.Default
+    private final List<CompilerFinding> compilerFindings = Lists.newArrayList();
 
     private final AnalysisSubmissionModel submissionModel;
     private final DependencyRegistryModel dependencyRegistryModel;
@@ -86,7 +93,8 @@ public class SubmissionContext {
             LogFactory logFactory,
             String projectCode,
             String projectName,
-            ClientInfoModel clientInfo) {
+            ClientInfoModel clientInfo,
+            List<CompilerFinding> compilerFindings) {
 
         AnalysisSubmissionModel submissionModel = new AnalysisSubmissionModel();
         DependencyRegistryModel dependencyRegistryModel = new DependencyRegistryModel();
@@ -105,6 +113,7 @@ public class SubmissionContext {
                 .projectCode(projectCode)
                 .projectName(projectName)
                 .clientInfo(clientInfo)
+                .compilerFindings(compilerFindings)
                 .submissionModel(submissionModel)
                 .dependencyRegistryModel(dependencyRegistryModel)
                 .projectModel(projectModel)

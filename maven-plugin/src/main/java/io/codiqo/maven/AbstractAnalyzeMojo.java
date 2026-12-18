@@ -12,7 +12,6 @@ import java.util.Properties;
 import javax.inject.Inject;
 
 import org.apache.commons.collections4.ListUtils;
-import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -367,7 +366,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
                     getLog().warn("failed to close project: " + project.getName(), e);
                 }
             });
-            FileUtils.deleteQuietly(args.getTimeMachineMetaDir());
         }
     }
     protected void doPrepare(RunArgs args) throws Exception {

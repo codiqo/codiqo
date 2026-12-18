@@ -193,7 +193,7 @@ class MetricsAggregatorAggregationTest {
     private static SubmissionContext context(String... moduleIds) {
         SubmissionContext toReturn = SubmissionContext.create(
                 new RunArgs(), index(), new StubAnalysis(), Path.of("."), StubAnalysis.LOGS,
-                "group:artifact", "test", new ClientInfoModel());
+                "group:artifact", "test", new ClientInfoModel(), List.of());
         toReturn.getProjectModel().setModules(Lists.newArrayList(Arrays.stream(moduleIds).map(MetricsAggregatorAggregationTest::module).toList()));
         return toReturn;
     }

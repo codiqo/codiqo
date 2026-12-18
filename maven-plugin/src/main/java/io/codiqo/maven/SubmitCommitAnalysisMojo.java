@@ -126,36 +126,38 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
      */
     @Override
     protected void doExecute(RunArgs args) throws Exception {
-        CommitRun commit = new CommitRun(
-                args,
-                server,
-                MavenCommitBuild.builder()
-                        .args(args)
-                        .fork(new MavenFork(mavenSession, MavenFork.Extensions.resolve(this::resolve, versions, args, getLog()), forkMavenOpts, new DefaultInvoker(), getLog()))
-                        .walk(new MavenReactorWalk(projectBuilder, repositorySystem, mavenSession, getLog()))
-                        .mavenSession(mavenSession)
-                        .project(project)
-                        .jdtSourceExclusions(jdtSourceExclusions)
-                        .log(getLog())
-                        .build(),
-                new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()),
-                new OutputSerializer(preferYaml, new MavenLogFactory(getLog()).getLogger(OutputSerializer.class)),
-                ReviewStarter.LOCAL,
-                LanguageStarter.LOCAL,
-                new MavenLogFactory(getLog()));
-        if (commit.admit().isEmpty()) {
-            if (JGit.isMerge(args.getGit(), args.getCommitId())) {
-                getLog().info(String.format("merge commit %s analyzed via first-parent delta, credited to side-branch author %s",
-                        args.getCommitId(), CommitExclusions.creditedAuthorEmail(args)));
-            }
-            DefaultLanguageProcessors.requireRuntime(args);
-            if (Objects.nonNull(args.getJavaHome())) {
-                Maven.requireForkJdk(args.getJavaHome());
-            }
+        try (MavenFork fork = new MavenFork(mavenSession, MavenFork.Extensions.resolve(this::resolve, versions, args, getLog()), forkMavenOpts, new DefaultInvoker(), getLog())) {
+            CommitRun commit = new CommitRun(
+                    args,
+                    server,
+                    MavenCommitBuild.builder()
+                            .args(args)
+                            .fork(fork)
+                            .walk(new MavenReactorWalk(projectBuilder, repositorySystem, mavenSession, getLog()))
+                            .mavenSession(mavenSession)
+                            .project(project)
+                            .jdtSourceExclusions(jdtSourceExclusions)
+                            .log(getLog())
+                            .build(),
+                    new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()),
+                    new OutputSerializer(preferYaml, new MavenLogFactory(getLog()).getLogger(OutputSerializer.class)),
+                    ReviewStarter.LOCAL,
+                    LanguageStarter.LOCAL,
+                    new MavenLogFactory(getLog()));
+            if (commit.admit().isEmpty()) {
+                if (JGit.isMerge(args.getGit(), args.getCommitId())) {
+                    getLog().info(String.format("merge commit %s analyzed via first-parent delta, credited to side-branch author %s",
+                            args.getCommitId(), CommitExclusions.creditedAuthorEmail(args)));
+                }
+                DefaultLanguageProcessors.requireRuntime(args);
+                if (Objects.nonNull(args.getJavaHome())) {
+                    Maven.requireForkJdk(args.getJavaHome());
+                }
 
-            /** the run fails with the failure; a halt is already recorded, and the clone already removed */
-            if (commit.run() instanceof CommitOutcome.Failed failed) {
-                throw failed.getCause();
+                /** the run fails with the failure; a halt is already recorded, and the clone already removed */
+                if (commit.run() instanceof CommitOutcome.Failed failed) {
+                    throw failed.getCause();
+                }
             }
         }
     }

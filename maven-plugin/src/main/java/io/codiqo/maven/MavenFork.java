@@ -48,6 +48,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.commons.lang3.mutable.MutableObject;
 import org.apache.commons.lang3.time.StopWatch;
+import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.maven.artifact.ArtifactUtils;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -100,7 +101,7 @@ import lombok.Value;
  * the commit's snapshots, and its own deadline, and classifies how it ended.
  */
 @RequiredArgsConstructor
-public final class MavenFork {
+public final class MavenFork implements AutoCloseable {
     /** the environment variable the fork inherits its JVM's options from, without codiqo.forkMavenOpts */
     private static final String MAVEN_OPTS_VARIABLE = "MAVEN_OPTS";
     private static final String CODIQO_GROUP_ID = "io.codiqo";
@@ -154,6 +155,21 @@ public final class MavenFork {
     /** where the test agent in every test JVM of the forked build leaves its record (TestRecords); per build */
     private File testRecordDirectory;
 
+    /** where the build-failure EventSpy writes a failure's structured detail, read before the scraped output; per build */
+    private File buildFailureReportFile;
+
+    /** where the compile-report EventSpy writes the compile run's module results, read for a failed build's compile errors */
+    private File compileReportFile;
+
+    /**
+     * The snapshot pin of the last run, all three set together by a time-machine run and cleared by one that pins
+     * nothing: the private local repository (privateLocalRepository), the settings file that points at it, and the
+     * directory where the time-machine extension records which snapshot timestamp each dependency resolved to.
+     */
+    private File localRepository;
+    private File userSettings;
+    private File metaDir;
+
     /**
      * For a goal that forks the commit's build. Without the agent no module records coverage, so a run that requires it
      * would build, test and review the commit and only then fail at coverage capture. Called before the review starts,
@@ -181,6 +197,19 @@ public final class MavenFork {
      */
     public BuildVerdict test(RunArgs args, boolean timeMachineRequested, Duration offset, Duration timeout, Collection<File> reportDirectories) throws Exception {
         return invoke(args, invocationRequest(args, timeMachineRequested, offset, BuildPhase.TESTS, timeout), BuildPhase.TESTS, timeout, reportDirectories);
+    }
+    /** the snapshot pin the last run built with; empty after a run that pinned nothing */
+    public Optional<SnapshotPin> snapshotPin() {
+        return Optional.ofNullable(localRepository).map(repository -> new SnapshotPin(repository, userSettings, metaDir));
+    }
+    /**
+     * The snapshot metadata directory is deleted with the fork: the commit's project model reads it until the submission
+     * is assembled. The fork's other temporary files are deleted when a later run replaces them or the JVM exits, and the
+     * private local repository stays for the project's next commit.
+     */
+    @Override
+    public void close() {
+        FileUtils.deleteQuietly(metaDir);
     }
     public void warnIfHostTimeMachineMissing() {
         /**
@@ -269,16 +298,15 @@ public final class MavenFork {
 
             File reportFile = File.createTempFile("codiqo-buildfail-", ".log");
             reportFile.deleteOnExit();
-            args.setBuildFailureReportFile(reportFile);
+            buildFailureReportFile = reportFile;
             props.setProperty(BuildFailureConfig.PROP_REPORT_FILE, reportFile.getAbsolutePath());
             if (BuildPhase.COMPILE == phase) {
-                if (Objects.nonNull(args.getCompileReportFile())) {
-                    Files.deleteIfExists(args.getCompileReportFile().toPath());
+                if (Objects.nonNull(compileReportFile)) {
+                    Files.deleteIfExists(compileReportFile.toPath());
                 }
-                File compileReport = File.createTempFile("codiqo-compile-", ".properties");
-                compileReport.deleteOnExit();
-                args.setCompileReportFile(compileReport);
-                props.setProperty(CompileReport.PROP_REPORT_FILE, compileReport.getAbsolutePath());
+                compileReportFile = File.createTempFile("codiqo-compile-", ".properties");
+                compileReportFile.deleteOnExit();
+                props.setProperty(CompileReport.PROP_REPORT_FILE, compileReportFile.getAbsolutePath());
             }
             if (Objects.nonNull(args.getBuildProgressFile())) {
                 props.setProperty(BuildProgressConfig.PROP_PROGRESS_FILE, args.getBuildProgressFile().getAbsolutePath());
@@ -289,9 +317,8 @@ public final class MavenFork {
             extensionClasspath.addAll(extensionJarPaths(extensions.getTimeMachine()));
 
             Instant ts = TimeMachineSupport.resolveCommitTimestamp(args);
-            FileUtils.deleteQuietly(args.getTimeMachineMetaDir());
-            File metaDir = Files.createTempDirectory("codiqo-tm-").toFile();
-            args.setTimeMachineMetaDir(metaDir);
+            FileUtils.deleteQuietly(metaDir);
+            metaDir = Files.createTempDirectory("codiqo-tm-").toFile();
 
             /**
              * a private local repository holding one timestamp per snapshot. Maven maps a -SNAPSHOT to a timestamp
@@ -306,7 +333,7 @@ public final class MavenFork {
              * re-index the whole set each time. Releases are immutable, so they are seeded once and survive; only
              * snapshots are volatile and only they are cleared.
              */
-            File localRepository = privateLocalRepository();
+            localRepository = privateLocalRepository();
             if (localRepository.isDirectory()) {
                 /**
                  * the test run builds on the snapshots the compile run pinned at this same offset; clearing them would
@@ -319,16 +346,15 @@ public final class MavenFork {
                 FileUtils.forceMkdir(localRepository);
                 seedReleaseArtifacts(new File(mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir().getAbsolutePath()), localRepository, new MavenLogFactory(log).getLogger(MavenFork.class));
             }
-            args.setLocalRepositoryDir(localRepository);
 
             /**
              * The test run keeps the compile run's settings file, which names the same local repository: the language
              * server imports the work tree between the two runs and was started with that file, which m2e reads again
              * whenever it resolves, and a file deleted under it would leave m2e on the user's own settings.
              */
-            if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, Objects.isNull(args.getMavenUserSettings()) })) {
-                FileUtils.deleteQuietly(args.getMavenUserSettings());
-                args.setMavenUserSettings(writeLocalRepositorySettings(localRepository));
+            if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, Objects.isNull(userSettings) })) {
+                FileUtils.deleteQuietly(userSettings);
+                userSettings = writeLocalRepositorySettings(localRepository);
             }
             request.setLocalRepositoryDirectory(localRepository);
 
@@ -352,12 +378,12 @@ public final class MavenFork {
              * private repository itself is left on disk: its seeded releases are immutable and the next commit
              * reuses them, and its snapshots are cleared before they are ever read again.
              */
-            FileUtils.deleteQuietly(args.getTimeMachineMetaDir());
-            args.setTimeMachineMetaDir(null);
+            FileUtils.deleteQuietly(metaDir);
+            metaDir = null;
 
-            FileUtils.deleteQuietly(args.getMavenUserSettings());
-            args.setLocalRepositoryDir(null);
-            args.setMavenUserSettings(null);
+            FileUtils.deleteQuietly(userSettings);
+            localRepository = null;
+            userSettings = null;
 
             /**
              * The latest-snapshots fallback, and the test run that builds on it, give up only the commit's snapshots: a
@@ -419,10 +445,6 @@ public final class MavenFork {
         return request;
     }
     private BuildVerdict invoke(RunArgs args, InvocationRequest request, BuildPhase phase, Duration timeout, Collection<File> reportDirectories) throws Exception {
-        if (BuildPhase.COMPILE == phase) {
-            args.setCompilerFindings(Lists.newArrayList());
-        }
-
         CapturingOutputHandler sysout = new CapturingOutputHandler(new PrintStreamHandler(System.out, false), args.getBuildErrorCaptureLimit());
         CapturingOutputHandler syserr = new CapturingOutputHandler(new PrintStreamHandler(System.err, false), args.getBuildErrorCaptureLimit());
         request.setOutputHandler(sysout);
@@ -511,8 +533,7 @@ public final class MavenFork {
                  */
                 if (BooleanUtils.and(new boolean[] { BuildPhase.TESTS == phase, BooleanUtils.negate(args.isIgnoreCoverage()), sysout.testsStarted() })) {
                     log.warn(reason + "; the commit is scored from the tests that finished");
-                    addCompilerFindings(args, sysout);
-                    return ended(args, phase, took.getDuration(), Optional.of("the test run reached the build's deadline (" + timeout + ")"), reportDirectories);
+                    return ended(args, phase, took.getDuration(), compilerFindings(args, sysout), Optional.of("the test run reached the build's deadline (" + timeout + ")"), reportDirectories);
                 }
                 if (args.isSkipOnBuildFailure()) {
                     log.warn(reason + ", skipping with category " + AnalysisExcludeCategory.BUILD_FAILURE);
@@ -539,21 +560,20 @@ public final class MavenFork {
             }
         }
 
-        addCompilerFindings(args, sysout);
-        return ended(args, phase, took.getDuration(), Optional.empty(), reportDirectories);
+        return ended(args, phase, took.getDuration(), compilerFindings(args, sysout), Optional.empty(), reportDirectories);
     }
     /**
      * How a run that built ended: a compile run, or a test run without coverage, passed in the time its fork took; a test
      * run with coverage is read from its reports and its test agent's records, as cut short when the deadline ended it.
      */
-    private BuildVerdict ended(RunArgs args, BuildPhase phase, Duration took, Optional<String> cutShort, Collection<File> reportDirectories) {
+    private BuildVerdict ended(RunArgs args, BuildPhase phase, Duration took, List<CompilerFinding> compilerFindings, Optional<String> cutShort, Collection<File> reportDirectories) {
         if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, args.isIgnoreCoverage() })) {
-            return BuildVerdict.passed(Optional.of(took));
+            return BuildVerdict.passed(Optional.of(took), compilerFindings);
         }
         TestRun run = TestRuns.read(reportDirectories, Optional.ofNullable(testRecordDirectory).map(List::of).orElse(List.of()), new MavenMessageReporter(log));
         /** the directory was only registered for deletion while empty, and a record left in it would outlive the run */
         FileUtils.deleteQuietly(testRecordDirectory);
-        return BuildVerdict.tested(cutShort.map(reason -> TestRuns.cutShort(run, reason)).orElse(run), Optional.of(took));
+        return BuildVerdict.tested(cutShort.map(reason -> TestRuns.cutShort(run, reason)).orElse(run), Optional.of(took), compilerFindings);
     }
     /**
      * one repository per analyzed project, stable across commits so JDT's path-keyed shared index keeps hitting,
@@ -643,17 +663,13 @@ public final class MavenFork {
         }
         return settingsFile;
     }
-    /**
-     * The compile run prints every Error Prone warning; the test run prints them again only for the modules it
-     * recompiles, so its findings are added to the compile run's rather than replacing them.
-     */
-    private void addCompilerFindings(RunArgs args, CapturingOutputHandler sysout) throws IOException {
-        Set<CompilerFinding> findings = Sets.newLinkedHashSet(args.getCompilerFindings());
-        findings.addAll(ErrorProneWarnings.findings(sysout.errorProneWarningLines(), args.getGit().getWorkTree()));
-        args.setCompilerFindings(Lists.newArrayList(findings));
-        if (CollectionUtils.isNotEmpty(args.getCompilerFindings())) {
-            log.info(String.format(Locale.ROOT, "the build reported %d Error Prone findings", args.getCompilerFindings().size()));
+    /** the Error Prone warnings this run printed, which its verdict carries */
+    private List<CompilerFinding> compilerFindings(RunArgs args, CapturingOutputHandler sysout) throws IOException {
+        List<CompilerFinding> toReturn = Lists.newArrayList(Sets.newLinkedHashSet(ErrorProneWarnings.findings(sysout.errorProneWarningLines(), args.getGit().getWorkTree())));
+        if (CollectionUtils.isNotEmpty(toReturn)) {
+            log.info(String.format(Locale.ROOT, "the build reported %d Error Prone findings", toReturn.size()));
         }
+        return toReturn;
     }
     private Optional<String> buildFailureDetail(RunArgs args, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
         return readBuildFailureReport(args)
@@ -671,7 +687,7 @@ public final class MavenFork {
         return toReturn.build();
     }
     private Optional<String> readBuildFailureReport(RunArgs args) {
-        File reportFile = args.getBuildFailureReportFile();
+        File reportFile = buildFailureReportFile;
         if (Objects.nonNull(reportFile) && reportFile.isFile() && reportFile.length() > 0L) {
             try (BoundedReader reader = new BoundedReader(Files.newBufferedReader(reportFile.toPath()), args.getBuildErrorCaptureLimit())) {
                 String content = IOUtils.toString(reader);
@@ -681,6 +697,19 @@ public final class MavenFork {
             }
         }
         return Optional.empty();
+    }
+    /**
+     * The compile failure a failed build sends, which {@link CompilerErrors#checked} reads from the fork's
+     * {@link ReactorBuild} report, or none. Only the compile run is read: it is the run that compiles, while a test run fails
+     * on a test or on a plugin bound after it, whose output can quote another build's compile errors.
+     */
+    private CompileFailure compileFailure(RunArgs args, BuildPhase phase) throws IOException {
+        if (BuildPhase.COMPILE == phase) {
+            if (Objects.nonNull(compileReportFile) && compileReportFile.length() > 0L) {
+                return CompilerErrors.checked(ReactorBuild.read(compileReportFile.toPath()), args.getGit(), args.getCommitId());
+            }
+        }
+        return CompileFailure.none();
     }
     @VisibleForTesting
     public static void applyForkMavenOpts(InvocationRequest request, String forkMavenOpts) {
@@ -831,20 +860,6 @@ public final class MavenFork {
                 Strings.CS.endsWith(fileName, SOURCES_JAR_SUFFIX) }));
     }
     /**
-     * The compile failure a failed build sends, which {@link CompilerErrors#checked} reads from the fork's
-     * {@link ReactorBuild} report, or none. Only the compile run is read: it is the run that compiles, while a test run fails
-     * on a test or on a plugin bound after it, whose output can quote another build's compile errors.
-     */
-    private static CompileFailure compileFailure(RunArgs args, BuildPhase phase) throws IOException {
-        if (BuildPhase.COMPILE == phase) {
-            File report = args.getCompileReportFile();
-            if (Objects.nonNull(report) && report.length() > 0L) {
-                return CompilerErrors.checked(ReactorBuild.read(report.toPath()), args.getGit(), args.getCommitId());
-            }
-        }
-        return CompileFailure.none();
-    }
-    /**
      * The jars the fork puts on its {@code maven.ext.class.path}, and the JaCoCo agent the coverage injector attaches. The
      * time machine is required; each other one is null when it could not be resolved, which turns its feature off.
      */
@@ -915,6 +930,27 @@ public final class MavenFork {
             }
 
             return new Extensions(timeMachine, coverageInjector, surefireInjector, buildEventSpy, jacocoAgent.get());
+        }
+    }
+    /**
+     * What pins a commit's build to the snapshots of its time: the private local repository holding one timestamp per
+     * snapshot, the settings file that points Maven and the language server at it, and the directory where the
+     * time-machine extension records which snapshot timestamp each dependency resolved to.
+     */
+    public static final class SnapshotPin extends ImmutableTriple<File, File, File> {
+        private static final long serialVersionUID = 1L;
+
+        public SnapshotPin(File localRepository, File userSettings, File metadataDirectory) {
+            super(localRepository, userSettings, metadataDirectory);
+        }
+        public File getLocalRepository() {
+            return getLeft();
+        }
+        public File getUserSettings() {
+            return getMiddle();
+        }
+        public File getMetadataDirectory() {
+            return getRight();
         }
     }
     /**
