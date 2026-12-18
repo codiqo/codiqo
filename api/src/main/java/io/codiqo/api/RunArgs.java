@@ -187,15 +187,15 @@ public class RunArgs {
     private static final int MIN_ABBREVIATE_WIDTH = 4;
     /**
      * The most commits one commit-index request may carry: the API's {@code CommitIndexBatchModel} (codiqo.yaml) takes
-     * at most 500, and the server refuses a larger batch only after the whole history window has been walked.
+     * at most 512, and the server refuses a larger batch only after the whole history window has been walked.
      */
-    private static final int INDEX_BATCH_SIZE_MAX = 500;
+    private static final int INDEX_BATCH_SIZE_MAX = 512;
     /**
      * The largest {@link #missingAnalysesLimit}: the API's {@code listMissingAnalyses} (codiqo.yaml) takes a limit of 1
-     * to 10,000. codiqo-action's Gradle index asks for exactly 10,000, the most the server returns, because it drops
-     * commits itself and needs the ones after them, so a lower cap here would fail every such index before it starts.
+     * to 16,384. codiqo-action's Gradle index asks for a large fixed limit (10,000), because it drops commits itself and
+     * needs the ones after them, so a cap below what it asks for would fail every such index before it starts.
      */
-    private static final int MISSING_ANALYSES_LIMIT_MAX = 10_000;
+    private static final int MISSING_ANALYSES_LIMIT_MAX = 16_384;
     public static final Map<String, String> JDTLS_CONFIG = Map.of(
             "osx-x86_64", "config_mac",
             "osx-aarch_64", "config_mac_arm",
@@ -983,7 +983,7 @@ public class RunArgs {
     @Setting
     private transient String commitWindow = "P3M";
 
-    /** Commits per commit-index request. The server refuses a batch of more than 500 (CommitIndexBatchModel's maxItems). */
+    /** Commits per commit-index request. The server refuses a batch of more than 512 (CommitIndexBatchModel's maxItems). */
     @Setting
     private transient int indexBatchSize = 256;
 

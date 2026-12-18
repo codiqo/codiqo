@@ -123,9 +123,9 @@ class RunArgsTest {
     void anIndexBatchSizeOrListingLimitOutOfRangeIsRejected() {
         for (Map.Entry<String, String> setting : List.of(
                 Map.entry("indexBatchSize", "0"),
-                Map.entry("indexBatchSize", "501"),
+                Map.entry("indexBatchSize", "513"),
                 Map.entry("missingAnalysesLimit", "0"),
-                Map.entry("missingAnalysesLimit", "10001"))) {
+                Map.entry("missingAnalysesLimit", "16385"))) {
             IllegalArgumentException err = assertThrows(IllegalArgumentException.class,
                     () -> boundWith(Settings.PREFIX + setting.getKey(), setting.getValue()));
 
@@ -135,9 +135,9 @@ class RunArgsTest {
     @Test
     void anIndexBatchSizeAndListingLimitAtTheirBoundsAreKept() {
         assertEquals(1, boundWith("codiqo.indexBatchSize", "1").getIndexBatchSize());
-        assertEquals(500, boundWith("codiqo.indexBatchSize", "500").getIndexBatchSize());
+        assertEquals(512, boundWith("codiqo.indexBatchSize", "512").getIndexBatchSize());
         assertEquals(1, boundWith("codiqo.missingAnalysesLimit", "1").getMissingAnalysesLimit());
-        assertEquals(10_000, boundWith("codiqo.missingAnalysesLimit", "10000").getMissingAnalysesLimit());
+        assertEquals(16_384, boundWith("codiqo.missingAnalysesLimit", "16384").getMissingAnalysesLimit());
     }
     /** StringUtils.abbreviate throws below a width of 4, so a smaller limit would crash the capture of a build failure */
     @Test
