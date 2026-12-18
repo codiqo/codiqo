@@ -47,7 +47,7 @@ class SeedReleaseArtifactsTest {
     void releasesAreSeededAndEverythingMutableIsLeftBehind() throws Exception {
         Path target = Files.createDirectories(tempDir.resolve("private"));
 
-        AbstractAnalyzeMojo.seedReleaseArtifacts(repository.toFile(), target.toFile(), new RecordingLog());
+        MavenFork.seedReleaseArtifacts(repository.toFile(), target.toFile(), new RecordingLog());
 
         assertTrue(Files.isRegularFile(target.resolve(RELEASE)));
         assertFalse(Files.exists(target.resolve(RELEASE_SOURCES)), "a source JAR the language server must not see");
@@ -65,7 +65,7 @@ class SeedReleaseArtifactsTest {
         Path link = Files.createSymbolicLink(Files.createDirectories(tempDir.resolve("home/.m2")).resolve("repository"), repository);
         Path target = Files.createDirectories(tempDir.resolve("private"));
 
-        AbstractAnalyzeMojo.seedReleaseArtifacts(link.toFile(), target.toFile(), new RecordingLog());
+        MavenFork.seedReleaseArtifacts(link.toFile(), target.toFile(), new RecordingLog());
 
         assertTrue(Files.isRegularFile(target.resolve(RELEASE)), "the release behind the link is seeded");
         assertFalse(Files.exists(target.resolve(SNAPSHOT)));
@@ -80,7 +80,7 @@ class SeedReleaseArtifactsTest {
         Files.createSymbolicLink(host.resolve("org"), repository.resolve("org"));
         Path target = Files.createDirectories(tempDir.resolve("private"));
 
-        AbstractAnalyzeMojo.seedReleaseArtifacts(host.toFile(), target.toFile(), new RecordingLog());
+        MavenFork.seedReleaseArtifacts(host.toFile(), target.toFile(), new RecordingLog());
 
         assertFalse(Files.isSymbolicLink(target.resolve("org")), "the private repository holds no link back into the host's");
         assertTrue(Files.isRegularFile(target.resolve(RELEASE)));
@@ -94,7 +94,7 @@ class SeedReleaseArtifactsTest {
         Path target = Files.createDirectories(tempDir.resolve("private"));
 
         RecordingLog log = new RecordingLog();
-        AbstractAnalyzeMojo.seedReleaseArtifacts(link.toFile(), target.toFile(), log);
+        MavenFork.seedReleaseArtifacts(link.toFile(), target.toFile(), log);
 
         try (Stream<Path> seeded = Files.list(target)) {
             assertEquals(0, seeded.count());
@@ -107,7 +107,7 @@ class SeedReleaseArtifactsTest {
         Path target = Files.createDirectories(tempDir.resolve("private"));
 
         RecordingLog log = new RecordingLog();
-        AbstractAnalyzeMojo.seedReleaseArtifacts(repository.toFile(), target.toFile(), log);
+        MavenFork.seedReleaseArtifacts(repository.toFile(), target.toFile(), log);
 
         assertTrue(Files.isRegularFile(target.resolve(RELEASE)), "the rest of the repository is still seeded");
         assertFalse(Files.exists(target.resolve("org/example/lib/1.0/lib-1.0.pom"), LinkOption.NOFOLLOW_LINKS));

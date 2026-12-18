@@ -1742,7 +1742,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   then written that JVM's coverage and recorded where its tests were, which the held reason names. surefire's limit is
   capped below the build's deadline (`forkTimeoutSeconds`), so surefire usually ends that JVM and the build finishes; a
   test run the deadline still kills after its tests started is scored from what it wrote and held the same way
-  (`BuildOutcome.TestsCutShort`). Hidden-source mode drops where the tests were last seen, and a hold share of 1 or more
+  (`TestRuns.cutShort`, which `MavenFork` applies). Hidden-source mode drops where the tests were last seen, and a hold share of 1 or more
   turns this hold off too. A run that
   fails after the server accepted its submission has scored its commit and halts nothing. A review that failed on the
   provider or on Codiqo's side halts under the review verdict's reason, the provider's failed answers kept whole at its
