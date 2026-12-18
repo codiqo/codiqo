@@ -125,7 +125,7 @@ class RunArgsTest {
                 Map.entry("indexBatchSize", "0"),
                 Map.entry("indexBatchSize", "501"),
                 Map.entry("missingAnalysesLimit", "0"),
-                Map.entry("missingAnalysesLimit", "8193"))) {
+                Map.entry("missingAnalysesLimit", "10001"))) {
             IllegalArgumentException err = assertThrows(IllegalArgumentException.class,
                     () -> boundWith(Settings.PREFIX + setting.getKey(), setting.getValue()));
 
@@ -137,7 +137,7 @@ class RunArgsTest {
         assertEquals(1, boundWith("codiqo.indexBatchSize", "1").getIndexBatchSize());
         assertEquals(500, boundWith("codiqo.indexBatchSize", "500").getIndexBatchSize());
         assertEquals(1, boundWith("codiqo.missingAnalysesLimit", "1").getMissingAnalysesLimit());
-        assertEquals(8_192, boundWith("codiqo.missingAnalysesLimit", "8192").getMissingAnalysesLimit());
+        assertEquals(10_000, boundWith("codiqo.missingAnalysesLimit", "10000").getMissingAnalysesLimit());
     }
     /** StringUtils.abbreviate throws below a width of 4, so a smaller limit would crash the capture of a build failure */
     @Test
