@@ -12,6 +12,8 @@ import io.codiqo.client.model.AnalysisAcceptedModel;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisResultModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CommitIndexBatchModel;
+import io.codiqo.client.model.CommitIndexBatchResultModel;
 import io.codiqo.client.model.HotspotSnapshotModel;
 import io.codiqo.llm.review.PreviousFinding;
 import io.codiqo.llm.review.ReviewEndpoint;
@@ -28,6 +30,13 @@ public interface CodiqoServer {
     IndexedCommits indexedCommits();
     /** throws {@link ProjectHaltedException} while an administrator has the project halted */
     void requireRunning() throws Exception;
+    /** one batch of the commit index ({@link CommitIndexRun}), with the project's details or without */
+    CommitIndexBatchResultModel indexCommits(CommitIndexBatchModel batch) throws Exception;
+    /**
+     * The branch's indexed commits that still lack an analysis, at most {@code limit} of them; throws
+     * {@link ProjectHaltedException} while an administrator has the project halted, as {@link #requireRunning} does.
+     */
+    List<String> missingAnalyses(String branch, int limit) throws Exception;
     void exclude(String commitSha, AnalysisExcludeModel exclusion) throws Exception;
     /** with the local review's trace when the commit was reviewed: the trace goes with the review it explains, never alone */
     AnalysisAcceptedModel submit(AnalysisSubmissionModel submission, Optional<File> reviewTrace) throws Exception;

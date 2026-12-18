@@ -17,10 +17,11 @@ import org.apache.maven.project.MavenProject;
 import org.eclipse.jgit.lib.Repository;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
-import io.codiqo.submit.CommitIndexPublisher;
 import io.codiqo.submit.ProjectHalts;
+import io.codiqo.submit.auth.CodiqoApiClients;
 import io.codiqo.util.JGit;
 
 /**
@@ -83,11 +84,11 @@ public class HaltProjectMojo extends AbstractMojo {
         try (Repository repo = JGit.openRepository(project.getBasedir())) {
             boolean halted = ProjectHalts.halt(
                     new MavenMessageReporter(getLog()),
-                    CommitIndexPublisher.buildClient(
+                    new CommitIndexApi(CodiqoApiClients.newApiClient(
                             apiUrl,
                             MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
                             args.getConnectTimeout().toSeconds(),
-                            args.getReadTimeout().toSeconds()),
+                            args.getReadTimeout().toSeconds())),
                     apiUrl,
                     project.getGroupId() + ":" + project.getArtifactId(),
                     JGit.resolveCommit(repo, commitId),

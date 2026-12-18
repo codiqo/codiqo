@@ -1,4 +1,4 @@
-package io.codiqo.submit.outcome;
+package io.codiqo.submit;
 
 import java.io.File;
 import java.time.Duration;
@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.tuple.Pair;
 
 import com.google.common.collect.Lists;
@@ -21,32 +22,41 @@ import io.codiqo.client.model.AnalysisAcceptedModel;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisResultModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CommitIndexBatchModel;
+import io.codiqo.client.model.CommitIndexBatchResultModel;
 import io.codiqo.client.model.HotspotSnapshotModel;
 import io.codiqo.client.model.ProjectHaltModel;
 import io.codiqo.llm.review.PreviousFinding;
 import io.codiqo.llm.review.ReviewEndpoint;
 import io.codiqo.llm.review.ReviewTags;
-import io.codiqo.submit.CodiqoServer;
-import io.codiqo.submit.IndexedCommits;
-import io.codiqo.submit.ProjectHaltedException;
 import io.codiqo.submit.hotspots.FixCommits;
 import io.netty.handler.codec.http.HttpResponseStatus;
 
 /** Codiqo as one run sees it, kept in memory: what the run sent is recorded for the test to read */
-final class InMemoryCodiqoServer implements CodiqoServer {
-    final Map<String, AnalysisExcludeModel> exclusions = Maps.newLinkedHashMap();
-    final List<AnalysisSubmissionModel> submissions = Lists.newArrayList();
+public final class InMemoryCodiqoServer implements CodiqoServer {
+    public final Map<String, AnalysisExcludeModel> exclusions = Maps.newLinkedHashMap();
+    public final List<AnalysisSubmissionModel> submissions = Lists.newArrayList();
     /** the review trace sent with each submission */
-    final List<Optional<File>> traces = Lists.newArrayList();
+    public final List<Optional<File>> traces = Lists.newArrayList();
     /** each recorded halt: the commit and the banner's reason */
-    final List<Pair<String, String>> halts = Lists.newArrayList();
-    boolean halted;
+    public final List<Pair<String, String>> halts = Lists.newArrayList();
+    public boolean halted;
     /** commits the server never indexed, which an exclusion answers with a 404 */
-    final Set<String> unknown = Sets.newHashSet();
+    public final Set<String> unknown = Sets.newHashSet();
+    /** commits the project indexed, as a merge's line is looked up in it; indexing a batch adds nothing here */
+    public final Set<String> indexed = Sets.newHashSet();
+    /** each commit-index batch, in the order it was sent */
+    public final List<CommitIndexBatchModel> batches = Lists.newArrayList();
+    /** the commits the missing-analyses listing names, less those excluded since unless {@link #keepsListingExcluded} */
+    public final List<String> missing = Lists.newArrayList();
+    /** the branch and limit of each listing */
+    public final List<Pair<String, Integer>> listings = Lists.newArrayList();
+    public boolean keepsListingExcluded;
+    public int exclusionCalls;
 
     @Override
     public IndexedCommits indexedCommits() {
-        return IndexedCommits.NONE;
+        return indexed::contains;
     }
     @Override
     public void requireRunning() {
@@ -55,7 +65,19 @@ final class InMemoryCodiqoServer implements CodiqoServer {
         }
     }
     @Override
+    public CommitIndexBatchResultModel indexCommits(CommitIndexBatchModel batch) {
+        batches.add(batch);
+        return new CommitIndexBatchResultModel().accepted(batch.getCommits().size());
+    }
+    @Override
+    public List<String> missingAnalyses(String branch, int limit) {
+        requireRunning();
+        listings.add(Pair.of(branch, limit));
+        return missing.stream().filter(sha -> keepsListingExcluded || BooleanUtils.negate(exclusions.containsKey(sha))).limit(limit).toList();
+    }
+    @Override
     public void exclude(String commitSha, AnalysisExcludeModel exclusion) throws ApiException {
+        exclusionCalls++;
         if (unknown.contains(commitSha)) {
             throw new ApiException(HttpResponseStatus.NOT_FOUND.code(), "analysis not found: " + commitSha);
         }

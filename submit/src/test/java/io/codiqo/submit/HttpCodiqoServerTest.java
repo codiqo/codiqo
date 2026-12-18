@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -24,9 +25,13 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
+import io.codiqo.client.model.CommitIndexBatchModel;
+import io.codiqo.client.model.CommitModel;
 import io.codiqo.client.model.HotspotSnapshotModel;
 import io.codiqo.submit.auth.ApiKeyCredential;
 import io.codiqo.submit.auth.CodiqoCredential;
+import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpResponseStatus;
 
 /** Codiqo's REST API as both plugins reach it: one credential for the run, and the calls that must not fail it */
@@ -96,6 +101,43 @@ class HttpCodiqoServerTest {
             assertTrue(Strings.CS.contains(body, "\"sourceHidden\":true"), body);
             assertFalse(Strings.CS.contains(body, "Secret"), body);
         }
+    }
+    /** the commit index's two calls: a batch goes to the project as given, and the listing is read with its branch and limit */
+    @Test
+    void theCommitIndexIsSentAndItsMissingAnalysesRead() throws Exception {
+        List<String> requests = Lists.newCopyOnWriteArrayList();
+        HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        api.createContext("/api/v1/projects", exchange -> {
+            requests.add(exchange.getRequestMethod() + StringUtils.SPACE + exchange.getRequestURI().getPath() + "?"
+                    + StringUtils.defaultString(exchange.getRequestURI().getQuery()) + StringUtils.SPACE
+                    + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] body = (Strings.CS.contains(exchange.getRequestURI().getPath(), "missing-analyses")
+                    ? "{\"projectId\":\"" + PROJECT + "\",\"commitShas\":[\"" + SHA + "\"]}"
+                    : "{\"accepted\":1}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add(HttpHeaderNames.CONTENT_TYPE.toString(), HttpHeaderValues.APPLICATION_JSON.toString());
+            exchange.sendResponseHeaders(HttpResponseStatus.OK.code(), body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        api.start();
+        try {
+            CodiqoServer server = server(String.format("http://127.0.0.1:%d", api.getAddress().getPort()), () -> new ApiKeyCredential("test-api-key"));
+
+            assertEquals(1, server.indexCommits(new CommitIndexBatchModel().commits(List.of(new CommitModel().sha(SHA)))).getAccepted());
+            assertEquals(List.of(SHA), server.missingAnalyses("main", 7));
+        } finally {
+            api.stop(0);
+        }
+
+        assertEquals(2, requests.size());
+        Iterator<String> sent = requests.iterator();
+        String batch = sent.next();
+        assertTrue(Strings.CS.startsWith(batch, "POST /api/v1/projects/" + PROJECT + "/commits? "), batch);
+        assertTrue(Strings.CS.contains(batch, SHA), batch);
+        String listing = sent.next();
+        assertTrue(Strings.CS.startsWith(listing, "GET /api/v1/projects/" + PROJECT + "/commits/missing-analyses?"), listing);
+        assertTrue(Strings.CS.contains(listing, "branch=main"), listing);
+        assertTrue(Strings.CS.contains(listing, "limit=7"), listing);
     }
     /** the run still fails with its own cause, which a missing login thrown from the halt would replace */
     @Test

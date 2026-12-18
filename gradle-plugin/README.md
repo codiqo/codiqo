@@ -79,7 +79,8 @@ on Gradle. Among them: `-Pcodiqo.commitId`,
 `-Pcodiqo.perTestTimeoutMinutes`, `-Pcodiqo.ignoreTestFailures`.
 `-Pcodiqo.buildProgressFile` (property only) names a file to append one line to per project
 started and finished, in the format the Maven fork writes, for a watcher outside the build.
-For `codiqoIndexCommits`: `-Pcodiqo.indexRef`, `-Pcodiqo.commitWindow`, `-Pcodiqo.includeBranches`,
+For `codiqoIndexCommits`: `-Pcodiqo.indexRef`, `-Pcodiqo.commitWindow`, `-Pcodiqo.branch`,
+`-Pcodiqo.indexBatchSize`, `-Pcodiqo.missingAnalysesLimit`, `-Pcodiqo.includeBranches`,
 `-Pcodiqo.includeAuthorEmails`, `-Pcodiqo.excludeAuthorEmails`, `-Pcodiqo.firstParentOnly`.
 
 The analysis runs in its **own forked JVM**, not in the Gradle daemon, so the analysed project's
@@ -161,9 +162,9 @@ analysis's output directory).
 ## codiqoIndexCommits
 
 Walks git history over a window, publishes it to the backend and writes the commits that still
-lack an analysis (Gradle port of the Maven `index-commits` goal — shares `CommitIndexer` for the
-walk and `CommitIndexPublisher` for the protocol). Squash/rebase duplicates are dropped by
-patch-id; merge/revert commits are flagged. Feeds the per-commit submit loop.
+lack an analysis: the commit index, which the Maven `index-commits` goal runs too (`CommitIndexRun`).
+Squash/rebase duplicates are dropped by patch-id; merge/revert commits are flagged. Feeds the
+per-commit submit loop.
 
 Without an API key the backend half is skipped and every commit in the window is written instead,
 since there is no server to say which analyses already exist.
@@ -173,7 +174,7 @@ since there is no server to say which analyses already exist.
     -Pcodiqo.commitWindow=P3M -Pcodiqo.indexOutputFile=<out>/indexed-commits.txt \
     -Pcodiqo.apiKey=env:CODIQO_API_KEY
 # overrides: -Pcodiqo.indexRef (default HEAD), -Pcodiqo.branch, -Pcodiqo.include/excludeAuthorEmails,
-#            -Pcodiqo.missingAnalysesLimit
+#            -Pcodiqo.indexBatchSize (default 256), -Pcodiqo.missingAnalysesLimit (default 1024)
 ```
 
 ## Commit exclusion

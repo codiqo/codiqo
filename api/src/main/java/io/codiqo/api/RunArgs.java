@@ -31,8 +31,10 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.Range;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Validate;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.eclipse.jgit.annotations.Nullable;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.Repository;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -110,8 +112,6 @@ public class RunArgs {
      */
     public static final Duration OAUTH_ASSUMED_ACCESS_TOKEN_LIFETIME = Duration.ofMinutes(5);
     public static final long UPLOAD_BATCH_BYTES = 4L * 1024 * 1024;
-    /** commits per index request: the server refuses a batch of more than 500 (CommitIndexBatchModel's maxItems) */
-    public static final int INDEX_BATCH_SIZE = 256;
     /**
      * How many commits of a merge's merged-in line the merge gate looks up in the project's index, one request each
      * (CommitExclusions#lineMergeExclusion). A line codiqo already analyses has an indexed commit right after the few
@@ -185,6 +185,17 @@ public class RunArgs {
      * codiqo.buildErrorCaptureLimit would turn the capture of a build failure into a crash of its own.
      */
     private static final int MIN_ABBREVIATE_WIDTH = 4;
+    /**
+     * The most commits one commit-index request may carry: the API's {@code CommitIndexBatchModel} (codiqo.yaml) takes
+     * at most 500, and the server refuses a larger batch only after the whole history window has been walked.
+     */
+    private static final int INDEX_BATCH_SIZE_MAX = 500;
+    /**
+     * The largest {@link #missingAnalysesLimit}: the API's {@code listMissingAnalyses} (codiqo.yaml) takes a limit of 1
+     * to 10,000. codiqo-action's Gradle index asks for exactly 10,000, the most the server returns, because it drops
+     * commits itself and needs the ones after them, so a lower cap here would fail every such index before it starts.
+     */
+    private static final int MISSING_ANALYSES_LIMIT_MAX = 10_000;
     public static final Map<String, String> JDTLS_CONFIG = Map.of(
             "osx-x86_64", "config_mac",
             "osx-aarch_64", "config_mac_arm",
@@ -963,6 +974,30 @@ public class RunArgs {
      */
     @Setting
     private boolean firstParentOnly = true;
+
+    /** Where the commit index walks history back from: a branch, a tag or a commit. */
+    @Setting
+    private transient String indexRef = Constants.HEAD;
+
+    /** How far back the commit index walks, an ISO-8601 period counted back from the start of today (UTC). */
+    @Setting
+    private transient String commitWindow = "P3M";
+
+    /** Commits per commit-index request. The server refuses a batch of more than 500 (CommitIndexBatchModel's maxItems). */
+    @Setting
+    private transient int indexBatchSize = 256;
+
+    /** The most commits still lacking an analysis that the commit index asks the server for and lists for the per-commit runs. */
+    @Setting
+    private transient int missingAnalysesLimit = 1024;
+
+    /**
+     * The branch the commit index publishes and asks about. Unset, the checked-out branch, or on a detached HEAD (a CI
+     * checkout) the repository's default branch.
+     */
+    @Nullable
+    @Setting
+    private transient String branch;
 
     /**
      * Divisor turning project size into the dimension less size factor {@code cbrt(totalStatements) / divisor} that
@@ -1798,6 +1833,17 @@ public class RunArgs {
         this.llmMaxRetries = (short) Math.max(1, this.llmMaxRetries);
         this.llmConventionFilesMaxChars = Math.max(0, this.llmConventionFilesMaxChars);
         this.buildErrorCaptureLimit = Math.max(MIN_ABBREVIATE_WIDTH, this.buildErrorCaptureLimit);
+
+        /**
+         * Rejected rather than clamped, and here rather than where the index uses them: the commit index reads both
+         * only after it has walked the whole history window, so a batch size below 1 (ListUtils.partition throws), or
+         * a batch size or listing limit outside what the API takes, would fail the index after its most expensive
+         * step. Clamping a batch size of 0 to 1 would send one request per commit instead.
+         */
+        Validate.inclusiveBetween(1, INDEX_BATCH_SIZE_MAX, this.indexBatchSize,
+                "indexBatchSize must be between 1 and " + INDEX_BATCH_SIZE_MAX + ", got: " + this.indexBatchSize);
+        Validate.inclusiveBetween(1, MISSING_ANALYSES_LIMIT_MAX, this.missingAnalysesLimit,
+                "missingAnalysesLimit must be between 1 and " + MISSING_ANALYSES_LIMIT_MAX + ", got: " + this.missingAnalysesLimit);
     }
     /**
      * Resolves the spellings people actually write — the constant name, the hyphenated "medium-high", and PMD's own

@@ -1,18 +1,17 @@
 package io.codiqo.submit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.Strings;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.MergeCommand;
@@ -26,25 +25,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.event.Level;
 
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.client.model.CommitIndexBatchModel;
 import io.codiqo.client.model.CommitModel;
 import io.codiqo.submit.CommitExclusions.MergeExclusion;
-import io.codiqo.submit.auth.ApiKeyCredential;
 import io.codiqo.util.JGit;
-import io.netty.handler.codec.http.HttpHeaderNames;
-import io.netty.handler.codec.http.HttpHeaderValues;
-import io.netty.handler.codec.http.HttpResponseStatus;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The release flow that put already scored work on the analysed branch a second time: {@code dev} is analysed, every
@@ -53,15 +44,15 @@ import tools.jackson.databind.node.ObjectNode;
  * previous release, every commit {@code dev} had since, all of them indexed and analysed one by one already.
  */
 class CommitExclusionsLineMergeTest {
-    private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
     private static final Date EPOCH = new Date(0);
     private static final String DEV = "dev";
     private static final String MAIN = "main";
-    private static final String PROJECT = "p1";
-    private static final String INDEX_PATH = "/api/v1/projects/" + PROJECT + "/commits";
 
     @TempDir
     Path tempDir;
+
+    @TempDir
+    Path outputDir;
 
     private Git git;
     private Repository repo;
@@ -145,45 +136,34 @@ class CommitExclusionsLineMergeTest {
         assertEquals(List.of(lastUnseenDevCommitOfRelease3, firstUnseenDevCommitOfRelease3), excluded.getUnseen());
         assertTrue(Strings.CS.contains(excluded.getReason(), JGit.shortSha(seenDevCommitOfRelease3.getName())), excluded.getReason());
     }
-    /** the gate only reads; the index step indexes the unseen commits, oldest first, and lists them for analysis */
+    /** the gate only reads; the commit index indexes the unseen commits, oldest first, and lists them for analysis */
     @Test
-    void theIndexStepIndexesTheUnseenCommitsOldestFirst() throws Exception {
-        Set<String> indexed = indexedBeforeTheMoves().indexed;
-        List<String> posted = Lists.newArrayList();
-        HttpServer server = HttpServer.create(new InetSocketAddress(RunArgs.LOOPBACK_HOST, 0), 0);
-        server.createContext(INDEX_PATH, exchange -> {
-            String path = exchange.getRequestURI().getPath();
-            if (INDEX_PATH.equals(path)) {
-                JsonNode batch = new ObjectMapper().readTree(IOUtils.toString(exchange.getRequestBody(), StandardCharsets.UTF_8));
-                batch.get("commits").forEach(commit -> posted.add(commit.get("sha").asString()));
-                respond(exchange, HttpResponseStatus.OK.code(), JSON.objectNode().put("accepted", batch.get("commits").size()).toString());
-            } else if (indexed.contains(path.substring(INDEX_PATH.length() + 1))) {
-                ObjectNode answer = JSON.objectNode().put("analysisState", "completed");
-                answer.putObject("commit").put("sha", path.substring(INDEX_PATH.length() + 1));
-                respond(exchange, HttpResponseStatus.OK.code(), answer.toString());
-            } else {
-                respond(exchange, HttpResponseStatus.NOT_FOUND.code(), JSON.objectNode().put("message", "not indexed").toString());
-            }
-        });
-        server.start();
-        try {
-            String url = RunArgs.loopbackUrl(server.getAddress().getPort()).build().toString();
-            int added = CommitIndexPublisher.indexUnseenLines(
-                    new NoopLog(),
-                    CommitIndexPublisher.buildClient(url, new ApiKeyCredential("k"), 5, 5),
-                    url,
-                    PROJECT,
-                    repo,
-                    new RunArgs(),
-                    List.of(release1.getName(), release3.getName(), pullRequestAfterTheMoves.getName(), seenDevCommitOfRelease3.getName()),
-                    RunArgs.INDEX_BATCH_SIZE);
+    void theIndexIndexesTheUnseenCommitsOldestFirst() throws Exception {
+        InMemoryCodiqoServer codiqo = new InMemoryCodiqoServer();
+        codiqo.indexed.addAll(indexedBeforeTheMoves().indexed);
+        codiqo.missing.addAll(List.of(release1.getName(), release3.getName(), pullRequestAfterTheMoves.getName(), seenDevCommitOfRelease3.getName()));
+        RunArgs args = new RunArgs();
+        args.setIndexRef(DEV);
+        args.setBranch(DEV);
 
-            assertEquals(2, added);
-            assertEquals(List.of(firstUnseenDevCommitOfRelease3.getName(), lastUnseenDevCommitOfRelease3.getName()), posted,
-                    "oldest first: a failed later batch leaves the newest unindexed, which the gate reaches first and returns again");
-        } finally {
-            server.stop(0);
-        }
+        CommitIndexRun.builder()
+                .repository(repo)
+                .args(args)
+                .projectCode("com.example:app")
+                .projectName("app")
+                .server(Optional.of(codiqo))
+                .outputFile(outputDir.resolve("missing-analyses.txt"))
+                .metadataFile(outputDir.resolve("index-metadata.properties"))
+                .log(new NoopLog())
+                .build()
+                .run();
+
+        CommitIndexBatchModel unseen = Iterables.getLast(codiqo.batches);
+        assertEquals(2, codiqo.batches.size(), "the walk's batch, then the unseen commits'");
+        assertEquals(List.of(firstUnseenDevCommitOfRelease3.getName(), lastUnseenDevCommitOfRelease3.getName()), unseen.getCommits().stream().map(CommitModel::getSha).toList(),
+                "oldest first: a failed later batch leaves the newest unindexed, which the gate reaches first and returns again");
+        assertNull(unseen.getProject());
+        assertEquals(2, codiqo.listings.size(), "read again once they are indexed, so they are analysed in this run");
     }
     @Test
     void aPullRequestIntoTheMovedBranchIsStillAnalysed() throws Exception {
@@ -305,13 +285,6 @@ class CommitExclusionsLineMergeTest {
         try (RevWalk walk = new RevWalk(repo)) {
             return walk.parseCommit(id);
         }
-    }
-    private static void respond(HttpExchange exchange, int status, String body) throws IOException {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().add(HttpHeaderNames.CONTENT_TYPE.toString(), HttpHeaderValues.APPLICATION_JSON.toString());
-        exchange.sendResponseHeaders(status, bytes.length);
-        exchange.getResponseBody().write(bytes);
-        exchange.close();
     }
     private static final class RecordingIndex implements IndexedCommits {
         private final Set<String> indexed;

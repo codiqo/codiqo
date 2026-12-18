@@ -109,7 +109,7 @@ public class CommitIndexer {
     }
     /**
      * Index models of commits the walk never reached, under the walk's own branch and author rules: the end of a line a
-     * merge brought onto the analysed branch after no index run saw it there ({@link CommitIndexPublisher#indexUnseenLines}).
+     * merge brought onto the analysed branch after no index run saw it there ({@link CommitIndexRun}).
      * They are reachable from that merge, so the analysed branch holds them.
      */
     public List<CommitModel> toCommitModels(Repository repo, RunArgs filterArgs, List<RevCommit> commits) throws Exception {
@@ -127,7 +127,7 @@ public class CommitIndexer {
     }
     /**
      * A single-parent commit whose author {@code codiqo.excludeAuthorEmails} names is indexed as well, and the index step
-     * stores its exclusion as soon as it is listed missing ({@link CommitIndexPublisher#selectMissingAnalyses}), before
+     * stores its exclusion as soon as it is listed missing ({@link CommitIndexRun}), before
      * anything is built. Codiqo then knows it, so a finding fixed by a release or another bot commit can be marked fixed
      * by that commit.
      *

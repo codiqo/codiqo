@@ -24,6 +24,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.submit.auth.ApiKeyCredential;
+import io.codiqo.submit.auth.CodiqoApiClients;
 import io.codiqo.util.DownloadFailedException;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
@@ -150,7 +151,7 @@ class ProjectHaltsTest {
         }
     }
     private static CommitIndexApi client(HttpServer server) {
-        return CommitIndexPublisher.buildClient(url(server), new ApiKeyCredential("k"), 5, 5);
+        return new CommitIndexApi(CodiqoApiClients.newApiClient(url(server), new ApiKeyCredential("k"), 5, 5));
     }
     private static String url(HttpServer server) {
         return RunArgs.loopbackUrl(server.getAddress().getPort()).build().toString();

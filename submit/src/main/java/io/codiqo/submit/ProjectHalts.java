@@ -1,7 +1,10 @@
 package io.codiqo.submit;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import org.apache.commons.lang3.BooleanUtils;
@@ -12,6 +15,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.ApiException;
 import io.codiqo.client.api.CommitIndexApi;
+import io.codiqo.client.model.MissingAnalysesModel;
 import io.codiqo.client.model.ProjectHaltRequestModel;
 import io.codiqo.llm.review.ReviewTrace;
 import io.codiqo.util.DownloadFailedException;
@@ -53,7 +57,15 @@ public class ProjectHalts {
     }
     /** throws {@link ProjectHaltedException} when the server holds the project's runs */
     public void requireRunning(Log log, CommitIndexApi client, String apiUrl, String projectId) throws ApiException {
-        CommitIndexPublisher.listMissingAnalyses(log, client, apiUrl, projectId, null, 1);
+        missingAnalyses(log, client, apiUrl, projectId, null, 1);
+    }
+    /** the listing carries the project's halt, so it throws {@link ProjectHaltedException} while the server holds the runs */
+    public List<String> missingAnalyses(Log log, CommitIndexApi client, String apiUrl, String projectId, String branch, int limit) throws ApiException {
+        MissingAnalysesModel response = ApiRetry.call(log, "listMissingAnalyses", apiUrl, () -> client.listMissingAnalyses(projectId, branch, limit));
+        if (Objects.nonNull(response.getHalt())) {
+            throw new ProjectHaltedException(projectId, response.getHalt());
+        }
+        return Optional.ofNullable(response.getCommitShas()).orElse(Collections.emptyList());
     }
     /**
      * Records the failure as the project's halt, and says whether it was recorded. A halt that cannot be recorded is

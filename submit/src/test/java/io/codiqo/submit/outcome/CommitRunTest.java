@@ -57,6 +57,7 @@ import io.codiqo.llm.review.ReviewVerdict;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitBuildFailedException;
+import io.codiqo.submit.InMemoryCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.ProjectHaltedException;
 import io.codiqo.submit.ScriptedLanguages;
