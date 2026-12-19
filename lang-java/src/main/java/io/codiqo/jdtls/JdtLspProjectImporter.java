@@ -8,14 +8,14 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -31,6 +31,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Validate;
 import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.commons.lang3.time.DurationFormatUtils;
 import org.apache.commons.lang3.time.StopWatch;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyIncomingCallsParams;
@@ -60,6 +61,7 @@ import org.eclipse.lsp4j.services.WorkspaceService;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -151,9 +153,16 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                     start();
 
                     JdtLspProcess server = jdt;
-                    ScheduledExecutorService threadDumps = Executors.newSingleThreadScheduledExecutor(THREAD_DUMP_THREADS);
+                    Instant started = stopWatch.getStartInstant();
+                    ScheduledThreadPoolExecutor threadDumps = new ScheduledThreadPoolExecutor(1, THREAD_DUMP_THREADS);
+                    /**
+                     * The dumps not taken yet are dropped when the import ends. A scheduled executor runs its delayed
+                     * tasks after shutdown by default, and the wait for its end below would then hold every import for
+                     * half the dump timeout.
+                     */
+                    threadDumps.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
                     for (Duration after : THREAD_DUMP_TIMES) {
-                        threadDumps.schedule(() -> logThreadDump(server, stopWatch), after.toMillis(), TimeUnit.MILLISECONDS);
+                        threadDumps.schedule(() -> logThreadDump(server, started), after.toMillis(), TimeUnit.MILLISECONDS);
                     }
                     try {
                         JdtLspClient c = getClient();
@@ -166,7 +175,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                         awaitWorkspaceInitialization();
                         limitCallerSearchesToSources();
                     } finally {
-                        threadDumps.shutdownNow();
+                        /**
+                         * A dump in progress is waited for, so that none runs on after the import has ended, or
+                         * against a server the failed import is closing below.
+                         */
+                        MoreExecutors.shutdownAndAwaitTermination(threadDumps, THREAD_DUMP_TIMEOUT);
                     }
 
                     stopWatch.stop();
@@ -315,13 +328,19 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         log.info("call hierarchy searches limited to the sources of %d Java project(s)", projects.intValue());
     }
     /**
-     * A server that is gone has no threads to show, and its exit is already logged: jcmd would only fail on its pid, or,
-     * once the system gave that pid to another process, print that process's threads as the server's.
+     * A server that is gone has no threads to show, and its exit is already logged. jcmd finds the server by its pid,
+     * which the system may give to another process once the server has exited, so a dump is logged only when the server
+     * is still running after jcmd returned: this JVM keeps a child's pid from being reused until it has seen that child
+     * exit, so the threads jcmd printed were the server's.
      */
-    private void logThreadDump(JdtLspProcess server, StopWatch importing) {
+    private void logThreadDump(JdtLspProcess server, Instant started) {
         if (server.isAlive()) {
+            String importing = DurationFormatUtils.formatDurationHMS(Duration.between(started, Instant.now()).toMillis());
             try {
-                log.info("jdt.ls has been importing the work tree for %s; its threads:%n%s", importing, server.threadDump(THREAD_DUMP_TIMEOUT));
+                String dump = server.threadDump(THREAD_DUMP_TIMEOUT);
+                if (server.isAlive()) {
+                    log.info("jdt.ls has been importing the work tree for %s; its threads:%n%s", importing, dump);
+                }
             } catch (InterruptedException err) {
                 Thread.currentThread().interrupt();
             } catch (IOException err) {

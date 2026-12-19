@@ -398,7 +398,7 @@ public class JdtLspProcess implements Closeable {
             ProcessBuilder builder = new ProcessBuilder(jcmd.toString(), JCMD_UTF8_STDOUT, JCMD_UTF8_STDERR, String.valueOf(pid), "Thread.print", "-l")
                     .redirectErrorStream(true)
                     .redirectOutput(output.toFile());
-            builder.environment().keySet().removeIf(name -> Strings.CI.equalsAny(name, JVM_OPTION_VARIABLES));
+            removeJvmOptionVariables(builder.environment());
 
             Process print = builder.start();
             try {
@@ -411,11 +411,19 @@ public class JdtLspProcess implements Closeable {
                 }
                 throw new IOException(String.format("%s printed no thread dump within %s", jcmd, timeout));
             } finally {
-                print.destroyForcibly();
+                /**
+                 * destroyForcibly only asks the process to end. On Windows a jcmd that has not ended yet still holds
+                 * its output file open, and the delete below would fail and replace this method's own result.
+                 */
+                print.destroyForcibly().waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             }
         } finally {
             Files.deleteIfExists(output);
         }
+    }
+    @VisibleForTesting
+    public static void removeJvmOptionVariables(Map<String, String> environment) {
+        environment.keySet().removeIf(name -> Strings.CI.equalsAny(name, JVM_OPTION_VARIABLES));
     }
     private static class OSDetector extends kr.motd.maven.os.Detector {
         private final Log log;

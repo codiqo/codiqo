@@ -1,5 +1,6 @@
 package io.codiqo.jdtls;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -7,14 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.concurrent.CountDownLatch;
+import java.util.Map;
 
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.SystemUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.google.common.util.concurrent.Uninterruptibles;
+import com.google.common.collect.Maps;
 
 /** the threads of a running JVM as the jcmd beside its java prints them, which the import logs when it runs long */
 class ThreadDumpTest {
@@ -32,8 +33,8 @@ class ThreadDumpTest {
         assertTrue(Strings.CS.contains(dump, "theThreadsOfARunningJvmArePrintedWithTheirStacks"), dump);
     }
     /**
-     * jcmd starts without the JVM option variables, so the line quoting them is never part of the dump; the check
-     * bites wherever the build sets one of them, as a CI job with an APM agent does
+     * the line quoting a JVM option variable is never part of the dump; this check bites only where the build sets one
+     * of them, as a CI job with an APM agent does, and the removal itself is pinned below
      */
     @Test
     void theJvmOptionVariablesAreNotQuoted() throws Exception {
@@ -41,19 +42,33 @@ class ThreadDumpTest {
 
         assertFalse(Strings.CS.contains(dump, "Picked up"), dump);
     }
-    /** an Eclipse job names its worker thread, and a job named after a project can hold any character */
+    /** a Windows environment reads a variable's name in any case, so each spelling is removed */
+    @Test
+    void theJvmOptionVariablesAreRemovedInAnyCase() {
+        Map<String, String> environment = Maps.newHashMap(Map.of(
+                "Java_Tool_Options", "-Dapi.key=secret",
+                "_java_options", "-Dapi.key=secret",
+                "JDK_JAVA_OPTIONS", "-Dapi.key=secret",
+                "PATH", "/usr/bin"));
+
+        JdtLspProcess.removeJvmOptionVariables(environment);
+
+        assertEquals(Map.of("PATH", "/usr/bin"), environment);
+    }
+    /**
+     * an Eclipse job names its worker thread, and a job named after a project can hold any character: the test's own
+     * thread carries such a name while it waits for jcmd
+     */
     @Test
     void aThreadNameOutsideAsciiIsPrintedAsItIs() throws Exception {
-        CountDownLatch done = new CountDownLatch(1);
-        Thread named = new Thread(() -> Uninterruptibles.awaitUninterruptibly(done), "Worker-1: Building Projekt-Ünïcødé-тест");
-        named.setDaemon(true);
-        named.start();
+        String name = Thread.currentThread().getName();
+        Thread.currentThread().setName("Worker-1: Building Projekt-Ünïcødé-тест");
         try {
             String dump = JdtLspProcess.threadDump(JCMD, ProcessHandle.current().pid(), TIMEOUT);
 
             assertTrue(Strings.CS.contains(dump, "Projekt-Ünïcødé-тест"), dump);
         } finally {
-            done.countDown();
+            Thread.currentThread().setName(name);
         }
     }
     @Test
