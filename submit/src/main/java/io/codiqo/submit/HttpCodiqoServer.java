@@ -92,7 +92,7 @@ public final class HttpCodiqoServer implements CodiqoServer {
     }
     @Override
     public void exclude(String commitSha, AnalysisExcludeModel exclusion) throws Exception {
-        AnalysisSubmitter.exclude(apiUrl, credential(), connectTimeoutSeconds, readTimeoutSeconds, commitSha, exclusion, hiding, log);
+        AnalysisSubmitter.exclude(apiUrl, credential(), connectTimeoutSeconds, readTimeoutSeconds, projectCode, commitSha, exclusion, hiding, log);
     }
     @Override
     public AnalysisAcceptedModel submit(AnalysisSubmissionModel submission, Optional<File> reviewTrace) throws Exception {

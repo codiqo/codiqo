@@ -270,26 +270,33 @@ public class AnalysisSubmitter {
             CodiqoCredential credential,
             long connectTimeoutSeconds,
             long readTimeoutSeconds,
+            String projectCode,
             String commitSha,
             AnalysisExcludeModel body,
             SourceHiding hiding,
             Log log) throws ApiException {
-        exclude(buildClient(apiUrl, credential, connectTimeoutSeconds, readTimeoutSeconds), apiUrl, commitSha, body, hiding, log);
+        exclude(buildClient(apiUrl, credential, connectTimeoutSeconds, readTimeoutSeconds), apiUrl, projectCode, commitSha, body, hiding, log);
     }
-    /** the exclusion's source is hidden in place before it is sent, over a client the caller already holds */
+    /**
+     * The exclusion's source is hidden in place before it is sent, over a client the caller already holds. It names the
+     * project whose run excludes the commit: a sha is unique per project, not per organization, and two builds in one
+     * repository hold the same commits, so the server's exclusion by sha alone refuses a sha more than one project holds.
+     */
     public static void exclude(
             AnalysisApi client,
             String apiUrl,
+            String projectCode,
             String commitSha,
             AnalysisExcludeModel body,
             SourceHiding hiding,
             Log log) throws ApiException {
-        log.info("excluding commit " + commitSha + " at " + apiUrl + " (reason: " + body.getReason() + ", category: " + body.getCategory() + ", files: " + body.getFiles().size() + ")");
+        log.info("excluding commit " + commitSha + " of " + projectCode + " at " + apiUrl + " (reason: " + body.getReason() + ", category: " + body.getCategory()
+                + ", files: " + body.getFiles().size() + ")");
 
         hiding.hide(body);
 
-        ApiRetry.call(log, "excludeAnalysis", apiUrl, () -> {
-            client.excludeAnalysis(commitSha, body);
+        ApiRetry.call(log, "excludeCommit", apiUrl, () -> {
+            client.excludeCommit(projectCode, commitSha, body);
             return new Object();
         });
     }
