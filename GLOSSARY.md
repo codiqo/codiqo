@@ -39,7 +39,8 @@ _Avoid_: deep analysis, code analysis
 **Module set**:
 The modules of a commit's build that its analysis reads, the modules `codiqo.excludeProjects` left out, and the rule
 that gives each file of the work tree its module. The build that compiled the commit makes it; a failed build's
-source-only index has one project that owns the whole work tree, and a commit not yet built has none.
+source-only index has one project that owns the whole work tree and leaves out the same modules, and a commit not yet
+built has none.
 _Avoid_: reactor
 
 **Exclusion**:

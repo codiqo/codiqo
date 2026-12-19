@@ -1,7 +1,5 @@
 package io.codiqo.maven;
 
-import static java.util.function.Predicate.not;
-
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -216,9 +214,7 @@ public final class MavenReactorWalk {
         }
 
         for (MavenProject leaf : leaves) {
-            Path pom = Maven.inRealDirectory(leaf.getFile());
-            boolean namedByFile = BooleanUtils.negate(Maven.POM_FILE.equals(leaf.getFile().getName()));
-            if (BooleanUtils.and(new boolean[] { namedByFile, MavenProjects.isCode(leaf), codeByDirectory.get(pom.getParent()).stream().anyMatch(not(pom::equals)) })) {
+            if (BooleanUtils.and(new boolean[] { MavenProjects.isCode(leaf), MavenProjects.sharesItsDirectory(Maven.inRealDirectory(leaf.getFile()), codeByDirectory) })) {
                 log.warn(String.format("module %s shares its directory with another module the analysis collects and is left out of it: codiqo tells modules apart by their directories", leaf.getFile()));
             } else {
                 collected.add(leaf);

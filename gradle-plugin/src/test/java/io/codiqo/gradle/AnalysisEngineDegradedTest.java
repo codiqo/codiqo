@@ -36,14 +36,18 @@ import com.sun.net.httpserver.HttpServer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import com.google.common.collect.Maps;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CodeUnitModel;
+import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.core.logging.SlfLogFactory;
 import io.codiqo.gradle.model.AnalysisRequest;
 import io.codiqo.gradle.model.ModuleBuildData;
+import io.codiqo.gradle.model.ModuleData;
 import io.codiqo.submit.CommitBuildFailedException;
 import io.codiqo.submit.SubmissionAssembly;
 import io.codiqo.submit.auth.CredentialStore;
@@ -51,6 +55,7 @@ import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitOutcome;
 import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.submit.outcome.ModuleBuild;
+import org.apache.commons.collections4.CollectionUtils;
 
 /** a build-failed commit is routed as on Maven */
 class AnalysisEngineDegradedTest {
@@ -114,6 +119,30 @@ class AnalysisEngineDegradedTest {
         } finally {
             Files.setPosixFilePermissions(unreadable, PosixFilePermissions.fromString("rwx------"));
         }
+    }
+    /**
+     * A failed build's source-only index leaves out the modules codiqo.excludeProjects names, as the full analysis does:
+     * a changed file of one is still listed, with no code units, where the same run without the exclusion parses it.
+     */
+    @Test
+    void aBrokenBuildLeavesOutTheModulesTheRunExcludes() throws Exception {
+        commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int one() {\n        return 1;\n    }\n}\n");
+        commit(OTHER_SOURCE, "package p.other;\n\nclass Other {\n    int one() {\n        return 1;\n    }\n}\n");
+        Files.writeString(tempDir.resolve(OTHER_SOURCE), "package p.other;\n\nclass Other {\n    int one() {\n        return 1 + 1;\n    }\n}\n", StandardCharsets.UTF_8);
+        git.add().addFilepattern(OTHER_SOURCE).call();
+        RevCommit broken = commit(APP_SOURCE, "package p.app;\n\nclass App {\n    int one() {\n        return 1 + 1;\n    }\n}\n");
+
+        AnalysisRequest request = request();
+        request.getModules().add(module("app"));
+        request.getModules().add(module("other"));
+        assertTrue(CollectionUtils.isNotEmpty(codeUnits(degraded(request, args(broken)), OTHER_SOURCE)), "without the exclusion the module's file is parsed");
+
+        RunArgs excluding = args(broken);
+        excluding.setExcludeProjects("other");
+        AnalysisSubmissionModel submission = degraded(request, excluding);
+
+        assertTrue(CollectionUtils.isNotEmpty(codeUnits(submission, APP_SOURCE)), "an analysed module's file keeps its code units");
+        assertTrue(CollectionUtils.isEmpty(codeUnits(submission, OTHER_SOURCE)), "an excluded module's file is listed with no code units");
     }
     /**
      * A run told not to tolerate a broken build fails before the review starts, as on Maven. The credential store is
@@ -406,6 +435,23 @@ class AnalysisEngineDegradedTest {
         toReturn.setInputs(List.of(directory.resolve(SOURCES).toString()));
         toReturn.setCompilerOutputs(compilerOutputs);
         return toReturn;
+    }
+    private static AnalysisSubmissionModel degraded(AnalysisRequest request, RunArgs args) throws Exception {
+        return AnalysisEngine.commitRun(request, AnalysisEngine.server(request, args, LOG), args, LOGS)
+                .degradedSubmission(new BuildVerdict.Failed("build failed", AnalysisExcludeCategory.BUILD_FAILURE, BUILD_FAILURE_DETAIL, false, CompileFailure.none()))
+                .getSubmissionModel();
+    }
+    /** a leaf project of the build, as the collector reads it from Gradle's model */
+    private ModuleData module(String name) {
+        ModuleData toReturn = new ModuleData();
+        toReturn.setId(":" + name);
+        toReturn.setGroupId("com.example");
+        toReturn.setArtifactId(name);
+        toReturn.setBaseDirectory(tempDir.resolve(name).toString());
+        return toReturn;
+    }
+    private static List<CodeUnitModel> codeUnits(AnalysisSubmissionModel submission, String path) {
+        return Maps.uniqueIndex(submission.getFiles(), FileChangeModel::getPath).get(path).getCodeUnits();
     }
     private static AnalysisRequest request() {
         AnalysisRequest toReturn = new AnalysisRequest();

@@ -424,7 +424,7 @@ class CompileReportEventSpyTest {
         return toReturn;
     }
     private CompileReport.ModuleBuild module(String artifactId, List<String> downstream, CompileReport.Result result, String messages) {
-        return new CompileReport.ModuleBuild("demo:" + artifactId + ":1", basedir(artifactId), "jar", List.of(sourceRoot(artifactId)), downstream, result, messages);
+        return new CompileReport.ModuleBuild("demo:" + artifactId + ":1", basedir(artifactId), new File(basedir(artifactId), "pom.xml").getAbsolutePath(), "jar", List.of(sourceRoot(artifactId)), downstream, result, messages);
     }
     private String basedir(String module) {
         return tempDir.resolve(module).toAbsolutePath().toString();
@@ -445,6 +445,7 @@ class CompileReportEventSpyTest {
             toReturn.add(new CompileReport.ModuleBuild(
                     properties.getProperty(prefix + CompileReport.ID),
                     properties.getProperty(prefix + CompileReport.BASEDIR),
+                    properties.getProperty(prefix + CompileReport.POM),
                     properties.getProperty(prefix + CompileReport.PACKAGING),
                     Arrays.asList(StringUtils.split(properties.getProperty(prefix + CompileReport.INPUTS), CompileReport.LIST_SEPARATOR)),
                     Arrays.asList(StringUtils.split(properties.getProperty(prefix + CompileReport.DOWNSTREAM), CompileReport.LIST_SEPARATOR)),

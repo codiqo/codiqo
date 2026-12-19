@@ -174,6 +174,7 @@ public class CompileReportEventSpy extends AbstractEventSpy {
             modules.put(key(project), new CompileReport.ModuleBuild(
                     key(project),
                     project.getBasedir().getAbsolutePath(),
+                    project.getFile().getAbsolutePath(),
                     project.getPackaging(),
                     inputs(project),
                     downstream(project, graph, naming),

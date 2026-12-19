@@ -9,8 +9,9 @@ import java.util.Optional;
  * The modules of a commit's build that its analysis reads, one {@link ProjectSpec} each in the order the build lists
  * them, the directories of the modules {@code codiqo.excludeProjects} left out, and the rule that gives each file of the
  * work tree its module. The build that compiled the commit makes it ({@code CommitBuild.projects()}), and a failed
- * build's source-only index makes one of the single project that owns the whole work tree. The modules hold nothing
- * of their own to release; closing the set closes the class graph they share, once the commit is analysed.
+ * build's source-only index makes one of the single project that owns the whole work tree and the same modules left
+ * out ({@code CommitBuild.sourceOnlyModules()}). The modules hold nothing of their own to release; closing the set
+ * closes the class graph they share, once the commit is analysed.
  */
 public final class ModuleSet implements AutoCloseable {
     private final List<ProjectSpec> projects;
@@ -62,9 +63,16 @@ public final class ModuleSet implements AutoCloseable {
         classGraph.close();
     }
     /**
-     * The given projects, with no module left out and no class graph, so the set has nothing to close: a failed build's
-     * source-only index has the one project that owns the whole work tree, and a commit not yet built, or scored from
-     * its diff alone, has none.
+     * The one project that owns the whole work tree and the directories of the modules {@code codiqo.excludeProjects}
+     * left out, for the source-only index of a commit whose build failed. It has no class graph, so it has nothing to
+     * close.
+     */
+    public static ModuleSet ofWorkTree(ProjectSpec workTree, List<File> excludedDirectories) {
+        return new ModuleSet(List.of(workTree), excludedDirectories, () -> { });
+    }
+    /**
+     * The given projects, with no module left out and no class graph, so the set has nothing to close: a commit not yet
+     * built, or scored from its diff alone, has none.
      */
     public static ModuleSet of(ProjectSpec... projects) {
         return new ModuleSet(List.of(projects), List.of(), () -> { });

@@ -65,7 +65,7 @@ class BuildBackoffTimeoutTest {
     void aLastAttemptThatTimedOutSaysSo() throws Exception {
         Path source = workTree.toRealPath().resolve(SOURCE);
         maven = new ScriptedMaven(request -> {
-            CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:app:1", workTree.toRealPath().toString(), "jar",
+            CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:app:1", workTree.toRealPath().toString(), workTree.toRealPath().resolve("pom.xml").toString(), "jar",
                     List.of(workTree.toRealPath().resolve("src/main/java").toString()), List.of(), CompileReport.Result.FAILED,
                     source + ":[1,10] cannot find symbol" + StringUtils.LF)),
                     Path.of(request.getProperties().getProperty(CompileReport.PROP_REPORT_FILE)));

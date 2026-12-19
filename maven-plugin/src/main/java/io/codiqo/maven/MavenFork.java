@@ -151,6 +151,17 @@ public final class MavenFork implements AutoCloseable {
     private File compileReportFile;
 
     /**
+     * A copy of the last report a compile run wrote, for the source-only index of a failed build: a compile that failed,
+     * or one that passed before the test run failed. A later time-machine rung that wrote none (it timed out, or failed
+     * while Maven built its models on newer snapshots) keeps the copy of the rung before it: every rung builds the same
+     * commit's POMs, and the failed build's verdict, its compile errors included, comes from the first, commit-faithful
+     * attempt. It is copied rather than parsed, and parsed only when a failed build asks for its modules: the event spy
+     * that writes it is resolved apart from this plugin, so on a snapshot it can be another build's, whose report this
+     * plugin may not read, and parsing every report would fail commits whose build passed.
+     */
+    private File reactorReport;
+
+    /**
      * The snapshot pin of the last run, all three set together by a time-machine run and cleared by one that pins
      * nothing: the private local repository (privateLocalRepository), the settings file that points at it, and the
      * directory where the time-machine extension records which snapshot timestamp each dependency resolved to.
@@ -190,6 +201,24 @@ public final class MavenFork implements AutoCloseable {
     /** the snapshot pin the last run built with; empty after a run that pinned nothing */
     public Optional<SnapshotPin> snapshotPin() {
         return Optional.ofNullable(localRepository).map(repository -> new SnapshotPin(repository, userSettings, metaDir));
+    }
+    /**
+     * The reactor's modules as a compile run's event spy reported them, every module the build would have built included,
+     * or none when no compile run wrote a report (a fork without the event spy, or a build that failed before Maven built
+     * its reactor) or the report cannot be read. An unreadable report is the event spy of another codiqo build, whose
+     * format can break the reader in any way it changed (a value it does not know, a key it does not write), so every
+     * failure to read it is logged and leaves no module out, as no report does, rather than failing a commit whose source
+     * can still be indexed.
+     */
+    public List<ReactorBuild.Module> reactorModules() {
+        if (Objects.nonNull(reactorReport)) {
+            try {
+                return ReactorBuild.read(reactorReport.toPath());
+            } catch (IOException | RuntimeException err) {
+                log.warn("the compile report cannot be read, so the failed build's source-only index leaves no module out", err);
+            }
+        }
+        return List.of();
     }
     /**
      * The snapshot metadata directory is deleted with the fork: the commit's project model reads it until the submission
@@ -474,6 +503,14 @@ public final class MavenFork implements AutoCloseable {
             }
         }
         took.stop();
+
+        if (BuildPhase.COMPILE == phase && Objects.nonNull(compileReportFile) && compileReportFile.length() > 0L) {
+            if (Objects.isNull(reactorReport)) {
+                reactorReport = File.createTempFile("codiqo-reactor-", ".properties");
+                reactorReport.deleteOnExit();
+            }
+            Files.copy(compileReportFile.toPath(), reactorReport.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
 
         if (timedOut || result.getExitCode() != 0) {
             /**
