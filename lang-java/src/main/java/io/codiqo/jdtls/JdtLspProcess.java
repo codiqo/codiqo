@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.commons.lang3.time.StopWatch;
@@ -58,6 +60,14 @@ public class JdtLspProcess implements Closeable {
     private static final Joiner LAUNCH_FAILURE_CAUSES = Joiner.on("; ");
     private static final long GRACEFUL_SHUTDOWN_MINUTES = 1L;
     private static final long FORCED_SHUTDOWN_SECONDS = 30L;
+    /**
+     * The variables every JVM, or the java launcher, reads options from, and prints when set (see threadDump). They are
+     * matched ignoring case: a Windows environment reads a name in any case, while the copy a ProcessBuilder holds keeps
+     * each name as it was spelled.
+     */
+    private static final String[] JVM_OPTION_VARIABLES = { "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS" };
+    private static final String JCMD_UTF8_STDOUT = "-J-Dstdout.encoding=UTF-8";
+    private static final String JCMD_UTF8_STDERR = "-J-Dstderr.encoding=UTF-8";
 
     private final CompletableFuture<Integer> exitFuture = new CompletableFuture<>();
     private final Log log;
@@ -67,6 +77,7 @@ public class JdtLspProcess implements Closeable {
     private final Path configDir;
     private final Map<String, Object> runtime;
     private final Path extensionBundle;
+    private final Path jcmd;
 
     public JdtLspProcess(LogFactory logFactory, RunArgs args, Fetch fetch, int port) throws IOException {
         this.log = logFactory.getLogger(getClass());
@@ -109,7 +120,9 @@ public class JdtLspProcess implements Closeable {
                     .orElseThrow(() -> new IllegalStateException("could not find 'equinox' launcher jar"));
         }
 
-        String java = serverJdk.getHome().toPath().normalize().resolve("bin").resolve(SystemUtils.IS_OS_WINDOWS ? "java.exe" : "java").toFile().getAbsolutePath();
+        Path bin = serverJdk.getHome().toPath().normalize().resolve("bin");
+        String java = bin.resolve(SystemUtils.IS_OS_WINDOWS ? "java.exe" : "java").toFile().getAbsolutePath();
+        this.jcmd = bin.resolve(SystemUtils.IS_OS_WINDOWS ? "jcmd.exe" : "jcmd");
 
         List<String> cmd = Lists.newArrayList();
         cmd.add(java);
@@ -250,6 +263,14 @@ public class JdtLspProcess implements Closeable {
             return Optional.empty();
         }
     }
+    /**
+     * Every thread of the server with its stack, the locks it holds and the one it waits for (jcmd Thread.print -l),
+     * printed by the jcmd of the JDK the server runs on, whose attach protocol is the server's own. A JDK without jcmd
+     * (a runtime image linked without jdk.jcmd) has none to give, and the reason comes back as the exception.
+     */
+    public String threadDump(Duration timeout) throws IOException, InterruptedException {
+        return threadDump(jcmd, fork.pid(), timeout);
+    }
     @Override
     public void close() throws IOException {
         try {
@@ -358,6 +379,43 @@ public class JdtLspProcess implements Closeable {
             }
         }
         return Optional.empty();
+    }
+    /**
+     * What jcmd prints for the process, read from a file rather than a pipe: a large server's dump outgrows the pipe's
+     * buffer, and jcmd blocked on a full pipe would never exit. A jcmd still running at the timeout is killed, and so is
+     * one whose wait was interrupted, since nothing would read what it prints.
+     *
+     * <p>jcmd is a JVM of its own, and one started with JAVA_TOOL_OPTIONS, _JAVA_OPTIONS or JDK_JAVA_OPTIONS set prints
+     * the variable's value first ("Picked up JAVA_TOOL_OPTIONS: ..."), with whatever credential a CI job put there (an
+     * APM agent's API key), and the dump is logged whole: jcmd starts without them, as it needs none to attach. It also
+     * writes its output in the platform's encoding, which reading the file as UTF-8 failed on for any thread or job
+     * name outside ASCII on a machine whose encoding is not UTF-8, so it is told to write UTF-8.
+     */
+    @VisibleForTesting
+    public static String threadDump(Path jcmd, long pid, Duration timeout) throws IOException, InterruptedException {
+        Path output = Files.createTempFile("jdtls-threads", null);
+        try {
+            ProcessBuilder builder = new ProcessBuilder(jcmd.toString(), JCMD_UTF8_STDOUT, JCMD_UTF8_STDERR, String.valueOf(pid), "Thread.print", "-l")
+                    .redirectErrorStream(true)
+                    .redirectOutput(output.toFile());
+            builder.environment().keySet().removeIf(name -> Strings.CI.equalsAny(name, JVM_OPTION_VARIABLES));
+
+            Process print = builder.start();
+            try {
+                if (print.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                    String printed = Files.readString(output, StandardCharsets.UTF_8);
+                    if (print.exitValue() == 0) {
+                        return printed;
+                    }
+                    throw new IOException(String.format("%s exited with %d: %s", jcmd, print.exitValue(), StringUtils.strip(printed)));
+                }
+                throw new IOException(String.format("%s printed no thread dump within %s", jcmd, timeout));
+            } finally {
+                print.destroyForcibly();
+            }
+        } finally {
+            Files.deleteIfExists(output);
+        }
     }
     private static class OSDetector extends kr.motd.maven.os.Detector {
         private final Log log;
