@@ -703,6 +703,48 @@ paths:
         - apiKey: []
         - bearerAuth: []
 
+  /api/v1/projects/{projectId}/commits/{commitSha}/exclude:
+    patch:
+      operationId: excludeCommit
+      x-spring-provide-args: *credentialArgs
+      tags: [Analysis]
+      summary: Exclude a commit of the project from scoring
+      description: |
+        Excludes the project's commit: its analysis, or one made from its index entry when it has none. A sha is unique
+        per project, not per organization: two builds in one repository, or a fork analysed as a project of its own,
+        hold the same commits, so the exclusion names the project whose run excluded the commit. excludeAnalysis, which
+        names the sha alone, stays for older plugins and refuses a sha more than one project holds.
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: commitSha
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{40}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalysisExcludeModel'
+      responses:
+        '204':
+          description: Commit excluded, or left as it is when a person's inclusion or a hold overrules the exclusion
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        - apiKey: []
+        - bearerAuth: []
+
   /api/v1/projects/{projectId}/hotspots:
     post:
       operationId: submitHotspots
