@@ -821,9 +821,10 @@ public class RunArgs {
     private transient File outputDirectory;
 
     /**
-     * Generated {@code settings.xml} pointing the language server at the private local repository the commit's build
-     * resolved its snapshots into, so its own resolution reads the versions the build used. Set by the Maven commit build
-     * from the fork's snapshot pin once the compile run passed; unset when the build pinned nothing.
+     * Generated {@code settings.xml} pointing the language server at the local repository the analysed build resolved
+     * into, so its own resolution reads the versions the build used. Set by the Maven commit build from the fork's
+     * snapshot pin once the compile run passed, unset when the build pinned nothing, and by analyze-uncommitted-changes
+     * from the Maven session it runs in.
      */
     @Nullable
     private transient File mavenUserSettings;

@@ -271,7 +271,16 @@ public final class MavenCommitBuild implements CommitBuild {
      */
     @Override
     public AutoCloseable importable() throws IOException {
-        MavenProjects.purgeNonJavaSourceJars(log, mavenSession, jdtSourceExclusions, args, reactors);
+        /**
+         * The source jars are purged from the repository the language server reads: the fork's private repository when
+         * the time machine pinned the build's snapshots, since the settings file the server is started with names it,
+         * and the session's otherwise. Purged from the session's alone, the jars the fork downloaded into the private
+         * repository stay, and the server hangs on the very source jar jdtSourceExclusions names.
+         */
+        File localRepository = fork.snapshotPin()
+                .map(MavenFork.SnapshotPin::getLocalRepository)
+                .orElseGet(() -> mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir());
+        MavenProjects.purgeNonJavaSourceJars(log, mavenSession, localRepository, jdtSourceExclusions, args, reactors);
         return outOfModuleResources.relax(args.getGit().getWorkTree());
     }
     /**

@@ -2,12 +2,14 @@ package io.codiqo.maven;
 
 import static java.util.function.Predicate.not;
 
+import java.io.File;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
@@ -212,7 +214,20 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
      * reactor, so nothing is built or forked here.
      */
     private Optional<SubmissionContext> analyse(RunArgs args, ModuleSet modules) throws Exception {
-        MavenProjects.purgeNonJavaSourceJars(getLog(), mavenSession, jdtSourceExclusions, args, reactors);
+        File localRepository = mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir();
+        MavenProjects.purgeNonJavaSourceJars(getLog(), mavenSession, localRepository, jdtSourceExclusions, args, reactors);
+
+        /**
+         * The language server's Maven import resolves the reactor again in a process of its own, and without a settings
+         * file of codiqo's it reads ~/.m2/settings.xml and ~/.m2/repository, while this session resolved the reactor with
+         * the -s and -gs files and the -Dmaven.repo.local it was started with. A profile active in the user's file with a
+         * repository only a build extension's wagon reaches then failed m2e on an annotation processor's dependency, and
+         * most modules of the reactor were imported without a Java project, which leaves every caller lookup in them
+         * empty; the source jars purged above were purged from a repository the server did not read. It gets the
+         * session's settings with the session's local repository, as a commit's build gives it the fork's.
+         */
+        File languageServerSettings = LanguageServerMavenSettings.write(mavenSession, localRepository, getLog());
+        args.setMavenUserSettings(languageServerSettings);
 
         LogFactory logFactory = new MavenLogFactory(getLog());
         try (Fetch fetch = new Fetch(args)) {
@@ -247,6 +262,9 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
                     case FullAnalysis.Excluded excluded -> getLog().warn(String.format("nothing to submit: %s", excluded.getExclusion().getReason()));
                 }
             }
+        } finally {
+            /** the file carries the session's server credentials, and the language server is stopped by now */
+            FileUtils.deleteQuietly(languageServerSettings);
         }
         return Optional.empty();
     }
