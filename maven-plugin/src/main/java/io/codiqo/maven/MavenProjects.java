@@ -151,7 +151,7 @@ public class MavenProjects {
         return new ModuleSet(modules, excludedDirectories, graphSpec);
     }
     @SuppressWarnings("deprecation")
-    public void purgeNonJavaSourceJars(Log log, MavenSession mavenSession, String jdtSourceExclusions, RunArgs args, Collection<MavenProject> projects) throws IOException {
+    public void purgeNonJavaSourceJars(Log log, MavenSession mavenSession, File localRepository, String jdtSourceExclusions, RunArgs args, Collection<MavenProject> projects) throws IOException {
         List<String> exclusions = Splitter.on(',').trimResults().omitEmptyStrings().splitToList(StringUtils.defaultString(jdtSourceExclusions));
         if (CollectionUtils.isNotEmpty(exclusions)) {
             LocalRepositoryManager localRepoManager = mavenSession.getRepositorySession().getLocalRepositoryManager();
@@ -169,9 +169,7 @@ public class MavenProjects {
                                         SOURCES_CLASSIFIER,
                                         JAR_EXTENSION,
                                         artifact.getVersion());
-                                File sourceJar = new File(
-                                        localRepoManager.getRepository().getBasedir(),
-                                        localRepoManager.getPathForLocalArtifact(sources));
+                                File sourceJar = new File(localRepository, localRepoManager.getPathForLocalArtifact(sources));
                                 if (sourceJar.exists()) {
                                     log.info("purging source JAR: " + sourceJar.getAbsolutePath());
                                     if (sourceJar.delete()) {
