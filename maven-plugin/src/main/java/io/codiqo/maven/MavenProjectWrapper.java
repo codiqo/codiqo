@@ -1,7 +1,6 @@
 package io.codiqo.maven;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.Collection;
 import java.util.Date;
 import java.util.Map;
@@ -94,8 +93,13 @@ public class MavenProjectWrapper implements MavenProjectSpec {
     public String toString() {
         return name;
     }
+    /**
+     * Closes nothing. A module reads the class graph its build shares through the delegated {@code scan}, and Lombok's
+     * {@code @Delegate} would otherwise generate a {@code close()} that closes that graph, so closing one module would
+     * close it for every other module still reading it. The module set closes the graph once, after the commit is
+     * analysed.
+     */
     @Override
-    public void close() throws IOException {
-
+    public void close() {
     }
 }

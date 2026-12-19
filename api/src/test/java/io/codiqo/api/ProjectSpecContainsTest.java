@@ -115,9 +115,6 @@ class ProjectSpecContainsTest {
             @Override
             public void setLatestSourceModified(Date date) {
             }
-            @Override
-            public void close() {
-            }
         };
     }
 }

@@ -40,7 +40,7 @@ _Avoid_: deep analysis, code analysis
 The modules of a commit's build that its analysis reads, the modules `codiqo.excludeProjects` left out, and the rule
 that gives each file of the work tree its module. The build that compiled the commit makes it; a failed build's
 source-only index has one project that owns the whole work tree, and a commit not yet built has none.
-_Avoid_: reactor, projects list
+_Avoid_: reactor
 
 **Exclusion**:
 A commit recorded as not counting toward the project's figures, with a category and a reason. It counts again when

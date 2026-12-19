@@ -1,11 +1,10 @@
 package io.codiqo.api;
 
-import java.io.Closeable;
 import java.io.File;
 import java.util.Date;
 import java.util.Optional;
 
-public interface ProjectSpec extends Closeable {
+public interface ProjectSpec {
     String getId();
     String getName();
     String getDescription();

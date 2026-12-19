@@ -160,8 +160,8 @@ public final class CommitRun {
      */
     @VisibleForTesting
     public SubmissionContext degradedSubmission(BuildVerdict.Failed failed) throws Exception {
-        try (ModuleSet workTree = ModuleSet.of(build.sourceOnlyProject())) {
-            return sourceOnlySubmission(failed, workTree);
+        try {
+            return sourceOnlySubmission(failed, ModuleSet.of(build.sourceOnlyProject()));
         } catch (IOException err) {
             log.warn("commit %s: source-only degraded index failed (%s) — falling back to diff-only scoring", args.getCommitId(), ExceptionUtils.getRootCauseMessage(err));
             return diffOnlySubmission(failed, err);
