@@ -58,6 +58,7 @@ class AnalysisEngineDegradedTest {
     private static final Log LOG = LOGS.getLogger(AnalysisEngineDegradedTest.class);
     /** a call that should never be made fails here rather than reaching Codiqo's own API */
     private static final String UNREACHABLE_API = "http://127.0.0.1:1";
+    private static final String PROJECT = "com.example:app";
     private static final String BUILD_FAILURE_DETAIL = "Execution failed for task ':compileJava'.";
     private static final String SOURCES = "src/main/java";
     private static final String APP_SOURCE = "app/src/main/java/p/app/App.java";
@@ -150,7 +151,7 @@ class AnalysisEngineDegradedTest {
         List<String> calls = Lists.newCopyOnWriteArrayList();
         List<String> bodies = Lists.newCopyOnWriteArrayList();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v1/analyses", exchange -> {
+        server.createContext("/api/v1/projects", exchange -> {
             calls.add(exchange.getRequestMethod() + StringUtils.SPACE + exchange.getRequestURI().getPath());
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(204, -1);
@@ -172,7 +173,7 @@ class AnalysisEngineDegradedTest {
             server.stop(0);
         }
 
-        assertEquals(List.of("PATCH /api/v1/analyses/commit/" + docs.getName() + "/exclude"), calls);
+        assertEquals(List.of("PATCH /api/v1/projects/" + PROJECT + "/commits/" + docs.getName() + "/exclude"), calls, "the exclusion names the run's project");
         assertTrue(Strings.CS.contains(bodies.get(0), AnalysisExcludeCategory.NO_ANALYZABLE_DIFF.getValue()), bodies.get(0));
         assertTrue(Strings.CS.contains(bodies.get(0), "README.md"), "with the diff the backend records: " + bodies.get(0));
     }
@@ -184,7 +185,7 @@ class AnalysisEngineDegradedTest {
     void aBrokenBuildNobodyReviewedIsExcludedWithItsSourcesStatistics() throws Exception {
         List<String> bodies = Lists.newCopyOnWriteArrayList();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v1/analyses", exchange -> {
+        server.createContext("/api/v1/projects", exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
@@ -316,7 +317,7 @@ class AnalysisEngineDegradedTest {
     void aDownloadTheBuildCouldNotMakeExcludesTheCommitAsTheEnvironments() throws Exception {
         List<String> bodies = Lists.newCopyOnWriteArrayList();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v1/analyses", exchange -> {
+        server.createContext("/api/v1/projects", exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
@@ -363,7 +364,7 @@ class AnalysisEngineDegradedTest {
 
         List<String> bodies = Lists.newCopyOnWriteArrayList();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/v1/analyses", exchange -> {
+        server.createContext("/api/v1/projects", exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
@@ -409,7 +410,7 @@ class AnalysisEngineDegradedTest {
     private static AnalysisRequest request() {
         AnalysisRequest toReturn = new AnalysisRequest();
         toReturn.setRootPath(":");
-        toReturn.setRootCode("com.example:app");
+        toReturn.setRootCode(PROJECT);
         toReturn.setRootName("app");
         toReturn.setApiUrl(UNREACHABLE_API);
         toReturn.setResourceUrl(RunArgs.DEFAULT_RESOURCE_URL);

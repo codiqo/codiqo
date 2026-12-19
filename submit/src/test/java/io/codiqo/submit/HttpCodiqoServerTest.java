@@ -48,7 +48,7 @@ class HttpCodiqoServerTest {
     void theCredentialIsResolvedOnceForEveryCall() throws Exception {
         List<String> calls = Lists.newCopyOnWriteArrayList();
         HttpServer api = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        api.createContext("/api/v1/analyses", exchange -> {
+        api.createContext("/api/v1/projects", exchange -> {
             calls.add(exchange.getRequestMethod() + StringUtils.SPACE + exchange.getRequestURI().getPath());
             exchange.getRequestBody().readAllBytes();
             exchange.sendResponseHeaders(HttpResponseStatus.NO_CONTENT.code(), -1);
@@ -68,7 +68,8 @@ class HttpCodiqoServerTest {
             api.stop(0);
         }
 
-        assertEquals(List.of("PATCH /api/v1/analyses/commit/" + SHA + "/exclude", "PATCH /api/v1/analyses/commit/" + SHA + "/exclude"), calls);
+        String path = "PATCH /api/v1/projects/" + PROJECT + "/commits/" + SHA + "/exclude";
+        assertEquals(List.of(path, path), calls, "the exclusion names the run's project");
         assertEquals(1, resolved.get());
     }
     /** a hidden-source run's exclusion and hotspots leave without the code, whichever of them is sent */
