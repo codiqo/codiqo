@@ -863,6 +863,23 @@ public final class MavenFork implements AutoCloseable {
 
             return new Extensions(timeMachine, coverageInjector, surefireInjector, buildEventSpy, jacocoAgent.get());
         }
+        /**
+         * Resolves every codiqo jar {@link #resolve} can inject, and keeps none of the files, for a CI job that keeps
+         * codiqo's snapshot deploys (the time machine's snapshot lock): the job keeps each deploy the first call to
+         * resolve it took. The index call loads the plugin, while these jars were first resolved by the first commit's
+         * call, a minute or more later, so a publish of codiqo in between paired the plugin with the next deploy's
+         * injected jars for every commit of the job. Each is best-effort, as in {@link #resolve}: one that fails here is
+         * resolved again by the commit's call, which reports it.
+         */
+        public static void resolveForTheJob(Function<Artifact, Collection<File>> resolver, String codiqoVersion, Log log) {
+            for (String artifactId : List.of(TIME_MACHINE_ARTIFACT_ID, BUILD_EVENTSPY_ARTIFACT_ID, COVERAGE_INJECTOR_ARTIFACT_ID, SUREFIRE_INJECTOR_ARTIFACT_ID)) {
+                try {
+                    resolver.apply(new DefaultArtifact(CODIQO_GROUP_ID, artifactId, JAR_EXTENSION, codiqoVersion));
+                } catch (Exception err) {
+                    log.warn(String.format("%s:%s:%s did not resolve for the job; the first commit's build resolves it again, possibly from a later deploy of codiqo", CODIQO_GROUP_ID, artifactId, codiqoVersion), err);
+                }
+            }
+        }
     }
     /**
      * What pins a commit's build to the snapshots of its time: the private local repository holding one timestamp per

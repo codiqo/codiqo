@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,6 +15,8 @@ import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
 
+import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.eclipse.aether.RepositorySystemSession;
 import org.eclipse.aether.artifact.Artifact;
@@ -26,6 +29,7 @@ import org.eclipse.aether.resolution.VersionResolutionException;
 import org.eclipse.aether.resolution.VersionResult;
 import org.eclipse.sisu.Priority;
 
+import com.google.common.base.Suppliers;
 import com.google.common.collect.Maps;
 
 import io.codiqo.maven.timemachine.repo.RepoClient;
@@ -46,6 +50,7 @@ public class TimeMachineVersionResolver implements VersionResolver {
     private final VersionResolver delegate;
     private final RepoClient repoClient;
     private final Map<CacheKey, SnapshotWithMetadata> cache = Maps.newConcurrentMap();
+    private final Supplier<Optional<SnapshotLock>> snapshotLock = Suppliers.memoize(() -> TimeMachineConfig.snapshotLock().map(SnapshotLock::open));
 
     @Inject
     public TimeMachineVersionResolver(@Named("default") VersionResolver delegate, RepoClient repoClient) {
@@ -54,6 +59,17 @@ public class TimeMachineVersionResolver implements VersionResolver {
     }
     @Override
     public VersionResult resolveVersion(RepositorySystemSession session, VersionRequest request) throws VersionResolutionException {
+        Artifact artifact = request.getArtifact();
+        Optional<SnapshotLock> lock = jobLock(session, request);
+        Optional<String> locked = lock.flatMap(jobs -> jobs.versionOf(artifact));
+        if (locked.isPresent()) {
+            return lockedResult(request, locked.get());
+        }
+
+        VersionResult resolved = pin(session, request);
+        return lock.flatMap(jobs -> jobs.keep(artifact, resolved.getVersion())).map(kept -> lockedResult(request, kept)).orElse(resolved);
+    }
+    private VersionResult pin(RepositorySystemSession session, VersionRequest request) throws VersionResolutionException {
         Optional<Instant> targetOpt = TimeMachineConfig.targetTimestamp();
         Artifact artifact = request.getArtifact();
         if (targetOpt.isEmpty() || TimeMachineConfig.latestSnapshots() || !artifact.isSnapshot() || resolvedByWorkspace(session, artifact)) {
@@ -112,6 +128,20 @@ public class TimeMachineVersionResolver implements VersionResolver {
         result.setRepository(pick.getRepository());
         return result;
     }
+    /**
+     * The job's {@link SnapshotLock}, for a floating snapshot of an artifact it holds. Not while the time machine pins
+     * a commit: the commit's time then decides, as for every other snapshot of the commit's models, and the deploy it
+     * picks is the commit's, never the job's. Not for an artifact the build's own reactor provides either, which a CI
+     * job analysing a project that publishes the locked artifacts itself would otherwise resolve from the repository
+     * instead of its own modules.
+     */
+    private Optional<SnapshotLock> jobLock(RepositorySystemSession session, VersionRequest request) {
+        Artifact artifact = request.getArtifact();
+        if (BooleanUtils.or(new boolean[] { TimeMachineConfig.targetTimestamp().isPresent(), resolvedByWorkspace(session, artifact) })) {
+            return Optional.empty();
+        }
+        return snapshotLock.get().filter(lock -> BooleanUtils.and(new boolean[] { isFloatingSnapshot(artifact), SnapshotLock.holds(request) }));
+    }
     private SnapshotWithMetadata resolvePick(RepositorySystemSession session, Artifact artifact, List<RemoteRepository> repositories, Instant target) {
         SnapshotWithMetadata backward = pickClosest(session, artifact, repositories, target, true);
         if (Objects.nonNull(backward)) {
@@ -134,9 +164,18 @@ public class TimeMachineVersionResolver implements VersionResolver {
         }
         return best;
     }
+    private static VersionResult lockedResult(VersionRequest request, String version) {
+        VersionResult toReturn = new VersionResult(request);
+        toReturn.setVersion(version);
+        return toReturn;
+    }
     private static boolean resolvedByWorkspace(RepositorySystemSession session, Artifact artifact) {
         WorkspaceReader workspace = session.getWorkspaceReader();
         return Objects.nonNull(workspace) && workspace.findVersions(artifact).contains(artifact.getVersion());
+    }
+    /** a request for whichever deploy of a snapshot is current ({@code 1.0-SNAPSHOT}), not for one deploy of it */
+    private static boolean isFloatingSnapshot(Artifact artifact) {
+        return BooleanUtils.and(new boolean[] { artifact.isSnapshot(), Strings.CS.equals(artifact.getVersion(), artifact.getBaseVersion()) });
     }
     private static boolean isExternalArtifact(RepositorySystemSession session, Artifact artifact) {
         WorkspaceReader workspace = session.getWorkspaceReader();

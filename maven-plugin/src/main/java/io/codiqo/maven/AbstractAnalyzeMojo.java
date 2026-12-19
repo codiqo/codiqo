@@ -305,35 +305,8 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
     @Parameter(property = "codiqo.movedLineCoefficient")
     private Double movedLineCoefficient;
 
-    @SuppressWarnings("deprecation")
     protected final Collection<File> resolve(Artifact artifact) {
-        for (;;) {
-            try {
-                /**
-                 * codiqo extension artifacts (time-machine, coverage-injector, eventspy) are hosted on the repository
-                 * the plugin itself was resolved from (a pluginRepository, e.g. central-snapshots), which the analyzed
-                 * project's <repositories> typically does not list — so plugin repositories are consulted as fallback
-                 */
-                Map<String, RemoteRepository> repositories = Maps.newLinkedHashMap();
-                for (RemoteRepository repo : ListUtils.union(remoteRepos, remotePluginRepos)) {
-                    repositories.putIfAbsent(repo.getId(), repo);
-                }
-
-                CollectRequest collect = new CollectRequest();
-                collect.setRoot(new Dependency(artifact, null));
-                collect.setRepositories(List.copyOf(repositories.values()));
-                DependencyRequest req = new DependencyRequest(collect, null);
-                DependencyResult result = repositorySystem.resolveDependencies(mavenSession.getRepositorySession(), req);
-                return result
-                        .getArtifactResults()
-                        .stream()
-                        .map(ArtifactResult::getArtifact)
-                        .map(Artifact::getFile)
-                        .toList();
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
-        }
+        return Maven.resolveWithPluginRepositories(repositorySystem, mavenSession.getRepositorySession(), remoteRepos, remotePluginRepos, artifact);
     }
     @Override
     public final void execute() throws MojoExecutionException, MojoFailureException {

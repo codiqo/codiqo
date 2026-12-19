@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.google.common.collect.Lists;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.testing.TestRun;
@@ -86,6 +87,21 @@ class MavenForkTest {
     @AfterEach
     void close() {
         git.close();
+    }
+    /** a job that keeps codiqo's deploys resolves every injected jar with the plugin, and one that fails stops none */
+    @Test
+    void resolvesEveryInjectedJarForTheJob() {
+        List<String> asked = Lists.newArrayList();
+        MavenFork.Extensions.resolveForTheJob(artifact -> {
+            asked.add(artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getVersion());
+            if (asked.size() == 1) {
+                throw new IllegalStateException("could not transfer");
+            }
+            return List.of();
+        }, "9.9-SNAPSHOT", new SystemStreamLog());
+
+        assertEquals(List.of("io.codiqo:codiqo-maven-time-machine:9.9-SNAPSHOT", "io.codiqo:codiqo-maven-build-eventspy:9.9-SNAPSHOT",
+                "io.codiqo:codiqo-maven-coverage-injector:9.9-SNAPSHOT", "io.codiqo:codiqo-maven-surefire-injector:9.9-SNAPSHOT"), asked);
     }
     @Test
     void aModuleWhoseTestsRanWithoutTheAgentHaltsTheRun() throws Exception {

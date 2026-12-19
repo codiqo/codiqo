@@ -25,6 +25,13 @@ public class TimeMachineConfig {
      * have to be given up.
      */
     public static final String PROP_LATEST_SNAPSHOTS = "codiqo.timemachine.latestSnapshots";
+    /**
+     * The {@link SnapshotLock} file of a CI job: the first resolution of a floating snapshot of codiqo's own in the job
+     * appends the deploy it resolved to, and every later one takes that deploy, unless the time machine pins a commit
+     * (whose time then decides) or the build's own reactor provides the artifact. The GitHub Action passes the same
+     * file to every Maven call of a job that runs the plugin, and empties it when the job starts.
+     */
+    public static final String PROP_SNAPSHOT_LOCK = "codiqo.timemachine.snapshotLock";
 
     private static final int DEFAULT_HTTP_TIMEOUT_SECONDS = 30;
     private static final String DEFAULT_MAX_STALENESS = "P90D";
@@ -39,6 +46,13 @@ public class TimeMachineConfig {
     }
     public static boolean latestSnapshots() {
         return Boolean.parseBoolean(System.getProperty(PROP_LATEST_SNAPSHOTS));
+    }
+    public static Optional<File> snapshotLock() {
+        String raw = System.getProperty(PROP_SNAPSHOT_LOCK);
+        if (isBlank(raw)) {
+            return Optional.empty();
+        }
+        return Optional.of(new File(raw.trim()));
     }
     public static Optional<File> metaDir() {
         String raw = System.getProperty(PROP_META_DIR);
