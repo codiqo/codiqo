@@ -71,7 +71,7 @@ public class ProjectModelPopulator implements SubmissionPopulator {
         });
     }
     private static void populateDependencies(SubmissionContext ctx, Map<Triple<String, String, String>, SnapshotMetadataModel> snapshotMetadataByCoordinate) {
-        ctx.getArgs().getProjects().stream()
+        ctx.getModules().getProjects().stream()
                 .filter(spec -> spec instanceof MavenProjectWrapper)
                 .map(spec -> (MavenProjectWrapper) spec)
                 .forEach(mavenSpec -> {
@@ -141,7 +141,7 @@ public class ProjectModelPopulator implements SubmissionPopulator {
     }
     private static void populateModules(SubmissionContext ctx) {
         Path workTree = ctx.getWorkTree();
-        ctx.getArgs().getProjects().forEach(spec -> {
+        ctx.getModules().getProjects().forEach(spec -> {
             if (spec instanceof MavenProjectWrapper mavenSpec) {
                 MavenProjectSpec mavenProjectSpec = (MavenProjectSpec) spec;
 

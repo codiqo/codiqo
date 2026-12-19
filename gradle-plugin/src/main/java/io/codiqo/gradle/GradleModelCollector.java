@@ -132,7 +132,7 @@ public class GradleModelCollector {
     /**
      * Empty for anything that is not an analysable leaf. Container projects are skipped (Maven parity: an empty
      * reactor.getModules()) because an ancestor whose directory contains a subproject's sources would otherwise
-     * become that file's owner through RunArgs.owner()'s containment lookup.
+     * become that file's owner through ModuleSet.owner()'s containment lookup.
      */
     private static Optional<ModuleData> collectModule(Project project, Map<String, Throwable> unresolved) {
         if (CollectionUtils.isNotEmpty(project.getSubprojects())) {

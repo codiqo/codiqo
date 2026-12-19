@@ -26,6 +26,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.FileAnalysis;
 import io.codiqo.client.model.CommitModel;
@@ -237,7 +238,7 @@ class MergeCommitPrHistoryMimicTest {
         args.setGit(repository);
         args.setCommitId(mergeSha);
 
-        JGitDeltaAnalyzer analyzer = new JGitDeltaAnalyzer(new SlfLogFactory(), args);
+        JGitDeltaAnalyzer analyzer = new JGitDeltaAnalyzer(new SlfLogFactory(), args, ModuleSet.of());
         try (RevWalk walk = new RevWalk(repository)) {
             return (GitCommitAnalysis) analyzer.analyzeCommit(walk.parseCommit(repository.resolve(mergeSha)));
         }

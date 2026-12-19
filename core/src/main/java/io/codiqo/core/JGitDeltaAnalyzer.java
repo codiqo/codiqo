@@ -35,6 +35,7 @@ import org.slf4j.event.Level;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.DeltaAnalyzer;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.diff.FileAnalysis;
@@ -58,10 +59,12 @@ public class JGitDeltaAnalyzer implements DeltaAnalyzer {
 
     private final Log log;
     private final RunArgs args;
+    private final ModuleSet modules;
 
-    public JGitDeltaAnalyzer(LogFactory logFactory, RunArgs args) {
+    public JGitDeltaAnalyzer(LogFactory logFactory, RunArgs args, ModuleSet modules) {
         this.log = logFactory.getLogger(getClass());
         this.args = Objects.requireNonNull(args);
+        this.modules = Objects.requireNonNull(modules);
     }
     /**
      * The run's commit, {@link RunArgs#getCommitId()}. Uncommitted changes are analysed as a commit of the working tree
@@ -225,7 +228,7 @@ public class JGitDeltaAnalyzer implements DeltaAnalyzer {
             File destination = args.getGit().getWorkTree().toPath().resolve(path).toFile();
             GitFileAnalysis toReturn = new GitFileAnalysis();
 
-            args.owner(destination).ifPresent(project -> {
+            modules.owner(destination).ifPresent(project -> {
                 toReturn.accept(project);
                 toReturn.setTestFile(project.isTestResource(destination));
             });

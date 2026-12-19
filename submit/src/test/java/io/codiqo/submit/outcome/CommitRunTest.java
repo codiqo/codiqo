@@ -35,6 +35,7 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.LanguageProcessors;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
@@ -594,13 +595,13 @@ class CommitRunTest {
             steps.add("test");
             return test.call();
         }
-        /** the commit's projects: none of its files has a module, and nothing reads the class graph but its close */
+        /** the commit's modules: none of its files has one, and nothing reads the class graph but its close */
         @Override
-        public ClassGraphSpec projects() throws Exception {
+        public ModuleSet projects() throws Exception {
             steps.add("projects");
-            ClassGraphSpec toReturn = mock(ClassGraphSpec.class);
-            doAnswer(_ -> steps.add("close class graph")).when(toReturn).close();
-            return toReturn;
+            ClassGraphSpec classGraph = mock(ClassGraphSpec.class);
+            doAnswer(_ -> steps.add("close class graph")).when(classGraph).close();
+            return new ModuleSet(List.of(), List.of(), classGraph);
         }
         @Override
         public ProjectSpec sourceOnlyProject() throws IOException {

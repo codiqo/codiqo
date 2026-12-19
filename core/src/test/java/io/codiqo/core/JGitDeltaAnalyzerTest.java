@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.diff.FileRevisionInfo;
@@ -53,7 +54,7 @@ class JGitDeltaAnalyzerTest {
         args.setGit(repository);
         args.setIncludeUntracked(true);
 
-        analyzer = new JGitDeltaAnalyzer(new SlfLogFactory(), args);
+        analyzer = new JGitDeltaAnalyzer(new SlfLogFactory(), args, ModuleSet.of());
     }
     @AfterEach
     void closeRepo() {

@@ -25,6 +25,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.ClassGraphSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
@@ -135,12 +136,14 @@ public final class GradleCommitBuild implements CommitBuild {
      * the build produced, and the class graph scanned over them.
      */
     @Override
-    public ClassGraphSpec projects() {
+    public ModuleSet projects() {
         Set<URI> jars = Sets.newLinkedHashSet();
+        List<ProjectSpec> modules = Lists.newArrayList();
+        List<File> excludedDirectories = Lists.newArrayList();
         for (ModuleData module : request.getModules()) {
             if (args.isExcludedProject(module.getGroupId(), module.getArtifactId())) {
                 log.info("excluding module %s:%s (codiqo.excludeProjects)", module.getGroupId(), module.getArtifactId());
-                args.getExcludedProjectDirs().add(new File(module.getBaseDirectory()));
+                excludedDirectories.add(new File(module.getBaseDirectory()));
                 continue;
             }
 
@@ -198,16 +201,16 @@ public final class GradleCommitBuild implements CommitBuild {
             }
             wrapper.setDependencies(module.getDependencies());
 
-            args.getProjects().add(wrapper);
+            modules.add(wrapper);
         }
 
         ClassGraphSpec graphSpec = ClassGraphWrapper.scan(jars);
-        args.getProjects().forEach(spec -> {
+        modules.forEach(spec -> {
             if (spec instanceof GradleProjectWrapper wrapper) {
                 wrapper.setScan(graphSpec);
             }
         });
-        return graphSpec;
+        return new ModuleSet(modules, excludedDirectories, graphSpec);
     }
     @Override
     public ProjectSpec sourceOnlyProject() {

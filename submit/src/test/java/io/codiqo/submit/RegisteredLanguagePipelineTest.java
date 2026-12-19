@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.codiqo.api.IndexingSummary;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -70,15 +71,15 @@ class RegisteredLanguagePipelineTest {
             RunArgs args = new RunArgs();
             args.setGit(git.getRepository());
             args.setCommitId(commit(git, AFTER));
-            args.getProjects().add(module());
 
             try (Fetch fetch = new Fetch(args); DefaultLanguageProcessors registry = new DefaultLanguageProcessors(StubAnalysis.LOGS, args, fetch, List.of(new FakeLanguage()))) {
-                CommitAnalysis analysis = new JGitDeltaAnalyzer(StubAnalysis.LOGS, args).analyze();
-                IndexingSummary index = registry.index(analysis);
+                ModuleSet modules = ModuleSet.of(module());
+                CommitAnalysis analysis = new JGitDeltaAnalyzer(StubAnalysis.LOGS, args, modules).analyze();
+                IndexingSummary index = registry.index(modules, analysis);
                 registry.identifyAffectedSymbols(index, analysis);
                 registry.collectAndCapture(index, analysis);
 
-                SubmissionContext ctx = SubmissionContext.create(args, index, analysis, workTree, StubAnalysis.LOGS, "group:artifact", "test", new ClientInfoModel(), List.of());
+                SubmissionContext ctx = SubmissionContext.create(args, modules, index, analysis, workTree, StubAnalysis.LOGS, "group:artifact", "test", new ClientInfoModel(), List.of());
                 SubmissionAssembly.full(ctx);
                 file = ctx.getSubmissionModel().getFiles().iterator().next();
             }

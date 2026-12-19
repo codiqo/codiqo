@@ -15,8 +15,8 @@ import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.apache.maven.project.MavenProject;
 
-import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.LanguageProcessors;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.client.model.AnalysisAcceptedModel;
@@ -140,7 +140,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
          */
         DefaultLanguageProcessors.requireRuntime(args);
         requireIdentity(args);
-        try (ClassGraphSpec scan = MavenProjects.scan(getLog(), args, reactors)) {
+        try (ModuleSet modules = MavenProjects.scan(getLog(), args, reactors)) {
             /**
              * One commit object of the working tree, which the analysis reads as it reads any commit and the review
              * reads with git, so both judge the same snapshot. Diffed against HEAD by the commit path, a rename is a
@@ -148,7 +148,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
              */
             args.setCommitId(WorkingTreeCommit.create(args.getGit(), args.isIncludeUntracked()));
             startReview(args);
-            Optional<SubmissionContext> analysed = analyse(args);
+            Optional<SubmissionContext> analysed = analyse(args, modules);
             if (analysed.isPresent()) {
                 submit(analysed.get());
             }
@@ -211,7 +211,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
      * The working tree's full analysis, empty when it changes nothing analysable. The host build already resolved the
      * reactor, so nothing is built or forked here.
      */
-    private Optional<SubmissionContext> analyse(RunArgs args) throws Exception {
+    private Optional<SubmissionContext> analyse(RunArgs args, ModuleSet modules) throws Exception {
         MavenProjects.purgeNonJavaSourceJars(getLog(), mavenSession, jdtSourceExclusions, args, reactors);
 
         LogFactory logFactory = new MavenLogFactory(getLog());
@@ -224,6 +224,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
                  */
                 FullAnalysis.Result analysed = FullAnalysis.builder()
                         .args(args)
+                        .modules(modules)
                         .languages(registry)
                         .logFactory(logFactory)
                         .project(new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()))

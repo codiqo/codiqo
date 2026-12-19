@@ -1,5 +1,5 @@
 package io.codiqo.api;
 
 public interface LanguageServerProjectImporter {
-    void load();
+    void load(ModuleSet modules);
 }

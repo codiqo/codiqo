@@ -54,6 +54,7 @@ import io.codiqo.api.IndexingSummary.IndexingSummaryBuilder;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.LanguageSpec;
 import io.codiqo.api.LanguageSupport;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.SourceLanguage;
@@ -151,21 +152,21 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
         }
     }
     @Override
-    public void load() {
+    public void load(ModuleSet modules) {
         try (ProgressStage stage = ProgressStage.start(args, "language server")) {
-            processors.keySet().forEach(LanguageSpec::load);
+            processors.keySet().forEach(language -> language.load(modules));
             stage.succeeded();
         }
     }
     @Override
-    public IndexingSummary index(CommitAnalysis analysis) throws IOException {
+    public IndexingSummary index(ModuleSet modules, CommitAnalysis analysis) throws IOException {
         try (ProgressStage stage = ProgressStage.start(args, "index")) {
-            IndexingSummary toReturn = indexFiles(analysis);
+            IndexingSummary toReturn = indexFiles(modules, analysis);
             stage.succeeded();
             return toReturn;
         }
     }
-    private IndexingSummary indexFiles(CommitAnalysis analysis) throws IOException {
+    private IndexingSummary indexFiles(ModuleSet modules, CommitAnalysis analysis) throws IOException {
         IndexingSummaryBuilder toReturn = IndexingSummary.builder();
 
         /**
@@ -277,7 +278,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                     if (indexed.contains(path)) {
                         File file = path.toFile();
                         if (FilenameUtils.isExtension(file.getName(), extensions)) {
-                            args.owner(file).ifPresent(prj -> {
+                            modules.owner(file).ifPresent(prj -> {
                                 FileTime fileTime = attrs.lastModifiedTime();
                                 if (Objects.nonNull(fileTime)) {
                                     Date date = Date.from(fileTime.toInstant());
@@ -306,7 +307,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                 private boolean isExcluded(Path path) {
                     File file = path.toFile();
                     return BooleanUtils.or(new boolean[] {
-                            args.isExcludedProjectPath(file),
+                            modules.isExcluded(file),
                             args.isExcludedPath(projectRoot, file)
                     });
                 }
@@ -316,7 +317,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
             List<File> orphans = Lists.newArrayList();
             for (Path path : totalFiles) {
                 File file = path.toFile();
-                Optional<ProjectSpec> opt = args.owner(file);
+                Optional<ProjectSpec> opt = modules.owner(file);
                 if (opt.isPresent()) {
                     filesByOwner.computeIfAbsent(opt.get(), _ -> Lists.newArrayList()).add(file);
                 } else {
@@ -389,7 +390,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                     stopWatch.toString());
 
             return toReturn
-                    .projects(args.getProjects())
+                    .modules(modules)
                     .blocks(blocks)
                     .parsedFiles(Set.copyOf(parsedFiles))
                     .types(Lists.newArrayList(types))
@@ -584,9 +585,9 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
      * <p>The reader runs before the processors close, because the index's blocks resolve types lazily against the
      * processors' loaders; reading the index after the try block would resolve against closed loaders.
      */
-    public static <T> T sourceOnlyIndex(RunArgs args, CommitAnalysis analysis, LogFactory logFactory, FailableFunction<IndexingSummary, T, Exception> reader) throws Exception {
+    public static <T> T sourceOnlyIndex(RunArgs args, ModuleSet modules, CommitAnalysis analysis, LogFactory logFactory, FailableFunction<IndexingSummary, T, Exception> reader) throws Exception {
         try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
-            IndexingSummary index = registry.index(analysis);
+            IndexingSummary index = registry.index(modules, analysis);
             registry.identifyAffectedSymbols(index, analysis);
             return reader.apply(index);
         }

@@ -19,10 +19,9 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
-import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
-import io.codiqo.api.ProjectSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -161,18 +160,10 @@ public final class CommitRun {
      */
     @VisibleForTesting
     public SubmissionContext degradedSubmission(BuildVerdict.Failed failed) throws Exception {
-        Optional<ProjectSpec> workTree = Optional.empty();
         try {
-            workTree = Optional.of(build.sourceOnlyProject());
-            args.getProjects().add(workTree.get());
-            return sourceOnlySubmission(failed);
+            return sourceOnlySubmission(failed, ModuleSet.of(build.sourceOnlyProject()));
         } catch (IOException err) {
             log.warn("commit %s: source-only degraded index failed (%s) — falling back to diff-only scoring", args.getCommitId(), ExceptionUtils.getRootCauseMessage(err));
-            /**
-             * The whole-work-tree project exists only to give the source-only index an owner for every file. The
-             * diff-only submission indexes nothing, so it would be sent as a module with no source roots.
-             */
-            workTree.ifPresent(args.getProjects()::remove);
             return diffOnlySubmission(failed, err);
         }
     }
@@ -186,7 +177,8 @@ public final class CommitRun {
          */
         Optional<Exclusion> nothingToAnalyse = CommitExclusions.beforeBuild(args.getGit(), args.getCommitId(), DefaultLanguageProcessors.supportedExtensions());
         if (nothingToAnalyse.isPresent()) {
-            return excludedWithDiff(new JGitDeltaAnalyzer(logFactory, args).analyze(), nothingToAnalyse.get());
+            ModuleSet unbuilt = ModuleSet.of();
+            return excludedWithDiff(unbuilt, new JGitDeltaAnalyzer(logFactory, args, unbuilt).analyze(), nothingToAnalyse.get());
         }
 
         /**
@@ -335,7 +327,7 @@ public final class CommitRun {
         }
     }
     private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
-        try (ClassGraphSpec scan = build.projects()) {
+        try (ModuleSet modules = build.projects()) {
             /**
              * A capture failure in the full analysis comes after a build that passed: a module whose tests ran produced
              * no coverage data, or the coverage it produced predates the sources. Both are a broken measurement on
@@ -344,6 +336,7 @@ public final class CommitRun {
              */
             FullAnalysis.Result analysed = FullAnalysis.builder()
                     .args(args)
+                    .modules(modules)
                     .languages(registry)
                     .logFactory(logFactory)
                     .project(project)
@@ -367,7 +360,7 @@ public final class CommitRun {
             SubmissionContext ctx;
             switch (analysed) {
                 case FullAnalysis.Excluded excluded -> {
-                    return excludedWithDiff(excluded.getAnalysis(), excluded.getExclusion());
+                    return excludedWithDiff(modules, excluded.getAnalysis(), excluded.getExclusion());
                 }
                 case FullAnalysis.Analysed submission -> ctx = submission.getContext();
             }
@@ -383,8 +376,6 @@ public final class CommitRun {
                 reportHotspots(ctx);
             }
             return toReturn;
-        } finally {
-            closeProjects();
         }
     }
     /**
@@ -492,8 +483,8 @@ public final class CommitRun {
         return toReturn;
     }
     /** the excluded commit still carries the raw git diff, so the server records its per-file changes */
-    private CommitOutcome excludedWithDiff(CommitAnalysis analysis, Exclusion exclusion) throws Exception {
-        SubmissionContext ctx = context(null, analysis);
+    private CommitOutcome excludedWithDiff(ModuleSet modules, CommitAnalysis analysis, Exclusion exclusion) throws Exception {
+        SubmissionContext ctx = context(modules, null, analysis);
         SubmissionAssembly.excluded(ctx);
         return excluded(exclusion(exclusion, ctx.getSubmissionModel().getFiles()));
     }
@@ -586,11 +577,11 @@ public final class CommitRun {
             log.warn("hotspot snapshot for %s not produced, the previous one stays: %s", args.getCommitId(), err);
         }
     }
-    private SubmissionContext sourceOnlySubmission(BuildVerdict.Failed failed) throws Exception {
-        CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args).analyze();
+    private SubmissionContext sourceOnlySubmission(BuildVerdict.Failed failed, ModuleSet workTree) throws Exception {
+        CommitAnalysis analysis = new JGitDeltaAnalyzer(logFactory, args, workTree).analyze();
 
-        SubmissionContext toReturn = DefaultLanguageProcessors.sourceOnlyIndex(args, analysis, logFactory, index -> {
-            SubmissionContext ctx = context(index, analysis);
+        SubmissionContext toReturn = DefaultLanguageProcessors.sourceOnlyIndex(args, workTree, analysis, logFactory, index -> {
+            SubmissionContext ctx = context(workTree, index, analysis);
             build.populateProjectModel(ctx);
             SubmissionAssembly.degraded(ctx);
             return ctx;
@@ -604,7 +595,12 @@ public final class CommitRun {
      * log's retention.
      */
     private SubmissionContext diffOnlySubmission(BuildVerdict.Failed failed, IOException fallbackCause) throws Exception {
-        SubmissionContext toReturn = context(null, new JGitDeltaAnalyzer(logFactory, args).analyze());
+        /**
+         * No module: the whole-work-tree project exists only to give the source-only index an owner for every file, and
+         * the diff-only submission indexes nothing, so the project would be sent as a module with no source roots.
+         */
+        ModuleSet none = ModuleSet.of();
+        SubmissionContext toReturn = context(none, null, new JGitDeltaAnalyzer(logFactory, args, none).analyze());
 
         build.populateProjectModel(toReturn);
         SubmissionAssembly.diffOnly(toReturn);
@@ -612,18 +608,9 @@ public final class CommitRun {
                 failed.getReason(), failed.getCategory(), SubmissionAssembly.diffOnlyFallbackDetail(failed.getDetail(), fallbackCause), failed.getCompileFailure()));
         return toReturn;
     }
-    private SubmissionContext context(IndexingSummary index, CommitAnalysis analysis) {
+    private SubmissionContext context(ModuleSet modules, IndexingSummary index, CommitAnalysis analysis) {
         Path workTree = args.getGit().getWorkTree().toPath().normalize();
-        return SubmissionContext.create(args, index, analysis, workTree, logFactory, project.getCode(), project.getName(), project.getClientInfo(), Lists.newArrayList(compilerFindings));
-    }
-    private void closeProjects() {
-        for (ProjectSpec spec : args.getProjects()) {
-            try {
-                spec.close();
-            } catch (IOException err) {
-                log.warn("failed to close project spec %s: %s", spec, err.getMessage());
-            }
-        }
+        return SubmissionContext.create(args, modules, index, analysis, workTree, logFactory, project.getCode(), project.getName(), project.getClientInfo(), Lists.newArrayList(compilerFindings));
     }
     /** a failure on Codiqo's side ahead of the tests, held until they passed; an interrupt is the run being stopped */
     private static Exception held(Exception err) throws Exception {

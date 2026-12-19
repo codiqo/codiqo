@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.metrics.DriverScaler;
 import io.codiqo.api.metrics.DriverScaler.Sample;
@@ -39,7 +40,7 @@ class SubmissionSummaryPrinterOutputTest {
     }
     @Test
     void emptySubmissionLogsAsPinned() throws Exception {
-        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), null, null, null, null, "empty-project", "Empty", null, List.of());
+        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), ModuleSet.of(), null, null, null, null, "empty-project", "Empty", null, List.of());
         ctx.getSubmissionModel().setProject(ctx.getProjectModel());
         ctx.getProjectModel().setModules(Lists.newArrayList());
 
@@ -69,7 +70,7 @@ class SubmissionSummaryPrinterOutputTest {
         return Joiner.on(StringUtils.LF).join(log.lines) + StringUtils.LF;
     }
     private static SubmissionContext fullContext() {
-        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), null, null, null, null, "example-service", "Example", null, List.of());
+        SubmissionContext ctx = SubmissionContext.create(new RunArgs(), ModuleSet.of(), null, null, null, null, "example-service", "Example", null, List.of());
         ProjectModel project = ctx.getProjectModel();
         ModuleModel core = new ModuleModel();
         core.setId("core");

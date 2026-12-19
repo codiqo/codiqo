@@ -1,6 +1,6 @@
 package io.codiqo.submit.outcome;
 
-import io.codiqo.api.ClassGraphSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.submit.SubmissionContext;
 
@@ -35,10 +35,10 @@ public interface CommitBuild {
     /** runs the tests, beside the review; a run that measures coverage passes with the test run */
     BuildVerdict test() throws Exception;
     /**
-     * The analysable projects of the built commit, added to the run's projects, and the class graph they share, which
-     * the run closes once the commit is analysed.
+     * The analysable modules of the built commit, the modules {@code codiqo.excludeProjects} left out, and the class
+     * graph the modules share, which the run closes once the commit is analysed.
      */
-    ClassGraphSpec projects() throws Exception;
+    ModuleSet projects() throws Exception;
     /**
      * One project that owns every file of the work tree, for the source-only index of a commit whose build failed and
      * left no trustworthy model of its projects.

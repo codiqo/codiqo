@@ -26,7 +26,7 @@ public interface LanguageSpec extends Closeable {
      */
     default void importWorkTree() {}
     /** everything the analysis asks the language: the import, unless {@link #importWorkTree} already ran, then the projects the build described */
-    default void load() {}
+    default void load(ModuleSet modules) {}
     /** the language's answers about its symbols, once the work tree was imported; empty for a language without them */
     default Optional<CodeNavigation> navigation() {
         return Optional.empty();

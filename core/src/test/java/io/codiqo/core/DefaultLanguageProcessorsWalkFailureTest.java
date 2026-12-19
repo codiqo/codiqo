@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CodeBlockInfo;
 import io.codiqo.api.coverage.ExcludedCoverageClass;
@@ -138,7 +139,7 @@ class DefaultLanguageProcessorsWalkFailureTest {
     private void index() throws IOException {
         try (Fetch fetch = new Fetch(args)) {
             try (DefaultLanguageProcessors processors = new DefaultLanguageProcessors(new SlfLogFactory(), args, fetch)) {
-                processors.index(new EmptyAnalysis());
+                processors.index(ModuleSet.of(), new EmptyAnalysis());
             }
         }
     }

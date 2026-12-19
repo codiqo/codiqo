@@ -207,7 +207,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             try {
                 File file = callerPath.toFile();
                 if (file.exists()) {
-                    ctx.getArgs().owner(file).ifPresent(fileSpec -> callerModel.setIsTest(fileSpec.isTestResource(file)));
+                    ctx.getModules().owner(file).ifPresent(fileSpec -> callerModel.setIsTest(fileSpec.isTestResource(file)));
                 }
                 callerModel.setPath(workTreeRealPath.relativize(callerPath.toRealPath()).toString());
                 return;

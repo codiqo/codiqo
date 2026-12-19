@@ -29,7 +29,7 @@ public class IndexModelPopulator implements SubmissionPopulator {
                 locationModel.setEndColumn(affectedSymbol.getLocation().getEndColumn());
                 refModel.setLocation(locationModel);
                 refModel.setPath(fileAnalysis.getNewPath());
-                ctx.getArgs().owner(fileAnalysis.getFile()).ifPresent(spec -> refModel.setModule(spec.getId()));
+                ctx.getModules().owner(fileAnalysis.getFile()).ifPresent(spec -> refModel.setModule(spec.getId()));
                 affectedSymbol.block().ifPresent(block -> {
                     refModel.setSignature(block.getSignature());
                     indexModel.getCodeUnits().add(refModel);

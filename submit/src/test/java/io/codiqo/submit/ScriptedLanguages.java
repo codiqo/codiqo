@@ -14,6 +14,7 @@ import com.google.common.collect.HashMultimap;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.LanguageSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.review.CodeNavigation;
 
@@ -37,7 +38,7 @@ public final class ScriptedLanguages implements LanguageProcessors {
         importFailure = Optional.of(failure);
     }
     @Override
-    public void load() {
+    public void load(ModuleSet modules) {
         steps.add("load");
     }
     @Override
@@ -56,10 +57,10 @@ public final class ScriptedLanguages implements LanguageProcessors {
         return extensions;
     }
     @Override
-    public IndexingSummary index(CommitAnalysis analysis) {
+    public IndexingSummary index(ModuleSet modules, CommitAnalysis analysis) {
         steps.add("index");
         return IndexingSummary.builder()
-                .projects(List.of())
+                .modules(modules)
                 .blocks(HashMultimap.create())
                 .totalFiles(List.of())
                 .skippedFiles(List.of())

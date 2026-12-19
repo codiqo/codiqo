@@ -23,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.google.common.collect.Maps;
 
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.diff.FileAnalysis;
@@ -187,7 +188,7 @@ class UncommittedChangesAnalysisTest {
         args.setGit(git.getRepository());
         args.setIncludeUntracked(includeUntracked);
         args.setCommitId(WorkingTreeCommit.create(git.getRepository(), includeUntracked));
-        return new JGitDeltaAnalyzer(new SlfLogFactory(), args).analyze();
+        return new JGitDeltaAnalyzer(new SlfLogFactory(), args, ModuleSet.of()).analyze();
     }
     private static Map<String, FileAnalysis> files(CommitAnalysis analysis) {
         Map<String, FileAnalysis> toReturn = Maps.newTreeMap();

@@ -36,6 +36,12 @@ The analysis of a commit's code once its build passed, or of the uncommitted cha
 to the submission it writes. It ends in a submission, or in an exclusion found in the commit's diff.
 _Avoid_: deep analysis, code analysis
 
+**Module set**:
+The modules of a commit's build that its analysis reads, the modules `codiqo.excludeProjects` left out, and the rule
+that gives each file of the work tree its module. The build that compiled the commit makes it; a failed build's
+source-only index has one project that owns the whole work tree, and a commit not yet built has none.
+_Avoid_: reactor
+
 **Exclusion**:
 A commit recorded as not counting toward the project's figures, with a category and a reason. It counts again when
 someone allowed to re-includes it, or when its analysis is deleted and runs again.

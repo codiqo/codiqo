@@ -94,6 +94,7 @@ import edu.umd.cs.findbugs.plugins.DuplicatePluginIdException;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.JvmProjectSpec;
 import io.codiqo.api.LanguageSpec;
+import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CodeBlockInfo;
@@ -263,7 +264,7 @@ public class JavaLanguageSpec implements LanguageSpec {
         this.jdt.set(new JdtLspProjectImporter(logFactory, args, fetch));
     }
     @Override
-    public void load() {
+    public void load(ModuleSet modules) {
         /**
          * Construction stays cheap (no download, no fork) so that source-only callers, such as degraded build-failure
          * scoring running index()/identifyAffectedSymbols(), never spawn the JDT language server. Only load() downloads
@@ -279,7 +280,7 @@ public class JavaLanguageSpec implements LanguageSpec {
                 importer = new JdtLspProjectImporter(logFactory, args, fetch);
                 jdt.set(importer);
             }
-            importer.load();
+            importer.load(modules);
             imported.set(true);
         } finally {
             analysing.unlock();
@@ -594,7 +595,7 @@ public class JavaLanguageSpec implements LanguageSpec {
         List<ProjectSpec> toReturn = Lists.newArrayList();
         List<String> uninstrumentedModules = Lists.newArrayList();
 
-        for (ProjectSpec project : summary.getProjects()) {
+        for (ProjectSpec project : summary.getModules().getProjects()) {
             Optional<File> coverage = project.coverage();
             if (coverage.isPresent()) {
                 File file = coverage.get();
@@ -662,7 +663,7 @@ public class JavaLanguageSpec implements LanguageSpec {
             IndexingSummary summary,
             Collection<LoadedExec> loadedExecs,
             List<ProjectSpec> coveredProjects) throws IOException {
-        for (ProjectSpec project : summary.getProjects()) {
+        for (ProjectSpec project : summary.getModules().getProjects()) {
             if (coveredProjects.contains(project)) {
                 continue;
             }
@@ -782,7 +783,7 @@ public class JavaLanguageSpec implements LanguageSpec {
                 .collect(Collectors.toSet());
         coverages.values().removeIf(source -> collided.contains(CoverageSourceFile.of(source)));
 
-        Map<String, File> analyzedBySourcePath = indexBySourceRootRelativePath(analysis.locations(), sourceRoots(summary.getProjects()));
+        Map<String, File> analyzedBySourcePath = indexBySourceRootRelativePath(analysis.locations(), sourceRoots(summary.getModules().getProjects()));
         List<File> changed = Lists.newArrayList();
         for (CoverageSourceFile source : collided) {
             Optional.ofNullable(analyzedBySourcePath.get(source.unixPath())).ifPresent(changed::add);
@@ -857,7 +858,7 @@ public class JavaLanguageSpec implements LanguageSpec {
         List<File> orphans = Lists.newArrayList();
         for (File sourceFile : summary.getBlocks().keySet()) {
             if (FilenameUtils.isExtension(sourceFile.getName(), pmdLanguage.getExtensions())) {
-                Optional<ProjectSpec> owner = args.owner(sourceFile);
+                Optional<ProjectSpec> owner = summary.getModules().owner(sourceFile);
                 if (owner.isPresent()) {
                     filesByProject.computeIfAbsent(owner.get(), _ -> Lists.newArrayList()).add(sourceFile);
                 } else {
@@ -928,7 +929,7 @@ public class JavaLanguageSpec implements LanguageSpec {
     }
     private void captureSpotbugsViolations(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
         Map<ProjectSpec, edu.umd.cs.findbugs.Project> projects = Maps.newLinkedHashMap();
-        for (ProjectSpec project : summary.getProjects()) {
+        for (ProjectSpec project : summary.getModules().getProjects()) {
             if (project instanceof JvmProjectSpec jvm) {
                 File outputDir = project.getOutputDirectory();
                 if (outputDir.exists()) {

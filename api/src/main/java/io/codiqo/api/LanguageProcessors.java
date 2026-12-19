@@ -14,7 +14,7 @@ public interface LanguageProcessors extends LanguageServerProjectImporter, Itera
     void importWorkTree();
     /** each loaded language's {@link LanguageSpec#navigation}, asked by the extension of the file a question names; empty when none has one */
     Optional<CodeNavigation> navigation();
-    IndexingSummary index(CommitAnalysis analysis) throws IOException;
+    IndexingSummary index(ModuleSet modules, CommitAnalysis analysis) throws IOException;
     void identifyAffectedSymbols(IndexingSummary summary, CommitAnalysis analysis) throws IOException;
     void collectAndCapture(IndexingSummary summary, CommitAnalysis analysis) throws IOException;
 
