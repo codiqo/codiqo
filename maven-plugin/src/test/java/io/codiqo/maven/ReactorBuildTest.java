@@ -46,14 +46,18 @@ class ReactorBuildTest {
                 StringUtils.EMPTY)), ReactorBuild.read(report));
     }
     /**
-     * A module whose id, base directory or packaging another codiqo build's event spy wrote in another shape, or not at
-     * all, fails the read, which the failed build's source-only index survives, rather than the reader of the module.
+     * A module whose id, base directory or packaging another codiqo build's event spy wrote in another shape, blank, or
+     * not at all, fails the read, which the failed build's source-only index survives, rather than the reader of the module.
      */
     @ParameterizedTest
     @ValueSource(strings = {
             "module.0.id=demo\nmodule.0.basedir=/demo\nmodule.0.packaging=jar\n",
             "module.0.id=demo:app:1\nmodule.0.packaging=jar\n",
-            "module.0.id=demo:app:1\nmodule.0.basedir=/demo\n" })
+            "module.0.id=demo:app:1\nmodule.0.basedir=/demo\n",
+            "module.0.id=demo::1\nmodule.0.basedir=/demo\nmodule.0.packaging=jar\n",
+            "module.0.id=demo:app:1\nmodule.0.basedir=\nmodule.0.packaging=jar\n",
+            "module.0.id=:demo:app:1\nmodule.0.basedir=/demo\nmodule.0.packaging=jar\n",
+            "module.0.id=demo:app:1\nmodule.0.basedir=/demo\nmodule.0.packaging=\\ \n" })
     void aModuleWithoutWhatItsReadersUseFailsTheRead(String module) throws IOException {
         Path report = tempDir.resolve("compile-report.properties");
         Files.writeString(report, "modules=1\n" + module + "module.0.inputs=\nmodule.0.downstream=\nmodule.0.result=SUCCEEDED\n", StandardCharsets.UTF_8);
