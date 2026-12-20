@@ -2,7 +2,6 @@ package io.codiqo.maven;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -53,8 +52,6 @@ import org.apache.maven.artifact.ArtifactUtils;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.Log;
-import org.apache.maven.settings.Settings;
-import org.apache.maven.settings.io.xpp3.SettingsXpp3Writer;
 import org.apache.maven.shared.invoker.DefaultInvocationRequest;
 import org.apache.maven.shared.invoker.InvocationOutputHandler;
 import org.apache.maven.shared.invoker.InvocationRequest;
@@ -63,7 +60,6 @@ import org.apache.maven.shared.invoker.Invoker;
 import org.apache.maven.shared.invoker.PrintStreamHandler;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
-import org.eclipse.aether.repository.RemoteRepository;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
@@ -118,13 +114,6 @@ public final class MavenFork implements AutoCloseable {
     private static final String MAVEN_EXT_CLASS_PATH = "maven.ext.class.path";
     private static final String JAR_EXTENSION = "jar";
     private static final String SOURCES_JAR_SUFFIX = "-sources" + FilenameUtils.EXTENSION_SEPARATOR_STR + JAR_EXTENSION;
-    /**
-     * protocols the language server's resolver can actually transport, read off the two transporters Maven ships:
-     * FileTransporter accepts "file", HttpTransporter accepts "http" and "https", both by equalsIgnoreCase on
-     * RemoteRepository.getProtocol(). WagonTransporter would accept more, but only for wagons registered in that
-     * process — which is precisely what m2e lacks, so it cannot be counted on.
-     */
-    private static final Set<String> M2E_TRANSPORTABLE_PROTOCOLS = Set.of("file", "http", "https");
     private static final String PRIVATE_REPOSITORY_PREFIX = "codiqo-m2-";
 
     /**
@@ -210,6 +199,8 @@ public final class MavenFork implements AutoCloseable {
     @Override
     public void close() {
         FileUtils.deleteQuietly(metaDir);
+        /** the settings file carries the session's server credentials, and the language server is stopped by now */
+        FileUtils.deleteQuietly(userSettings);
     }
     public void warnIfHostTimeMachineMissing() {
         /**
@@ -354,7 +345,11 @@ public final class MavenFork implements AutoCloseable {
              */
             if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, Objects.isNull(userSettings) })) {
                 FileUtils.deleteQuietly(userSettings);
-                userSettings = writeLocalRepositorySettings(localRepository);
+                /**
+                 * m2e reads its own user settings, not the forked build's -Dmaven.repo.local, so the only way to point
+                 * the language server at this attempt's private repository is a settings file naming it.
+                 */
+                userSettings = LanguageServerMavenSettings.ofForkedBuild(mavenSession, localRepository, log);
             }
             request.setLocalRepositoryDirectory(localRepository);
 
@@ -609,60 +604,6 @@ public final class MavenFork implements AutoCloseable {
         });
         log.info(String.format(Locale.ROOT, "cleared %d snapshot versions from %s", cleared.get(), localRepository.getAbsolutePath()));
     }
-    /**
-     * m2e reads its own user settings, not the forked build's -Dmaven.repo.local, so the only way to point the
-     * language server at this attempt's private repository is a settings file naming it. That file must EXTEND the
-     * host settings rather than replace them: jdt.ls treats userSettings as the whole user configuration, and the
-     * mirrors, servers and registry properties in ~/.m2/settings.xml exist precisely because m2e is a separate
-     * process — drop them and a project whose POMs declare ${artifact.registry.url} has no way to interpolate or
-     * reach that repository, which is the zero-callers failure this whole mechanism is meant to remove. The
-     * session's effective settings are already the merge of global and user files, so clone them (mutating the
-     * session's own instance would leak the private repository into the host build) and override one field.
-     */
-    private File writeLocalRepositorySettings(File localRepository) throws IOException {
-        File settingsFile = File.createTempFile("codiqo-m2-settings-", ".xml");
-        settingsFile.deleteOnExit();
-
-        /**
-         * m2e gets the host settings with the local repository redirected, because it must be able to fetch what
-         * the fork did not happen to leave behind — plugin descriptors read for lifecycle mapping, a parent reached
-         * before the POM's own <repositories>. Denying it that produces a workspace with no Java project at all,
-         * which is the zero-callers failure this mechanism exists to remove. Snapshot pinning does not depend on
-         * the network being closed: the private repository holds one timestamp per snapshot in freshly written
-         * maven-metadata, and updateSnapshots stays off, so m2e resolves the pins the fork built against.
-         *
-         * Repositories m2e cannot transport are dropped rather than passed through. Aether ships http/https/file
-         * only, and a URL like artifactregistry:// is served by a .mvn/extensions.xml wagon that m2e never loads;
-         * left in, every resolution through it fails and the import collapses. Dropping them costs nothing it
-         * could have used, and the clone keeps the mirrors and credentials for the ones it can.
-         */
-        Settings settings = mavenSession.getSettings().clone();
-        settings.setLocalRepository(localRepository.getAbsolutePath());
-        settings.getMirrors().removeIf(mirror -> isUntransportableByM2e(mirror.getUrl()));
-        settings.getProfiles().forEach(profile -> {
-            profile.getRepositories().removeIf(repository -> isUntransportableByM2e(repository.getUrl()));
-            profile.getPluginRepositories().removeIf(repository -> isUntransportableByM2e(repository.getUrl()));
-        });
-
-        try (Writer writer = Files.newBufferedWriter(settingsFile.toPath(), StandardCharsets.UTF_8)) {
-            new SettingsXpp3Writer().write(writer, settings);
-        }
-        /**
-         * the clone carries the host's server credentials, so the file is restricted to this user. The owner grant
-         * is attempted whatever the deny returned: leaving the file unreadable by its owner too would stop the
-         * language server reading its own settings. Warned rather than thrown because Windows and FAT/CIFS mounts
-         * cannot deny read at all; on POSIX createTempFile has already created it owner-only.
-         */
-        boolean deniedForAll = settingsFile.setReadable(false, false);
-        if (BooleanUtils.negate(settingsFile.setReadable(true, true))) {
-            log.warn("could not grant owner read on " + settingsFile.getAbsolutePath()
-                    + ", which the language server has to read — its permissions are whatever the filesystem left");
-        } else if (BooleanUtils.negate(deniedForAll)) {
-            log.warn("could not restrict permissions on " + settingsFile.getAbsolutePath()
-                    + ", which carries the host's server credentials — the filesystem does not support it");
-        }
-        return settingsFile;
-    }
     /** the Error Prone warnings this run printed, which its verdict carries */
     private List<CompilerFinding> compilerFindings(RunArgs args, CapturingOutputHandler sysout) throws IOException {
         List<CompilerFinding> toReturn = Lists.newArrayList(Sets.newLinkedHashSet(ErrorProneWarnings.findings(sysout.errorProneWarningLines(), args.getGit().getWorkTree())));
@@ -836,15 +777,6 @@ public final class MavenFork implements AutoCloseable {
     }
     private static List<String> extensionJarPaths(Collection<File> jars) {
         return jars.stream().map(File::getAbsolutePath).toList();
-    }
-    /**
-     * Aether parses the protocol with a regex that also understands compound schemes such as dav:http, so the
-     * repository is built and asked rather than the URL being split on "://" — a naive split misreads those and
-     * returns the whole string for a URL with no scheme at all.
-     */
-    private static boolean isUntransportableByM2e(String url) {
-        String protocol = new RemoteRepository.Builder("probe", "default", url).build().getProtocol();
-        return BooleanUtils.negate(M2E_TRANSPORTABLE_PROTOCOLS.contains(StringUtils.lowerCase(protocol)));
     }
     /**
      * the four resolution-bookkeeping artifacts the local repository layout writes alongside a downloaded file,
