@@ -442,22 +442,17 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
                 "limitElements", 0));
         java.put("codeGeneration", codeGeneration);
 
-        java.put("compile", Map.of("nullAnalysis", Map.of(
-                "nonnull", List.of(
-                        "javax.annotation.Nonnull",
-                        "org.eclipse.jdt.annotation.NonNull",
-                        "org.springframework.lang.NonNull",
-                        "org.jetbrains.annotations.NotNull"),
-                "nullable", List.of(
-                        "javax.annotation.Nullable",
-                        "org.eclipse.jdt.annotation.Nullable",
-                        "org.springframework.lang.Nullable",
-                        "org.jetbrains.annotations.Nullable"),
-                "nonnullbydefault", List.of(
-                        "javax.annotation.ParametersAreNonnullByDefault",
-                        "org.eclipse.jdt.annotation.NonNullByDefault",
-                        "org.springframework.lang.NonNullApi"),
-                "mode", "automatic")));
+        /**
+         * Null analysis is off: codiqo reads no diagnostic of it (publishDiagnostics only logs), and in "automatic" mode
+         * jdt.ls, once its build jobs finish and before it ends the workspace's initialization, resolves the runtime
+         * classpath of every Java project to look for the configured null annotation types. Through m2e that re-reads
+         * each Maven project with its dependencies, online. A large multi-module project behind a remote registry took
+         * eight and a half minutes to import in two CI runs; the four and a half minutes after jdt.ls's build jobs
+         * finished passed without a line from it, and a thread dump inside them showed the initialization job, called
+         * from this update, waiting on HTTP in MavenRuntimeClasspathProvider. Turned on again, the update returns, and
+         * the review's lookups wait for the initialization to end.
+         */
+        java.put("compile", Map.of("nullAnalysis", Map.of("mode", "disabled")));
 
         java.put("sharedIndexes", Map.of("enabled", args.isJdtUseSharedIndex() ? "auto" : "off"));
 
