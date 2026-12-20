@@ -1,12 +1,16 @@
 package io.codiqo.maven;
 
 import java.io.File;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import javax.inject.Inject;
+
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Scm;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
@@ -15,6 +19,8 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.project.MavenProject;
+import org.eclipse.aether.RepositorySystem;
+import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.jgit.lib.Repository;
 
 import com.google.common.collect.Maps;
@@ -23,6 +29,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
+import io.codiqo.maven.timemachine.TimeMachineConfig;
 import io.codiqo.submit.CommitIndexRun;
 import io.codiqo.submit.HttpCodiqoServer;
 import io.codiqo.submit.SourceHiding;
@@ -35,8 +42,20 @@ import io.codiqo.util.JGit;
         aggregator = true,
         requiresProject = true)
 public class IndexCommitsMojo extends AbstractMojo {
+    @Inject
+    private RepositorySystem repositorySystem;
+
+    @Inject
+    private MavenSession mavenSession;
+
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
+
+    @Parameter(defaultValue = "${project.remoteProjectRepositories}", readonly = true)
+    private List<RemoteRepository> remoteRepos;
+
+    @Parameter(defaultValue = "${project.remotePluginRepositories}", readonly = true)
+    private List<RemoteRepository> remotePluginRepos;
 
     @Parameter(property = "codiqo.apiUrl", defaultValue = RunArgs.DEFAULT_API_URL)
     private String apiUrl;
@@ -112,6 +131,10 @@ public class IndexCommitsMojo extends AbstractMojo {
 
     @Override
     public void execute() throws MojoExecutionException, MojoFailureException {
+        if (StringUtils.isNotBlank(mavenSession.getSystemProperties().getProperty(TimeMachineConfig.PROP_SNAPSHOT_LOCK))) {
+            MavenFork.Extensions.resolveForTheJob(artifact -> Maven.resolveWithPluginRepositories(repositorySystem, mavenSession.getRepositorySession(), remoteRepos, remotePluginRepos, artifact),
+                    mojoExecution.getMojoDescriptor().getPluginDescriptor().getVersion(), getLog());
+        }
         try (Repository repo = JGit.openRepository(project.getBasedir())) {
             CodiqoCredential credential = MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog());
             RunArgs args = MojoSettings.runArgs(this, mojoExecution);

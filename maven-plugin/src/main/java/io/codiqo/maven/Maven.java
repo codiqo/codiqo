@@ -3,6 +3,7 @@ package io.codiqo.maven;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -19,8 +20,10 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.ListUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.maven.artifact.DependencyResolutionRequiredException;
 import org.apache.maven.artifact.resolver.ArtifactNotFoundException;
 import org.apache.maven.artifact.resolver.ArtifactResolutionException;
@@ -39,8 +42,15 @@ import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.eclipse.aether.DefaultSessionData;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.RepositorySystemSession;
+import org.eclipse.aether.artifact.Artifact;
+import org.eclipse.aether.collection.CollectRequest;
+import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.repository.LocalRepository;
+import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.repository.WorkspaceReader;
+import org.eclipse.aether.resolution.ArtifactResult;
+import org.eclipse.aether.resolution.DependencyRequest;
+import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.util.repository.SimpleResolutionErrorPolicy;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -186,6 +196,37 @@ public class Maven {
         systemProperties.setProperty("maven.multiModuleProjectDirectory", analyzedRoot.getAbsolutePath());
 
         request.setSystemProperties(systemProperties);
+    }
+    @SuppressWarnings("deprecation")
+    public static Collection<File> resolveWithPluginRepositories(RepositorySystem repositorySystem, RepositorySystemSession session, List<RemoteRepository> projectRepositories,
+            List<RemoteRepository> pluginRepositories, Artifact artifact) {
+        for (;;) {
+            try {
+                /**
+                 * codiqo extension artifacts (time-machine, coverage-injector, eventspy) are hosted on the repository
+                 * the plugin itself was resolved from (a pluginRepository, e.g. central-snapshots), which the analyzed
+                 * project's <repositories> typically does not list — so plugin repositories are consulted as fallback
+                 */
+                Map<String, RemoteRepository> repositories = Maps.newLinkedHashMap();
+                for (RemoteRepository repo : ListUtils.union(projectRepositories, pluginRepositories)) {
+                    repositories.putIfAbsent(repo.getId(), repo);
+                }
+
+                CollectRequest collect = new CollectRequest();
+                collect.setRoot(new Dependency(artifact, null));
+                collect.setRepositories(List.copyOf(repositories.values()));
+                DependencyRequest req = new DependencyRequest(collect, null);
+                DependencyResult result = repositorySystem.resolveDependencies(session, req);
+                return result
+                        .getArtifactResults()
+                        .stream()
+                        .map(ArtifactResult::getArtifact)
+                        .map(Artifact::getFile)
+                        .toList();
+            } catch (Exception err) {
+                ExceptionUtils.wrapAndThrow(err);
+            }
+        }
     }
     /**
      * The JDK the fork builds each commit on, codiqo.javaHome, refused when it is no JDK or older than FORK_MIN_JAVA. A
