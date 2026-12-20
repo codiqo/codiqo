@@ -190,8 +190,8 @@ public class RunArgs {
     private static final int INDEX_BATCH_SIZE_MAX = 512;
     /**
      * The largest {@link #missingAnalysesLimit}: the API's {@code listMissingAnalyses} (codiqo.yaml) takes a limit of 1
-     * to 16,384. codiqo-action's Gradle index asks for a large fixed limit (10,000), because it drops commits itself and
-     * needs the ones after them, so a cap below what it asks for would fail every such index before it starts.
+     * to 16,384. codiqo-action's Gradle index asks for this maximum, because it drops commits itself and needs the ones
+     * after them, so a cap below what it asks for would fail every such index before it starts.
      */
     private static final int MISSING_ANALYSES_LIMIT_MAX = 16_384;
     public static final Map<String, String> JDTLS_CONFIG = Map.of(
