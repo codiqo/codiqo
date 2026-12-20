@@ -349,7 +349,7 @@ public final class MavenFork implements AutoCloseable {
                  * m2e reads its own user settings, not the forked build's -Dmaven.repo.local, so the only way to point
                  * the language server at this attempt's private repository is a settings file naming it.
                  */
-                userSettings = LanguageServerMavenSettings.write(mavenSession, localRepository, log);
+                userSettings = LanguageServerMavenSettings.ofForkedBuild(mavenSession, localRepository, log);
             }
             request.setLocalRepositoryDirectory(localRepository);
 

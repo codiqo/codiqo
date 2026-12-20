@@ -22,6 +22,18 @@ import lombok.experimental.UtilityClass;
 /**
  * The settings.xml the language server's Maven import (m2e) is started with. m2e resolves in a process of its own and
  * reads ~/.m2/settings.xml unless it is handed a file, so neither a -s or -gs file nor -Dmaven.repo.local reaches it.
+ *
+ * <p>The file must EXTEND the session's settings rather than replace them: jdt.ls treats userSettings as the whole user
+ * configuration, and the mirrors, servers and registry properties in them exist precisely because m2e is a separate
+ * process — drop them and a project whose POMs declare ${artifact.registry.url} has no way to interpolate or reach that
+ * repository, which leaves the work tree without Java projects and every caller lookup empty. The session's effective
+ * settings are already the merge of global and user files, so they are copied and the local repository overridden.
+ *
+ * <p>On Maven 3 the settings a session hands a plugin are an adapter over the running request: its local repository is
+ * read from the request, its mirrors are the request's own list and its profiles are rebuilt on every read, and a clone
+ * of it is the same adapter. Edited directly, the file named the session's local repository in place of the one given,
+ * kept every repository m2e cannot transport, and the mirrors removed went missing from the running build too.
+ * SettingsUtils.copySettings makes plain settings of it, and their clone is a deep copy.
  */
 @UtilityClass
 public class LanguageServerMavenSettings {
@@ -34,56 +46,64 @@ public class LanguageServerMavenSettings {
     private static final Set<String> M2E_TRANSPORTABLE_PROTOCOLS = Set.of("file", "http", "https");
 
     /**
-     * A temporary settings file holding the session's effective settings with localRepository as the local repository.
-     * The file must EXTEND the session's settings rather than replace them: jdt.ls treats userSettings as the whole user
-     * configuration, and the mirrors, servers and registry properties in them exist precisely because m2e is a separate
-     * process — drop them and a project whose POMs declare ${artifact.registry.url} has no way to interpolate or reach
-     * that repository, which leaves the work tree without Java projects and every caller lookup empty. The session's
-     * effective settings are already the merge of global and user files, so they are copied and one field is overridden.
-     *
-     * <p>On Maven 3 the settings a session hands a plugin are an adapter over the running request: its local repository
-     * is read from the request, its mirrors are the request's own list and its profiles are rebuilt on every read, and a
-     * clone of it is the same adapter. Edited directly, the file named the session's local repository in place of the
-     * one given, kept every repository m2e cannot transport, and the mirrors removed went missing from the running build
-     * too. SettingsUtils.copySettings makes plain settings of it, and their clone is a deep copy.
-     *
-     * <p>A copy of the settings alone is not quite the session's view of them. The session started offline (-o) writes
-     * offline settings, which would close the import the language server keeps online (JdtLspClient), so the copy is
-     * online. A settings profile the run deactivated (-P !id) is still listed and still activated in them, since the
-     * request keeps a deactivation apart, so the copy leaves it out and the server never resolves through a repository
-     * the build did not use.
+     * The settings for the language server of a commit's forked build, naming the fork's private local repository. The
+     * fork reads the user's settings in a process of its own and evaluates their profiles itself, without the host's -P
+     * or -D, so the profiles are copied as they are and the language server evaluates them as the fork did.
      */
-    public File write(MavenSession session, File localRepository, Log log) throws IOException {
+    public File ofForkedBuild(MavenSession session, File localRepository, Log log) throws IOException {
+        return write(SettingsUtils.copySettings(session.getSettings()).clone(), localRepository, log);
+    }
+    /**
+     * The settings for the language server of a session that is itself the analysed build (analyze-uncommitted-changes).
+     * The run's -P !id reaches the language server only through this file, so the ids it deactivated are taken off the
+     * active ones and the settings profiles of those ids are left out; a POM profile of such an id that its POM
+     * activates by default cannot be switched off from a settings file. Every other profile keeps its conditions, which
+     * the language server evaluates per module as Maven does, in its own process: a condition on a -D property of the
+     * session's command line or on the JDK can come out differently there.
+     *
+     * <p>Maven's own decisions cannot be written instead. A settings file states a profile active for every module or
+     * for none, while Maven decides per module (a file condition, the packaging property), so a profile active in some
+     * modules either reached the others with its properties and repositories or was missing where the build had it.
+     */
+    public File ofSession(MavenSession session, File localRepository, Log log) throws IOException {
+        Settings settings = SettingsUtils.copySettings(session.getSettings()).clone();
+
+        List<String> deactivated = session.getRequest().getInactiveProfiles();
+        settings.getActiveProfiles().removeAll(deactivated);
+        settings.getProfiles().removeIf(profile -> deactivated.contains(profile.getId()));
+        return write(settings, localRepository, log);
+    }
+    private File write(Settings settings, File localRepository, Log log) throws IOException {
         File settingsFile = Files.createTempFile("codiqo-m2-settings-", ".xml").toFile();
         settingsFile.deleteOnExit();
 
         /**
-         * m2e gets the session's settings with the local repository redirected, because it must be able to fetch what
-         * the build did not happen to leave behind — plugin descriptors read for lifecycle mapping, a parent reached
-         * before the POM's own <repositories>. Denying it that produces a workspace with no Java project at all,
-         * which is the zero-callers failure this file exists to remove. Snapshot pinning does not depend on the network
-         * being closed: a pinned private repository holds one timestamp per snapshot in freshly written
-         * maven-metadata, and updateSnapshots stays off, so m2e resolves the pins the fork built against.
+         * m2e gets the settings with the local repository redirected, and online even when the session ran offline (-o)
+         * since the language server keeps its import online (JdtLspClient), because it must be able to fetch what the
+         * build did not happen to leave behind — plugin descriptors read for lifecycle mapping, a parent reached before
+         * the POM's own <repositories>. Denying it that produces a workspace with no Java project at all, which is the
+         * zero-callers failure this file exists to remove. Snapshot pinning does not depend on the network being closed:
+         * a pinned private repository holds one timestamp per snapshot in freshly written maven-metadata, and
+         * updateSnapshots stays off, so m2e resolves the pins the fork built against.
          *
          * Repositories m2e cannot transport are dropped rather than passed through. Aether ships http/https/file
          * only, and a URL like artifactregistry:// is served by a .mvn/extensions.xml wagon that m2e never loads;
          * left in, every resolution through it fails and the import collapses. Dropping them costs nothing it
-         * could have used, and the clone keeps the mirrors and credentials for the ones it can.
+         * could have used, and the copy keeps the mirrors and credentials for the ones it can.
          */
-        Settings settings = SettingsUtils.copySettings(session.getSettings()).clone();
         settings.setLocalRepository(localRepository.getAbsolutePath());
         settings.setOffline(false);
-
-        List<String> deactivated = session.getRequest().getInactiveProfiles();
-        settings.getProfiles().removeIf(profile -> deactivated.contains(profile.getId()));
-        settings.getActiveProfiles().removeAll(deactivated);
-
         settings.getMirrors().removeIf(mirror -> isUntransportableByM2e(mirror.getUrl()));
         settings.getProfiles().forEach(profile -> {
             profile.getRepositories().removeIf(repository -> isUntransportableByM2e(repository.getUrl()));
             profile.getPluginRepositories().removeIf(repository -> isUntransportableByM2e(repository.getUrl()));
         });
 
+        /**
+         * the writer declares the copy's model encoding, which is that of the file the settings were read from, while
+         * the bytes below are always UTF-8: a settings file read as UTF-16 would be declared UTF-16 and unreadable to m2e
+         */
+        settings.setModelEncoding(StandardCharsets.UTF_8.name());
         try (Writer writer = Files.newBufferedWriter(settingsFile.toPath(), StandardCharsets.UTF_8)) {
             new SettingsXpp3Writer().write(writer, settings);
         }

@@ -226,7 +226,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
          * empty; the source jars purged above were purged from a repository the server did not read. It gets the
          * session's settings with the session's local repository, as a commit's build gives it the fork's.
          */
-        File languageServerSettings = LanguageServerMavenSettings.write(mavenSession, localRepository, getLog());
+        File languageServerSettings = LanguageServerMavenSettings.ofSession(mavenSession, localRepository, getLog());
         args.setMavenUserSettings(languageServerSettings);
 
         LogFactory logFactory = new MavenLogFactory(getLog());
