@@ -46,9 +46,10 @@ public class LanguageServerMavenSettings {
     private static final Set<String> M2E_TRANSPORTABLE_PROTOCOLS = Set.of("file", "http", "https");
 
     /**
-     * The settings for the language server of a commit's forked build, naming the fork's private local repository. The
-     * fork reads the user's settings in a process of its own and evaluates their profiles itself, without the host's -P
-     * or -D, so the profiles are copied as they are and the language server evaluates them as the fork did.
+     * The settings for the language server of a commit's forked build, naming the local repository the fork built into:
+     * its private one when the time machine pinned the commit's snapshots, the session's otherwise. The fork reads the
+     * user's settings in a process of its own and evaluates their profiles itself, without the host's -P or -D, so the
+     * profiles are copied as they are and the language server evaluates them as the fork did.
      */
     public File ofForkedBuild(MavenSession session, File localRepository, Log log) throws IOException {
         return write(SettingsUtils.copySettings(session.getSettings()).clone(), localRepository, log);

@@ -47,7 +47,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.commons.lang3.mutable.MutableObject;
 import org.apache.commons.lang3.time.StopWatch;
-import org.apache.commons.lang3.tuple.ImmutableTriple;
+import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.maven.artifact.ArtifactUtils;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -94,7 +94,7 @@ import lombok.Value;
 /**
  * The separate Maven process a commit is built in (the Maven fork): one call runs it once, a compile run or a test run,
  * with codiqo's extensions on its {@code maven.ext.class.path}, the time machine's private local repository when it pins
- * the commit's snapshots, and its own deadline, and classifies how it ended.
+ * the commit's snapshots and the session's own otherwise, and its own deadline, and classifies how it ended.
  */
 @RequiredArgsConstructor
 public final class MavenFork implements AutoCloseable {
@@ -162,13 +162,18 @@ public final class MavenFork implements AutoCloseable {
     private File reactorReport;
 
     /**
-     * The snapshot pin of the last run, all three set together by a time-machine run and cleared by one that pins
-     * nothing: the private local repository (privateLocalRepository), the settings file that points at it, and the
-     * directory where the time-machine extension records which snapshot timestamp each dependency resolved to.
+     * The snapshot pin of the last run, both set together by a time-machine run and cleared by one that pins nothing: the
+     * private local repository (privateLocalRepository) and the directory where the time-machine extension records which
+     * snapshot timestamp each dependency resolved to.
      */
     private File localRepository;
-    private File userSettings;
     private File metaDir;
+    /**
+     * The local repository the last run built into, the private one when it pinned the commit's snapshots and the
+     * session's otherwise, and the settings file the language server is started with, which names it.
+     */
+    private File buildRepository;
+    private File userSettings;
 
     /**
      * For a goal that forks the commit's build. Without the agent no module records coverage, so a run that requires it
@@ -200,7 +205,22 @@ public final class MavenFork implements AutoCloseable {
     }
     /** the snapshot pin the last run built with; empty after a run that pinned nothing */
     public Optional<SnapshotPin> snapshotPin() {
-        return Optional.ofNullable(localRepository).map(repository -> new SnapshotPin(repository, userSettings, metaDir));
+        return Optional.ofNullable(localRepository).map(repository -> new SnapshotPin(repository, metaDir));
+    }
+    /** the local repository the last run built into, and so the one the language server resolves from */
+    public File buildRepository() {
+        return buildRepository;
+    }
+    /**
+     * The settings file the language server is started with, naming the repository the last run built into. It is
+     * written when first asked for, once a compile run passed, rather than for every run: it carries the session's server
+     * credentials, and a run the job's deadline kills never reaches close() to delete it.
+     */
+    public File languageServerSettings() throws IOException {
+        if (Objects.isNull(userSettings)) {
+            userSettings = LanguageServerMavenSettings.ofForkedBuild(mavenSession, buildRepository, log);
+        }
+        return userSettings;
     }
     /**
      * The reactor's modules as a compile run's event spy reported them, every module the build would have built included,
@@ -367,20 +387,7 @@ public final class MavenFork implements AutoCloseable {
                 seedReleaseArtifacts(new File(mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir().getAbsolutePath()), localRepository, new MavenLogFactory(log).getLogger(MavenFork.class));
             }
 
-            /**
-             * The test run keeps the compile run's settings file, which names the same local repository: the language
-             * server imports the work tree between the two runs and was started with that file, which m2e reads again
-             * whenever it resolves, and a file deleted under it would leave m2e on the user's own settings.
-             */
-            if (BooleanUtils.or(new boolean[] { BuildPhase.COMPILE == phase, Objects.isNull(userSettings) })) {
-                FileUtils.deleteQuietly(userSettings);
-                /**
-                 * m2e reads its own user settings, not the forked build's -Dmaven.repo.local, so the only way to point
-                 * the language server at this attempt's private repository is a settings file naming it.
-                 */
-                userSettings = LanguageServerMavenSettings.ofForkedBuild(mavenSession, localRepository, log);
-            }
-            request.setLocalRepositoryDirectory(localRepository);
+            buildRepository = localRepository;
 
             props.setProperty(TimeMachineConfig.PROP_COMMIT_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(ts));
             props.setProperty(TimeMachineConfig.PROP_META_DIR, metaDir.getAbsolutePath());
@@ -397,17 +404,21 @@ public final class MavenFork implements AutoCloseable {
             /**
              * a non-time-machine attempt may follow a failed time-machine attempt; drop the failed attempt's
              * sidecar dir so ProjectModelPopulator never attaches its metadata to this build's submission, and
-             * stop pointing at the private repository so the fallback resolves LATEST from the shared one —
-             * no snapshot is pinned here, so the JDT import stays online against the default local repository. The
-             * private repository itself is left on disk: its seeded releases are immutable and the next commit
+             * build into the session's own local repository instead of the private one, so the fallback resolves LATEST
+             * from the shared one; no snapshot is pinned here, so the JDT import stays online against that repository.
+             * The private repository itself is left on disk: its seeded releases are immutable and the next commit
              * reuses them, and its snapshots are cleared before they are ever read again.
              */
             FileUtils.deleteQuietly(metaDir);
             metaDir = null;
-
-            FileUtils.deleteQuietly(userSettings);
             localRepository = null;
-            userSettings = null;
+            buildRepository = mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir();
+            /**
+             * maven-invoker refuses a local repository that is not a directory yet, as an exception the fork reports as a
+             * failure on codiqo's side, and a session that found everything in a read-only -Dmaven.repo.local.tail never
+             * wrote to its own repository, so never created it
+             */
+            FileUtils.forceMkdir(buildRepository);
 
             /**
              * The latest-snapshots fallback, and the test run that builds on it, give up only the commit's snapshots: a
@@ -428,6 +439,28 @@ public final class MavenFork implements AutoCloseable {
                 log.info(String.format("time-machine pins versionless build plugins to commit %s (timestamp: %s); snapshots resolve to their latest deploy", args.getCommitId(), ts));
             }
         }
+
+        /**
+         * The fork, the language server and the purge of the source jars the server hangs on all use the repository the
+         * run built into, which the fork is therefore told rather than left to find. Left to their defaults, a run that
+         * pinned nothing built into whatever repository the fork's own settings name, the language server read
+         * ~/.m2/settings.xml (m2e reads its own user settings, never the forked build's -Dmaven.repo.local or the
+         * session's -s file), and the purge cleaned the session's repository: a session started with
+         * -Dmaven.repo.local or with a settings file naming another repository purged a copy the server never read, and
+         * the server hung on the very source jar jdtSourceExclusions names. The server's settings are the session's own,
+         * so it also keeps their mirrors and credentials and drops the repositories it cannot transport, as on a pinned
+         * run.
+         *
+         * A compile run drops the settings file of the run before it, which may name another repository. The test run
+         * keeps the compile run's, which names the same one: the language server imports the work tree between the two
+         * runs and was started with that file, which m2e reads again whenever it resolves, and a file deleted under it
+         * would leave m2e on the user's own settings.
+         */
+        if (BuildPhase.COMPILE == phase) {
+            FileUtils.deleteQuietly(userSettings);
+            userSettings = null;
+        }
+        request.setLocalRepositoryDirectory(buildRepository);
 
         if (injectJacocoAgent) {
             extensionClasspath.addAll(extensionJarPaths(extensions.getCoverageInjector()));
@@ -920,20 +953,17 @@ public final class MavenFork implements AutoCloseable {
     }
     /**
      * What pins a commit's build to the snapshots of its time: the private local repository holding one timestamp per
-     * snapshot, the settings file that points Maven and the language server at it, and the directory where the
-     * time-machine extension records which snapshot timestamp each dependency resolved to.
+     * snapshot, and the directory where the time-machine extension records which snapshot timestamp each dependency
+     * resolved to.
      */
-    public static final class SnapshotPin extends ImmutableTriple<File, File, File> {
+    public static final class SnapshotPin extends ImmutablePair<File, File> {
         private static final long serialVersionUID = 1L;
 
-        public SnapshotPin(File localRepository, File userSettings, File metadataDirectory) {
-            super(localRepository, userSettings, metadataDirectory);
+        public SnapshotPin(File localRepository, File metadataDirectory) {
+            super(localRepository, metadataDirectory);
         }
         public File getLocalRepository() {
             return getLeft();
-        }
-        public File getUserSettings() {
-            return getMiddle();
         }
         public File getMetadataDirectory() {
             return getRight();
