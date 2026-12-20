@@ -12,7 +12,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -60,9 +59,6 @@ public final class LocalReviewRun implements AutoCloseable {
      */
     public static final String PROJECT_HEADER = "X-Codiqo-Project";
 
-    /** enough unmatched labels to show the drift, few enough to keep the log readable */
-    private static final int UNMATCHED_LABEL_SAMPLE = 10;
-
     private final BackgroundReview<ReviewVerdict> review;
     /** the review's reviewer once the review's thread made one, which settles a review that ran out of time */
     private final AtomicReference<LocalReviewer> reviewer;
@@ -104,11 +100,7 @@ public final class LocalReviewRun implements AutoCloseable {
             reviewed.getTriage().ifPresent(this::logTriage);
 
             LocalReviewModel model = LocalReviewModels.toModel(finished, reviewed.getLabels(), reviewed.getTriage());
-            if (reviewed.getLabels().isPresent()) {
-                labelById(ctx.getSubmissionModel(), checklist, finished, reviewed.getLabels().get());
-            } else {
-                labelByName(ctx.getSubmissionModel(), finished);
-            }
+            reviewed.getLabels().ifPresent(labels -> labelById(ctx.getSubmissionModel(), checklist, finished, labels));
             ctx.getSubmissionModel().setLocalReview(model);
         }
         return toReturn;
@@ -155,19 +147,6 @@ public final class LocalReviewRun implements AutoCloseable {
                 applied.getUnits(),
                 labels.getLabels().size(),
                 byName.getApplied());
-    }
-    private void labelByName(AnalysisSubmissionModel submission, LocalReview finished) {
-        LocalReviewModels.Labelling labelling = LocalReviewModels.applyBlockCategories(submission, finished, languages);
-        log.info("local review labelled %d of the submission's %d code units, from %d labels",
-                labelling.getApplied(), labelling.getUnits(), labelling.getReturned());
-        if (labelling.getReturned() == 0) {
-            log.warn("the local review returned no code-unit labels: every unit of this commit is scored with the prompt's label or as MECHANICAL for an organisation scored without the prompt");
-        }
-        if (CollectionUtils.isNotEmpty(labelling.getUnmatched())) {
-            log.warn("%d local review label(s) named no code unit of the submission, or several without a container to choose by, and were dropped: %s",
-                    labelling.getUnmatched().size(),
-                    labelling.getUnmatched().stream().limit(UNMATCHED_LABEL_SAMPLE).toList());
-        }
     }
     private void logTriage(FindingTriage triage) {
         Multiset<FindingVerdict.Verdict> verdicts = HashMultiset.create(triage.getVerdicts().stream().map(FindingVerdict::getVerdict).toList());
