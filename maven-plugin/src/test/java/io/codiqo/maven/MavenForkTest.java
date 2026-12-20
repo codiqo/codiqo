@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
@@ -273,15 +275,16 @@ class MavenForkTest {
     @Test
     void aTimeMachineRunPinsTheCommitsSnapshots() throws Exception {
         ScriptedMaven maven = new ScriptedMaven(request -> 0);
-        MavenFork fork = new MavenFork(timeMachineSession(), withTimeMachine(), null, maven.invoker, new SystemStreamLog());
+        MavenFork fork = new MavenFork(session(), withTimeMachine(), null, maven.invoker, new SystemStreamLog());
 
         assertTrue(fork.compile(args, true, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
         MavenFork.SnapshotPin pin = fork.snapshotPin().orElseThrow();
         try {
             InvocationRequest request = maven.requests.iterator().next();
             assertEquals(pin.getLocalRepository(), request.getLocalRepositoryDirectory(null), "the build resolved into the pinned repository");
+            assertEquals(pin.getLocalRepository(), fork.buildRepository(), "the source jars are purged from the pinned repository");
             assertEquals(pin.getMetadataDirectory().getAbsolutePath(), request.getProperties().getProperty(TimeMachineConfig.PROP_META_DIR));
-            assertTrue(Strings.CS.contains(Files.readString(pin.getUserSettings().toPath()), pin.getLocalRepository().getAbsolutePath()),
+            assertTrue(Strings.CS.contains(Files.readString(fork.languageServerSettings().toPath()), pin.getLocalRepository().getAbsolutePath()),
                     "the language server's settings name the pinned repository");
 
             fork.close();
@@ -290,31 +293,67 @@ class MavenForkTest {
             FileUtils.deleteQuietly(pin.getLocalRepository());
         }
     }
-    /** the latest-snapshots fallback pins nothing, and drops the pin and the metadata of the rung that failed before it */
+    /**
+     * The latest-snapshots fallback pins nothing, and drops the pin and the metadata of the rung that failed before it.
+     * It builds into the session's repository, which the language server's settings then name and the source jars are
+     * purged from: left to its defaults, the server read ~/.m2's repository while the purge cleaned the session's.
+     */
     @Test
     void theLatestSnapshotsFallbackPinsNothing() throws Exception {
-        MavenFork fork = new MavenFork(timeMachineSession(), withTimeMachine(), null, new ScriptedMaven(request -> 1, request -> 0).invoker, new SystemStreamLog());
+        ScriptedMaven maven = new ScriptedMaven(request -> 1, request -> 0);
+        MavenFork fork = new MavenFork(session(), withTimeMachine(), null, maven.invoker, new SystemStreamLog());
 
         assertTrue(fork.compile(args, true, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Failed);
         MavenFork.SnapshotPin failedRung = fork.snapshotPin().orElseThrow();
+        File failedRungSettings = fork.languageServerSettings();
         try {
             assertTrue(fork.compile(args, false, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
             assertTrue(fork.snapshotPin().isEmpty(), "a build that pins no snapshot leaves no pin");
             assertFalse(failedRung.getMetadataDirectory().exists(), "the failed rung's metadata is not attached to this build");
-            assertFalse(failedRung.getUserSettings().exists(), "the language server resolves from the user's own settings");
+            assertFalse(failedRungSettings.exists(), "the failed rung's settings, naming the private repository, are gone");
+            assertBuiltIntoTheSessionsRepository(fork, Iterables.getLast(maven.requests));
         } finally {
             FileUtils.deleteQuietly(failedRung.getLocalRepository());
         }
     }
+    /**
+     * A run with the time machine off builds into the session's repository too, and the test run keeps the compile run's
+     * settings file, which the language server was started with between the two runs.
+     */
+    @Test
+    void aRunWithoutTheTimeMachineBuildsIntoTheSessionsRepository() throws Exception {
+        ScriptedMaven maven = new ScriptedMaven(request -> 0, request -> 0);
+        MavenFork fork = new MavenFork(session(), withoutCoverage(), null, maven.invoker, new SystemStreamLog());
+
+        assertTrue(fork.compile(args, false, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
+        assertBuiltIntoTheSessionsRepository(fork, Iterables.getLast(maven.requests));
+        File compileRunSettings = fork.languageServerSettings();
+
+        assertTrue(fork.test(args, false, Duration.ZERO, TIMEOUT, List.of()) instanceof BuildVerdict.Passed);
+        assertBuiltIntoTheSessionsRepository(fork, Iterables.getLast(maven.requests));
+        assertEquals(compileRunSettings, fork.languageServerSettings(), "the test run keeps the settings file the language server reads");
+
+        fork.close();
+        assertFalse(compileRunSettings.exists(), "closing the fork deletes the settings, which carry the session's credentials");
+    }
+    private void assertBuiltIntoTheSessionsRepository(MavenFork fork, InvocationRequest request) throws IOException {
+        assertEquals(hostRepository.toFile(), request.getLocalRepositoryDirectory(null), "the fork builds into the session's repository");
+        assertEquals(hostRepository.toFile(), fork.buildRepository(), "the source jars are purged from the session's repository");
+        assertTrue(Strings.CS.contains(Files.readString(fork.languageServerSettings().toPath()), hostRepository.toFile().getAbsolutePath()),
+                "the language server's settings name the session's repository");
+    }
     private MavenFork fork(MavenFork.Extensions extensions, String forkMavenOpts, ScriptedMaven maven) {
-        return new MavenFork(mock(MavenSession.class, RETURNS_DEEP_STUBS), extensions, forkMavenOpts, maven.invoker, new SystemStreamLog());
+        return new MavenFork(session(), extensions, forkMavenOpts, maven.invoker, new SystemStreamLog());
     }
     private MavenFork.Extensions withCoverage() {
         return new MavenFork.Extensions(List.of(), List.of(jar("injector")), null, null, jar("agent"));
     }
-    /** the session the time machine reads: the project its private repository is named after, and the host's own */
+    /**
+     * the session a fork reads: the project its private repository is named after, the settings the language server's
+     * are copied from, and the session's own repository
+     */
     @SuppressWarnings("deprecation")
-    private MavenSession timeMachineSession() {
+    private MavenSession session() {
         MavenProject top = new MavenProject();
         top.setFile(workTree.resolve("pom.xml").toFile());
 

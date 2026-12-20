@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +23,7 @@ import java.util.Properties;
 import org.apache.commons.lang3.Strings;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.logging.SystemStreamLog;
+import org.apache.maven.settings.Settings;
 import org.apache.maven.shared.invoker.InvocationRequest;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -63,7 +65,8 @@ class LatestSnapshotsFallbackTest {
         assertEquals(Boolean.TRUE.toString(), props.getProperty(TimeMachineConfig.PROP_LATEST_SNAPSHOTS));
         assertTrue(Strings.CS.contains(props.getProperty(EXTENSION_CLASS_PATH), extension.getAbsolutePath()), "the time machine is loaded for its plugin pins");
         assertNull(props.getProperty(TimeMachineConfig.PROP_META_DIR), "a build that pins no snapshot writes no snapshot metadata");
-        assertNull(request.getLocalRepositoryDirectory(null), "the fallback resolves from the shared local repository");
+        assertEquals(sessionRepository().toFile(), request.getLocalRepositoryDirectory(null), "the fallback resolves from the session's own local repository");
+        assertTrue(sessionRepository().toFile().isDirectory(), "maven-invoker refuses a local repository that is not a directory");
     }
     @Test
     void aRunWithTheTimeMachineDisabledPinsNothing() throws Exception {
@@ -92,15 +95,18 @@ class LatestSnapshotsFallbackTest {
         return toReturn;
     }
     /** the request the compile run gave the fork's Maven, which built the commit */
-    private static InvocationRequest compiled(File timeMachineExtension, RunArgs args) throws Exception {
+    private InvocationRequest compiled(File timeMachineExtension, RunArgs args) throws Exception {
+        MavenSession session = mock(MavenSession.class, RETURNS_DEEP_STUBS);
+        when(session.getSettings()).thenReturn(new Settings());
+        when(session.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir()).thenReturn(sessionRepository().toFile());
+
         ScriptedMaven maven = new ScriptedMaven(request -> 0);
-        new MavenFork(
-                mock(MavenSession.class, RETURNS_DEEP_STUBS),
-                new MavenFork.Extensions(List.of(timeMachineExtension), null, null, null, null),
-                null,
-                maven.invoker,
-                new SystemStreamLog())
-                .compile(args, false, Duration.ZERO, args.getBuildTimeout());
+        try (MavenFork fork = new MavenFork(session, new MavenFork.Extensions(List.of(timeMachineExtension), null, null, null, null), null, maven.invoker, new SystemStreamLog())) {
+            fork.compile(args, false, Duration.ZERO, args.getBuildTimeout());
+        }
         return maven.requests.iterator().next();
+    }
+    private Path sessionRepository() {
+        return tempDir.resolve("session-repository");
     }
 }

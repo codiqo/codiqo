@@ -241,7 +241,7 @@ public final class MavenCommitBuild implements CommitBuild {
         }
         if (compiled instanceof BuildVerdict.Passed passed) {
             compileTook = passed.getTook().orElseThrow();
-            fork.snapshotPin().map(MavenFork.SnapshotPin::getUserSettings).ifPresent(args::setMavenUserSettings);
+            args.setMavenUserSettings(fork.languageServerSettings());
             compiledProject = walk.rootModel(args, offset, buildingRequest);
         }
         return compiled;
@@ -272,15 +272,12 @@ public final class MavenCommitBuild implements CommitBuild {
     @Override
     public AutoCloseable importable() throws IOException {
         /**
-         * The source jars are purged from the repository the language server reads: the fork's private repository when
-         * the time machine pinned the build's snapshots, since the settings file the server is started with names it,
-         * and the session's otherwise. Purged from the session's alone, the jars the fork downloaded into the private
-         * repository stay, and the server hangs on the very source jar jdtSourceExclusions names.
+         * The source jars are purged from the repository the language server reads, which is the one the fork built into
+         * and its settings file names: the private repository when the time machine pinned the build's snapshots, the
+         * session's otherwise. Purged from another, the jars the fork downloaded stay, and the server hangs on the very
+         * source jar jdtSourceExclusions names.
          */
-        File localRepository = fork.snapshotPin()
-                .map(MavenFork.SnapshotPin::getLocalRepository)
-                .orElseGet(() -> mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir());
-        MavenProjects.purgeNonJavaSourceJars(log, mavenSession, localRepository, jdtSourceExclusions, args, reactors);
+        MavenProjects.purgeNonJavaSourceJars(log, mavenSession, fork.buildRepository(), jdtSourceExclusions, args, reactors);
         return outOfModuleResources.relax(args.getGit().getWorkTree());
     }
     /**
