@@ -6,9 +6,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
 
+import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.StringUtils;
 
+import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
 
@@ -26,6 +30,15 @@ import lombok.experimental.UtilityClass;
  */
 @UtilityClass
 public class ReactorBuild {
+    /** a module's id, {@code groupId:artifactId:version}, which the failed build's source-only index splits */
+    private static final int ID_PARTS = 3;
+
+    /**
+     * Every module returned has the id, base directory and packaging its readers use. The report can be written by the
+     * event spy of another codiqo build (it is resolved apart from this plugin), so a key it no longer writes, or writes
+     * in another shape, fails the read here, which the failed build's source-only index survives, rather than in the
+     * module's reader, where a commit whose source could still be indexed would fail.
+     */
     public List<Module> read(Path file) throws IOException {
         Properties properties = new Properties();
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
@@ -35,10 +48,17 @@ public class ReactorBuild {
         int count = Integer.parseInt(properties.getProperty(CompileReport.MODULES));
         List<Module> toReturn = Lists.newArrayListWithCapacity(count);
         for (int index = 0; index < count; index++) {
+            String id = properties.getProperty(key(index, CompileReport.ID));
+            String basedir = properties.getProperty(key(index, CompileReport.BASEDIR));
+            String packaging = properties.getProperty(key(index, CompileReport.PACKAGING));
+            Preconditions.checkState(BooleanUtils.and(new boolean[] { ID_PARTS == Splitter.on(':').splitToList(StringUtils.defaultString(id)).size(), Objects.nonNull(basedir), Objects.nonNull(packaging) }),
+                    "module %s of the compile report has no groupId:artifactId:version id, base directory or packaging (id %s)", index, id);
+
             toReturn.add(new Module(
-                    properties.getProperty(key(index, CompileReport.ID)),
-                    properties.getProperty(key(index, CompileReport.BASEDIR)),
-                    properties.getProperty(key(index, CompileReport.PACKAGING)),
+                    id,
+                    basedir,
+                    properties.getProperty(key(index, CompileReport.POM)),
+                    packaging,
                     list(properties.getProperty(key(index, CompileReport.INPUTS))),
                     list(properties.getProperty(key(index, CompileReport.DOWNSTREAM))),
                     ModuleBuild.Result.valueOf(properties.getProperty(key(index, CompileReport.RESULT))),
@@ -54,14 +74,15 @@ public class ReactorBuild {
     }
 
     /**
-     * One reactor module: {@code groupId:artifactId:version}, its base directory and packaging, the absolute paths its
-     * build reads, every module that can see it, how its build ended, and maven-compiler-plugin's messages when it failed
-     * on compile errors javac reported in full (empty otherwise).
+     * One reactor module: {@code groupId:artifactId:version}, its base directory, POM file and packaging, the absolute
+     * paths its build reads, every module that can see it, how its build ended, and maven-compiler-plugin's messages when
+     * it failed on compile errors javac reported in full (empty otherwise).
      */
     @Value
     public static class Module {
         String id;
         String basedir;
+        String pom;
         String packaging;
         List<String> inputs;
         List<String> downstream;

@@ -36,7 +36,6 @@ import com.google.common.collect.Lists;
 import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.ModuleSet;
-import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.logging.Log;
@@ -604,7 +603,7 @@ class CommitRunTest {
             return new ModuleSet(List.of(), List.of(), classGraph);
         }
         @Override
-        public ProjectSpec sourceOnlyProject() throws IOException {
+        public ModuleSet sourceOnlyModules() throws IOException {
             throw new IOException("this build sets up no source-only project");
         }
         @Override

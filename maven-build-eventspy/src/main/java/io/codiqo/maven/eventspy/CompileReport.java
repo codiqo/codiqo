@@ -39,6 +39,7 @@ public class CompileReport {
     public static final String FIELD_SEPARATOR = ".";
     public static final String ID = "id";
     public static final String BASEDIR = "basedir";
+    public static final String POM = "pom";
     public static final String PACKAGING = "packaging";
     public static final String INPUTS = "inputs";
     public static final String DOWNSTREAM = "downstream";
@@ -59,6 +60,7 @@ public class CompileReport {
         for (ModuleBuild module : modules) {
             properties.setProperty(key(index, ID), module.getId());
             properties.setProperty(key(index, BASEDIR), module.getBasedir());
+            properties.setProperty(key(index, POM), module.getPom());
             properties.setProperty(key(index, PACKAGING), module.getPackaging());
             properties.setProperty(key(index, INPUTS), StringUtils.join(module.getInputs(), LIST_SEPARATOR));
             properties.setProperty(key(index, DOWNSTREAM), StringUtils.join(module.getDownstream(), LIST_SEPARATOR));
@@ -87,7 +89,7 @@ public class CompileReport {
 
     /**
      * One reactor module: {@code groupId:artifactId:version} (a reactor may hold one artifact at two versions), its base
-     * directory and packaging as the forked build saw them, the absolute paths its build reads (its compile and test
+     * directory, POM file and packaging as the forked build saw them, the absolute paths its build reads (its compile and test
      * source roots and resource directories, those a plugin added included once the module built, and every path outside
      * its directory, written yet or not, that its POM names, as {@link CompileReportEventSpy} describes; the execution
      * root for a path the build decides while it runs), every module that can see it, how its build ended, and
@@ -97,6 +99,7 @@ public class CompileReport {
     public static class ModuleBuild {
         String id;
         String basedir;
+        String pom;
         String packaging;
 
         @With

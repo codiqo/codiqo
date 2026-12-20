@@ -141,8 +141,7 @@ public final class GradleCommitBuild implements CommitBuild {
         List<ProjectSpec> modules = Lists.newArrayList();
         List<File> excludedDirectories = Lists.newArrayList();
         for (ModuleData module : request.getModules()) {
-            if (args.isExcludedProject(module.getGroupId(), module.getArtifactId())) {
-                log.info("excluding module %s:%s (codiqo.excludeProjects)", module.getGroupId(), module.getArtifactId());
+            if (isExcluded(module)) {
                 excludedDirectories.add(new File(module.getBaseDirectory()));
                 continue;
             }
@@ -212,9 +211,14 @@ public final class GradleCommitBuild implements CommitBuild {
         });
         return new ModuleSet(modules, excludedDirectories, graphSpec);
     }
+    /**
+     * The modules the collector read from Gradle's model before any task ran, which a failed build has as well, give the
+     * directories the source-only index leaves out.
+     */
     @Override
-    public ProjectSpec sourceOnlyProject() {
-        return GradleSourceOnlyProjectSpec.forWorkTree(args.getGit().getWorkTree(), request);
+    public ModuleSet sourceOnlyModules() {
+        List<File> excludedDirectories = request.getModules().stream().filter(this::isExcluded).map(module -> new File(module.getBaseDirectory())).toList();
+        return ModuleSet.ofWorkTree(GradleSourceOnlyProjectSpec.forWorkTree(args.getGit().getWorkTree(), request), excludedDirectories);
     }
     @Override
     public void populateProjectModel(SubmissionContext ctx) {
@@ -223,6 +227,13 @@ public final class GradleCommitBuild implements CommitBuild {
     /** Gradle's worker prints no summary: its output is the analysis it writes beside the build */
     @Override
     public void printSummary(SubmissionContext ctx) {
+    }
+    private boolean isExcluded(ModuleData module) {
+        boolean toReturn = args.isExcludedProject(module.getGroupId(), module.getArtifactId());
+        if (toReturn) {
+            log.info("excluding module %s:%s (codiqo.excludeProjects)", module.getGroupId(), module.getArtifactId());
+        }
+        return toReturn;
     }
     /**
      * Folds every Test task's exec part into the single per-module file the analysis reads. Gradle deletes a Test

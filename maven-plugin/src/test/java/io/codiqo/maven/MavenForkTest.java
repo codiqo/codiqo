@@ -166,7 +166,7 @@ class MavenForkTest {
         Path source = workTree.toRealPath().resolve(SOURCE);
         String messages = source + ":[1,10] cannot find symbol" + StringUtils.LF;
         MavenFork fork = fork(withEventSpy(), null, new ScriptedMaven(request -> {
-            CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:app:1", workTree.toRealPath().toString(), "jar",
+            CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:app:1", workTree.toRealPath().toString(), workTree.toRealPath().resolve("pom.xml").toString(), "jar",
                     List.of(workTree.toRealPath().resolve("src/main/java").toString()), List.of(), CompileReport.Result.FAILED, messages)),
                     Path.of(request.getProperties().getProperty(CompileReport.PROP_REPORT_FILE)));
             out(request, "[ERROR] COMPILATION ERROR : ", "[ERROR] " + source + ":[1,10] cannot find symbol");
@@ -176,6 +176,67 @@ class MavenForkTest {
         BuildVerdict.Failed failed = (BuildVerdict.Failed) fork.compile(args, false, Duration.ZERO, TIMEOUT);
         assertTrue(failed.isAuthors());
         assertEquals(List.of(new CompileErrorModel().path(SOURCE).line(1).column(10).message("cannot find symbol")), failed.getCompileFailure().getErrors());
+    }
+    /**
+     * A failed compile run's report lists every module of the reactor, so the failed build still knows which modules a
+     * run excludes, and a later time-machine rung that wrote no report keeps that list; a fork that has not run has none.
+     */
+    @Test
+    void aFailedCompileRunReportsEveryModuleOfTheReactor() throws Exception {
+        Path app = Files.createDirectories(workTree.toRealPath().resolve("app"));
+        MavenFork fork = fork(withEventSpy(), null, new ScriptedMaven(request -> {
+            CompileReport.write(List.of(
+                    new CompileReport.ModuleBuild("demo:parent:1", workTree.toRealPath().toString(), workTree.toRealPath().resolve("pom.xml").toString(), "pom", List.of(), List.of(), CompileReport.Result.SUCCEEDED, StringUtils.EMPTY),
+                    new CompileReport.ModuleBuild("demo:app:1", app.toString(), app.resolve("pom.xml").toString(), "jar", List.of(), List.of(), CompileReport.Result.FAILED, StringUtils.EMPTY)),
+                    Path.of(request.getProperties().getProperty(CompileReport.PROP_REPORT_FILE)));
+            out(request, "[ERROR] COMPILATION ERROR : ");
+            return 1;
+        }, request -> {
+            out(request, "[ERROR] Failed to execute goal on project app: Could not build the project's model");
+            return 1;
+        }));
+        assertEquals(List.of(), fork.reactorModules());
+
+        fork.compile(args, false, Duration.ZERO, TIMEOUT);
+        fork.compile(args, false, Duration.ZERO, TIMEOUT);
+
+        assertEquals(List.of("demo:parent:1", "demo:app:1"), fork.reactorModules().stream().map(ReactorBuild.Module::getId).toList());
+    }
+    /**
+     * A commit whose compile passed and whose test run failed is degraded too, so the passed compile run's report is
+     * kept, and the test run, which writes none, does not erase it.
+     */
+    @Test
+    void aTestRunThatFailsKeepsTheModulesItsCompileRunReported() throws Exception {
+        MavenFork fork = fork(withEventSpy(), null, new ScriptedMaven(request -> {
+            CompileReport.write(List.of(new CompileReport.ModuleBuild("demo:app:1", workTree.toRealPath().toString(), workTree.toRealPath().resolve("pom.xml").toString(), "jar",
+                    List.of(), List.of(), CompileReport.Result.SUCCEEDED, StringUtils.EMPTY)), Path.of(request.getProperties().getProperty(CompileReport.PROP_REPORT_FILE)));
+            out(request, "[INFO] BUILD SUCCESS");
+            return 0;
+        }, request -> {
+            out(request, "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-checkstyle-plugin:3.6.0:check (validate) on project app");
+            return 1;
+        }));
+
+        assertTrue(fork.compile(args, false, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
+        assertTrue(fork.test(args, false, Duration.ZERO, TIMEOUT, List.of()) instanceof BuildVerdict.Failed);
+
+        assertEquals(List.of("demo:app:1"), fork.reactorModules().stream().map(ReactorBuild.Module::getId).toList());
+    }
+    /**
+     * A report this plugin cannot read, from an event spy of another codiqo build, fails no compile run that passed, and
+     * leaves the failed build's source-only index no modules to leave out.
+     */
+    @Test
+    void aReportThisPluginCannotReadFailsNoCommit() throws Exception {
+        MavenFork fork = fork(withEventSpy(), null, new ScriptedMaven(request -> {
+            Files.writeString(Path.of(request.getProperties().getProperty(CompileReport.PROP_REPORT_FILE)), "modules=1\nmodule.0.id=demo:app:1\nmodule.0.result=REWRITTEN\n", StandardCharsets.UTF_8);
+            out(request, "[INFO] BUILD SUCCESS");
+            return 0;
+        }));
+
+        assertTrue(fork.compile(args, false, Duration.ZERO, TIMEOUT) instanceof BuildVerdict.Passed);
+        assertEquals(List.of(), fork.reactorModules());
     }
     @Test
     void aTestRunTheDeadlineCutShortIsScoredFromWhatItsTestsWrote() throws Exception {

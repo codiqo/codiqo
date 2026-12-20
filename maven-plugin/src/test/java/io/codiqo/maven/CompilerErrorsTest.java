@@ -126,7 +126,7 @@ class CompilerErrorsTest {
     void aModuleThatCompilesTheChangedFileFromItsOwnSourceRootSeesIt() throws IOException, GitAPIException {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
-        modules.add(new ReactorBuild.Module("demo:twin:1", workTree.resolve("twin").toString(), "jar",
+        modules.add(new ReactorBuild.Module("demo:twin:1", workTree.resolve("twin").toString(), workTree.resolve("twin/pom.xml").toString(), "jar",
                 List.of(workTree.resolve("twin/../other/src/main/java").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()));
@@ -153,7 +153,7 @@ class CompilerErrorsTest {
     void aModuleThatReadsTheChangedFileFromOutsideItsDirectorySeesIt() throws IOException, GitAPIException {
         write("other/src/main/resources/openapi.yaml", "openapi: 3.1.0");
         List<ReactorBuild.Module> modules = modules();
-        modules.add(new ReactorBuild.Module("demo:client:1", workTree.resolve("twin").toString(), "jar",
+        modules.add(new ReactorBuild.Module("demo:client:1", workTree.resolve("twin").toString(), workTree.resolve("twin/pom.xml").toString(), "jar",
                 List.of(workTree.resolve("other/src/main/resources").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()), "a generator of a module the build never reached reads its sibling's spec");
@@ -163,7 +163,7 @@ class CompilerErrorsTest {
     void aModuleReadingASiblingsBuildOutputConsumesTheSibling() throws IOException, GitAPIException {
         write("other/src/main/resources/openapi.yaml", "openapi: 3.1.0");
         List<ReactorBuild.Module> modules = modules();
-        modules.add(new ReactorBuild.Module("demo:client:1", workTree.resolve("twin").toString(), "jar",
+        modules.add(new ReactorBuild.Module("demo:client:1", workTree.resolve("twin").toString(), workTree.resolve("twin/pom.xml").toString(), "jar",
                 List.of(workTree.resolve("other/target/generated-sources/openapi").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(UNCOMPILED, checked(modules, commit()));
@@ -222,7 +222,7 @@ class CompilerErrorsTest {
         Files.createSymbolicLink(loop.resolve("a"), Paths.get("b"));
         Files.createSymbolicLink(loop.resolve("b"), Paths.get("a"));
         List<ReactorBuild.Module> modules = modules();
-        modules.add(new ReactorBuild.Module("demo:twin:1", workTree.resolve("twin").toString(), "jar",
+        modules.add(new ReactorBuild.Module("demo:twin:1", workTree.resolve("twin").toString(), workTree.resolve("twin/pom.xml").toString(), "jar",
                 List.of(loop.resolve("a/src").toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(new CompileFailure(List.of(error(API, 5, 16, MISSING_SYMBOL)), false), checked(modules, commit));
@@ -232,7 +232,7 @@ class CompilerErrorsTest {
     void aPathOutsideTheWorkTreeIsNoInput() throws IOException, GitAPIException {
         write("other/src/main/java/demo/other/Other.java", "class Other { int x; }");
         List<ReactorBuild.Module> modules = modules();
-        modules.add(new ReactorBuild.Module("demo:site:1", workTree.resolve("twin").toString(), "jar",
+        modules.add(new ReactorBuild.Module("demo:site:1", workTree.resolve("twin").toString(), workTree.resolve("twin/pom.xml").toString(), "jar",
                 List.of(workTree.getRoot().toString(), elsewhere.toString()), List.of(), ModuleBuild.Result.NOT_BUILT, StringUtils.EMPTY));
 
         assertEquals(new CompileFailure(List.of(error(API, 5, 16, MISSING_SYMBOL)), true), checked(modules, commit()));
@@ -271,7 +271,7 @@ class CompilerErrorsTest {
             String messages) {
         Path basedir = workTree.resolve(directory).normalize();
         List<String> inputs = List.of(basedir.resolve("src/main/java").toString(), basedir.resolve("src/test/java").toString());
-        return new ReactorBuild.Module(id, basedir.toString(), packaging, inputs, downstream, result, messages);
+        return new ReactorBuild.Module(id, basedir.toString(), basedir.resolve("pom.xml").toString(), packaging, inputs, downstream, result, messages);
     }
     private RevCommit commit() throws GitAPIException {
         git.add().addFilepattern(".").call();

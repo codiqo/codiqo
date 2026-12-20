@@ -1,7 +1,6 @@
 package io.codiqo.submit.outcome;
 
 import io.codiqo.api.ModuleSet;
-import io.codiqo.api.ProjectSpec;
 import io.codiqo.submit.SubmissionContext;
 
 /**
@@ -41,9 +40,10 @@ public interface CommitBuild {
     ModuleSet projects() throws Exception;
     /**
      * One project that owns every file of the work tree, for the source-only index of a commit whose build failed and
-     * left no trustworthy model of its projects.
+     * left no trustworthy model of its projects, and the directories of the modules {@code codiqo.excludeProjects} names,
+     * which that index leaves out as the full analysis does.
      */
-    ProjectSpec sourceOnlyProject() throws Exception;
+    ModuleSet sourceOnlyModules() throws Exception;
     /** the build tool's model of the project, its modules and dependencies, into the submission */
     void populateProjectModel(SubmissionContext ctx);
     /** the assembled submission of a fully analysed commit, summarised in the build's log before it is sent */

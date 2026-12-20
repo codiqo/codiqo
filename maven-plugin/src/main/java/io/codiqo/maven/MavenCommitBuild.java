@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -33,7 +34,6 @@ import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.ModuleSet;
-import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.maven.populator.ProjectModelPopulator;
@@ -312,9 +312,23 @@ public final class MavenCommitBuild implements CommitBuild {
         log.info(MemoryReport.snapshot("after classgraph scan"));
         return toReturn;
     }
+    /**
+     * The modules codiqo.excludeProjects names are read from the compile run's report, and only when it names any. A
+     * build that failed before Maven built its reactor (a POM that does not parse, a module the commit lists but did not
+     * add) reported none, so its source-only index leaves no module out, and the run says so; the commit's POMs are not
+     * walked instead, since that walk can itself fail or download on a tree whose build just failed.
+     */
     @Override
-    public ProjectSpec sourceOnlyProject() {
-        return SourceOnlyProjectSpec.forWorkTree(args.getGit().getWorkTree(), project);
+    public ModuleSet sourceOnlyModules() throws IOException {
+        List<File> excludedDirectories = List.of();
+        if (StringUtils.isNotBlank(args.getExcludeProjects())) {
+            List<ReactorBuild.Module> modules = fork.reactorModules();
+            if (CollectionUtils.isEmpty(modules)) {
+                log.warn("codiqo.excludeProjects is set, but the failed build reported no modules, so its source-only index leaves none out");
+            }
+            excludedDirectories = MavenProjects.excludedDirectories(log, args, modules);
+        }
+        return ModuleSet.ofWorkTree(SourceOnlyProjectSpec.forWorkTree(args.getGit().getWorkTree(), project), excludedDirectories);
     }
     @Override
     public void populateProjectModel(SubmissionContext ctx) {
