@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 import java.util.Properties;
 
 import org.apache.commons.lang3.BooleanUtils;
@@ -37,7 +36,10 @@ public class ReactorBuild {
      * Every module returned has the id, base directory and packaging its readers use. The report can be written by the
      * event spy of another codiqo build (it is resolved apart from this plugin), so a key it no longer writes, or writes
      * in another shape, fails the read here, which the failed build's source-only index survives, rather than in the
-     * module's reader, where a commit whose source could still be indexed would fail.
+     * module's reader, where a commit whose source could still be indexed would fail. A blank value counts as none: an
+     * empty base directory resolves to this Maven's working directory, usually the top of the checkout, which an
+     * exclusion naming that module would then leave out whole. The id keeps its empty parts, so {@code :demo:app:1} is
+     * no three-part id: the source-only index splits it the same way and would read {@code demo} as its artifactId.
      */
     public List<Module> read(Path file) throws IOException {
         Properties properties = new Properties();
@@ -51,7 +53,8 @@ public class ReactorBuild {
             String id = properties.getProperty(key(index, CompileReport.ID));
             String basedir = properties.getProperty(key(index, CompileReport.BASEDIR));
             String packaging = properties.getProperty(key(index, CompileReport.PACKAGING));
-            Preconditions.checkState(BooleanUtils.and(new boolean[] { ID_PARTS == Splitter.on(':').splitToList(StringUtils.defaultString(id)).size(), Objects.nonNull(basedir), Objects.nonNull(packaging) }),
+            List<String> idParts = Splitter.on(':').splitToList(StringUtils.defaultString(id));
+            Preconditions.checkState(BooleanUtils.and(new boolean[] { ID_PARTS == idParts.size(), idParts.stream().allMatch(StringUtils::isNotBlank), StringUtils.isNotBlank(basedir), StringUtils.isNotBlank(packaging) }),
                     "module %s of the compile report has no groupId:artifactId:version id, base directory or packaging (id %s)", index, id);
 
             toReturn.add(new Module(
