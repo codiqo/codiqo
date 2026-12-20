@@ -430,10 +430,6 @@ public class RunArgs {
     @Setting
     private transient File mavenHome;
 
-    /** Gradle installation for the Gradle path. Currently carried but unread — the Gradle plugin runs in the daemon's own distribution. */
-    @Nullable
-    private transient File gradleHome;
-
     /**
      * JDK the analysed build's Gradle ran on, which the language server runs that Gradle on to import the build. The
      * server's own JDK can be too new for it: Gradle 8.14 cannot compile a build script on Java 25, so a build whose

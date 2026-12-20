@@ -1850,9 +1850,10 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `UnitName` (member, plus the path of containers that tells units of one name apart, an anonymous class being a
   step that matches any written name), and which tools' findings the triage judges. `ReviewLanguages.of` resolves a
   file by extension; a file of no registered language matches labels by the exact name, adds no naming rule and has
-  nothing triaged. Never parse a signature, a descriptor or a path convention in `llm`: add it to the language. Labels
-  are applied exact match first, then loose, then sole candidate (`LocalReviewModels.applyBlockCategories`). A triaged
-  tool needs a row in `StaticAnalysisLists`, the one table of the static analysis review's per-tool lists.
+  nothing triaged. Never parse a signature, a descriptor or a path convention in `llm`: add it to the language. The
+  reviewers' own labels are matched to units by name, exact match first, then loose, then sole candidate
+  (`LocalReviewModels.matchBlockCategories`), only to compare them with the labelling turn's, which labels the units by
+  id. A triaged tool needs a row in `StaticAnalysisLists`, the one table of the static analysis review's per-tool lists.
 - **A reviewer answers `unitLabels`, `observations` and `notChecked` beside its bugs** (`ReviewerAnswerKind`).
   `unitLabels` holds only label objects (`{"file","signature","category","reason"}`); it is not the scoring response's
   `blockCategories`, which reviewers read as the topics of their review and filled with sentences. A string entry
@@ -1932,7 +1933,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
 - **A wrong answer is refused within its turn, never repaired.** Each answer tool's `AnswerKind` holds its schema, its
   read and its checks against the commit: `CoordinatorAnswerKind` (findings, assessment, and a work split with areas
   and paths), `ReviewerAnswerKind`, `LabelsAnswerKind` (one label with a known category per listed unit; the reviewers'
-  labels are used by name only when no labelling turn ran) and `TriageAnswerKind` (one verdict per listed finding).
+  labels are never applied) and `TriageAnswerKind` (one verdict per listed finding).
   OpenCode checks a call's arguments against the kind's schema (which requires what the prompt asks for), and
   `ReviewAnswers` then reads them through the kind; `ScriptedAgents` checks every scripted answer against the same
   schema. The read must take every well-formed answer its schema lets through, which `AnswerKindsTest` samples per
