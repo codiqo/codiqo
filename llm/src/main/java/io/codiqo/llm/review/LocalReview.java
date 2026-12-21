@@ -4,12 +4,10 @@ import java.time.Duration;
 import java.util.List;
 
 import io.codiqo.llm.schema.LlmScoringResponse;
-import lombok.AllArgsConstructor;
 import lombok.Value;
 
 /** The outcome of one local review: the merged findings and what every session involved cost. */
 @Value
-@AllArgsConstructor
 public class LocalReview {
     String commit;
     LlmScoringResponse.Bugs bugs;
@@ -36,16 +34,6 @@ public class LocalReview {
 
     /** the coordinator's work split, every area a task with its paths, as its answer was read */
     List<LocalReviewModels.Task> tasks;
-
-    /**
-     * A review without its work split, so its digest names no area. codiqo-backend's replay of production scoring builds
-     * one, against the engine snapshot that was published last: a change to this signature fails that test's compilation
-     * on every backend branch the moment the snapshot is published, before a backend change could follow it.
-     */
-    public LocalReview(String commit, LlmScoringResponse.Bugs bugs, List<SessionUsage> sessions, Duration took, String answer, LlmScoringResponse assessment, int reviewers,
-            List<String> observations, List<String> notChecked) {
-        this(commit, bugs, sessions, took, answer, assessment, reviewers, observations, notChecked, List.of());
-    }
 
     public long totalInputTokens() {
         return getSessions().stream().mapToLong(SessionUsage::getInputTokens).sum();
