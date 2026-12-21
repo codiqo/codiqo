@@ -66,7 +66,7 @@ public class ProjectModelPopulator implements SubmissionPopulator {
                 URI repositoryUri = RepositoryUrls.toUri(url);
                 ctx.getProjectModel().getRepositoryUrls().add(repositoryUri);
             } catch (URISyntaxException err) {
-                log.error("failed to parse repository URL: " + url, err);
+                log.error("failed to parse repository URL: " + RepositoryUrls.withoutCredentials(url) + " (" + err.getReason() + ")");
             }
         });
     }
@@ -99,11 +99,11 @@ public class ProjectModelPopulator implements SubmissionPopulator {
                             }
 
                             if (StringUtils.isNotEmpty(artifact.getDownloadUrl())) {
-                                dependencyModel.setHomepage(new URI(artifact.getDownloadUrl()));
+                                dependencyModel.setHomepage(new URI(RepositoryUrls.withoutCredentials(artifact.getDownloadUrl())));
                             }
                             if (Objects.nonNull(artifact.getRepository())) {
                                 if (StringUtils.isNotEmpty(artifact.getRepository().getUrl())) {
-                                    dependencyModel.setRepositoryUrl(new URI(artifact.getRepository().getUrl()));
+                                    dependencyModel.setRepositoryUrl(new URI(RepositoryUrls.withoutCredentials(artifact.getRepository().getUrl())));
                                 }
                             }
                             ctx.getDependencyRegistryModel().getArtifacts().put(artifact.getId(), dependencyModel);
@@ -224,7 +224,7 @@ public class ProjectModelPopulator implements SubmissionPopulator {
 
         String repositoryUrl = props.getProperty(SnapshotMetadataStore.KEY_REPOSITORY_URL);
         if (StringUtils.isNotBlank(repositoryUrl)) {
-            toReturn.setRepositoryUrl(URI.create(repositoryUrl));
+            toReturn.setRepositoryUrl(URI.create(RepositoryUrls.withoutCredentials(repositoryUrl)));
         }
 
         return toReturn;

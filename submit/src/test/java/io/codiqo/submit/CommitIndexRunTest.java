@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.tuple.Pair;
 import org.eclipse.jgit.api.Git;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.event.Level;
+
+import com.google.common.collect.Lists;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
@@ -154,6 +157,37 @@ class CommitIndexRunTest {
         assertEquals(MAIN, withoutRemote.getDefaultBranch());
         assertEquals("app", withoutRemote.getName());
     }
+    /** a build URL that cannot be parsed is not cleaned by the parse, so the log line cleans it itself */
+    @Test
+    void aRepositoryUrlThatCannotBeParsedIsLoggedWithoutItsCredentials() throws Exception {
+        List<String> warnings = Lists.newArrayList();
+        Log log = new NoopLog() {
+            @Override
+            public void logEx(Level level, String message, Object[] formatArgs, Throwable error) {
+                warnings.add(ArrayUtils.isEmpty(formatArgs) ? message : String.format(message, formatArgs));
+            }
+            @Override
+            public void log(Level level, String message, Object... formatArgs) {
+                logEx(level, message, formatArgs, null);
+            }
+        };
+
+        CommitIndexRun.builder()
+                .repository(git.getRepository())
+                .args(new RunArgs())
+                .projectCode("com.example:app")
+                .projectName("app")
+                .fallbackRepositoryUrls(Map.of("project.scm.url", "https://ci-token:glcbt-secret@git.example.com/%zz"))
+                .server(Optional.of(codiqo))
+                .outputFile(outputDir.resolve("missing-analyses.txt"))
+                .metadataFile(outputDir.resolve("index-metadata.properties"))
+                .log(log)
+                .build()
+                .run();
+
+        assertTrue(warnings.stream().anyMatch(warning -> warning.contains("https://git.example.com/%zz")), warnings.toString());
+        assertTrue(warnings.stream().noneMatch(warning -> warning.contains("glcbt-secret")), warnings.toString());
+    }
     @Test
     void aHaltedProjectFailsTheIndexBeforeAnythingIsWritten() {
         codiqo.halted = true;
@@ -197,7 +231,7 @@ class CommitIndexRunTest {
         return batch.getCommits().stream().map(CommitModel::getSha).toList();
     }
 
-    private static final class NoopLog implements Log {
+    private static class NoopLog implements Log {
         @Override
         public boolean isLoggable(Level level) {
             return false;
