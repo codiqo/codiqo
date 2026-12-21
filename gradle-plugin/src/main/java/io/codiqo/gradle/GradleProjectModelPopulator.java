@@ -42,7 +42,7 @@ public class GradleProjectModelPopulator implements SubmissionPopulator {
             try {
                 ctx.getProjectModel().getRepositoryUrls().add(RepositoryUrls.toUri(url));
             } catch (URISyntaxException err) {
-                log.warn("failed to parse repository URL: %s", url);
+                log.warn("failed to parse repository URL: %s (%s)", RepositoryUrls.withoutCredentials(url), err.getReason());
             }
         });
     }

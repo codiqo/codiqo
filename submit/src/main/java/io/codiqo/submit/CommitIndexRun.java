@@ -242,7 +242,7 @@ public final class CommitIndexRun {
                     repositoryUrls.add(repositoryUri);
                 }
             } catch (URISyntaxException err) {
-                log.warn("failed to parse repository URL from " + source + ": " + rawUrl + " (" + err.getMessage() + ")");
+                log.warn("failed to parse repository URL from " + source + ": " + RepositoryUrls.withoutCredentials(rawUrl) + " (" + err.getReason() + ")");
             }
         }
     }

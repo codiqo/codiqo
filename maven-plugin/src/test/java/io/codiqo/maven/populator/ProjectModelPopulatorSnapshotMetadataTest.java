@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.net.URI;
 import java.time.Instant;
 import java.util.Map;
 
@@ -33,6 +34,20 @@ class ProjectModelPopulatorSnapshotMetadataTest {
         assertEquals(1, loaded.size());
         SnapshotMetadataModel model = loaded.get(Triple.of("com.example", "billing", "1.0-SNAPSHOT"));
         assertEquals("1.0-20240105.143000-6", model.getResolvedVersion());
+    }
+    /** the time machine records the repository each snapshot came from as configured, credentials included */
+    @Test
+    void aSnapshotsRepositoryIsReadWithoutItsCredentials() {
+        SnapshotMetadataStore.write(metaDir, "com.example", "billing", "1.0-SNAPSHOT", SnapshotResolution.builder()
+                .resolvedVersion("1.0-20240105.143000-6")
+                .deployedAt(Instant.parse("2024-01-05T14:30:00Z"))
+                .targetTimestamp(Instant.parse("2024-01-05T15:00:00Z"))
+                .repositoryUrl("https://deployer:secret@repo.example/snapshots")
+                .build());
+
+        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = ProjectModelPopulator.loadSnapshotMetadata(metaDir);
+
+        assertEquals(URI.create("https://repo.example/snapshots"), loaded.get(Triple.of("com.example", "billing", "1.0-SNAPSHOT")).getRepositoryUrl());
     }
     /** a coordinate part that holds the old separator is still its own part */
     @Test
