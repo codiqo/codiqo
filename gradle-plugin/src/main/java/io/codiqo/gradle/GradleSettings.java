@@ -4,6 +4,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -37,6 +38,16 @@ import lombok.experimental.UtilityClass;
  */
 @UtilityClass
 public class GradleSettings {
+    /**
+     * The properties of the plugin's own that fail the build when they are blank, where every other blank property is no
+     * value given. A pipeline that lost the variable behind one of them would otherwise go on with what nobody asked for:
+     * HEAD reviewed and scored in place of the commit it named, a private server's API key sent to Codiqo's public
+     * address, the public login's token sent to a private server, the source code of a project that hides it sent in plain
+     * ({@code -Pcodiqo.sourceHidden} without a value is blank too), or its names hashed under another key than the
+     * submissions made before.
+     */
+    private static final Set<String> NEVER_BLANK = Set.of(
+            "codiqo.commitId", "codiqo.apiUrl", "codiqo.authUrl", "codiqo.resourceUrl", "codiqo.sourceHidden", "codiqo.sourceHashKey");
     public static final String JAVA_HOME = "codiqo.javaHome";
     public static final String OUTPUT_DIRECTORY = "codiqo.outputDirectory";
 
@@ -81,33 +92,40 @@ public class GradleSettings {
     }
     @VisibleForTesting
     public boolean flag(Function<String, Object> properties, String name, boolean fallback) {
-        return Optional.ofNullable(properties.apply(name))
-                .map(String::valueOf)
+        return given(properties, name)
                 .map(StringUtils::trim)
-                .filter(StringUtils::isNotEmpty)
                 .map(text -> Optional.ofNullable(BooleanUtils.toBooleanObject(text))
                         .orElseThrow(() -> new GradleException(String.format("%s=%s is not true or false", name, text))))
                 .orElse(fallback);
     }
     /**
      * A text property of the plugin's own (the login, the hash key, the index's files), else the extension's value. A blank
-     * one is no value given, as for a setting: taken as given, {@code -Pcodiqo.apiKey=$UNSET} hid the key of the
-     * {@code codiqo} block, and a blank {@code codiqo.apiUrl} replaced the default address with none. Any other value is
-     * kept as it was written, the space around it included: a {@code codiqo.sourceHashKey} trimmed here would hash every
-     * name of a hidden project unlike the submissions made before.
+     * one is no value given, as for a setting, except where that is unsafe ({@link #NEVER_BLANK}): taken as given,
+     * {@code -Pcodiqo.apiKey=$UNSET} hid the key of the {@code codiqo} block. Any other value is kept as it was
+     * written, the space around it included: a {@code codiqo.sourceHashKey} trimmed here would hash every name of a hidden
+     * project unlike the submissions made before.
      */
     public String text(Project project, String name, String fallback) {
         return text(project::findProperty, name, fallback);
     }
     @VisibleForTesting
     public String text(Function<String, Object> properties, String name, String fallback) {
-        return Optional.ofNullable(properties.apply(name)).map(String::valueOf).filter(StringUtils::isNotBlank).orElse(fallback);
+        return given(properties, name).orElse(fallback);
     }
     /** the extension property a setting is read from, which may not exist: not every setting has one */
     @VisibleForTesting
     public String extensionProperty(String setting) {
         List<String> parts = Splitter.on('.').trimResults().omitEmptyStrings().splitToList(Strings.CS.removeStart(setting, Settings.PREFIX));
         return parts.iterator().next() + parts.stream().skip(1).map(StringUtils::capitalize).collect(Collectors.joining());
+    }
+    /** a property of the plugin's own as it was written, empty when it is not given or blank */
+    private Optional<String> given(Function<String, Object> properties, String name) {
+        Optional<String> written = Optional.ofNullable(properties.apply(name)).map(String::valueOf);
+        Optional<String> toReturn = written.filter(StringUtils::isNotBlank);
+        if (BooleanUtils.and(new boolean[] { written.isPresent(), toReturn.isEmpty(), NEVER_BLANK.contains(name) })) {
+            throw new GradleException(name + " is blank: give it a value, or leave the property out");
+        }
+        return toReturn;
     }
     /** read through the property's getter, which Gradle's decorated extension may override, never its field */
     private Optional<Object> extensionValue(CodiqoExtension ext, String setting) {
