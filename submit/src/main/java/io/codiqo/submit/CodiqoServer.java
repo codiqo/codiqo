@@ -26,6 +26,11 @@ import io.codiqo.submit.hotspots.FixCommits;
  * it sends and resolves the member's credential once, on the first call that needs it.
  */
 public interface CodiqoServer {
+    /**
+     * Resolves the member's credential now rather than on the first call that needs it, for a run whose developer is at
+     * the terminal: the browser login it may open is answered there, before anything long starts.
+     */
+    void login() throws Exception;
     /** the commits the project indexed, asked about only for a merge ({@link CommitExclusions#mergeExclusion}) */
     IndexedCommits indexedCommits();
     /** throws {@link ProjectHaltedException} while an administrator has the project halted */

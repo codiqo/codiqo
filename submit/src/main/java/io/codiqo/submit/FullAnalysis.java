@@ -29,8 +29,9 @@ import lombok.Value;
 /**
  * The analysis of a commit's code once its build passed, or of the uncommitted changes, from loading the language
  * servers to the submission it writes. It ends in that submission, or in an exclusion found in the commit's diff, which
- * the caller records. A commit's run ({@link io.codiqo.submit.outcome.CommitRun}) and the uncommitted-changes goal both
- * run it, so the code is analysed by the same steps whichever of them asked; what differs between them is handed in.
+ * the caller records. A commit's run ({@link io.codiqo.submit.outcome.CommitRun}) and an uncommitted run
+ * ({@link io.codiqo.submit.outcome.UncommittedRun}) both run it, so the code is analysed by the same steps whichever of
+ * them asked; what differs between them is handed in.
  */
 @Builder
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
@@ -109,8 +110,8 @@ public final class FullAnalysis {
     }
 
     /**
-     * The steps a caller is told of as each ends. A commit's run and the uncommitted-changes goal log the process's
-     * memory after different ones of them, each under its own checkpoint names.
+     * The steps a caller is told of as each ends. A commit's run and an uncommitted run log the process's memory
+     * after different ones of them, each under its own checkpoint names.
      */
     public enum Step {
         LOADED,

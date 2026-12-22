@@ -1,4 +1,4 @@
-package io.codiqo.maven;
+package io.codiqo.submit;
 
 import static java.util.function.Predicate.not;
 

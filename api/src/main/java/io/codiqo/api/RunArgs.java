@@ -220,8 +220,8 @@ public class RunArgs {
     private static final int JDTLS_LATEST_PREVIEW = 120;
 
     /**
-     * The commit under analysis. An uncommitted-changes run names a commit of the working tree (the Maven plugin's
-     * {@code WorkingTreeCommit}), which the analysis reads like any commit; it builds nothing, so the forked build and
+     * The commit under analysis. An uncommitted-changes run names a commit of the working tree
+     * ({@code WorkingTreeCommit}), which the analysis reads like any commit; it builds nothing, so the forked build and
      * the time machine, which gate on a commit being present, are never reached from it.
      */
     @Nullable

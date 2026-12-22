@@ -53,7 +53,22 @@ public final class InMemoryCodiqoServer implements CodiqoServer {
     public final List<Pair<String, Integer>> listings = Lists.newArrayList();
     public boolean keepsListingExcluded;
     public int exclusionCalls;
+    public final List<AnalysisSubmissionModel> uncommitted = Lists.newArrayList();
+    /** how scoring the uncommitted changes stands when the run stops waiting for it */
+    public AnalysisResultModel.StatusEnum scoring = AnalysisResultModel.StatusEnum.COMPLETED;
+    /** the steps an uncommitted run asks of the server, for a test that reads them beside its other fakes' */
+    private final List<String> steps;
 
+    public InMemoryCodiqoServer() {
+        this(Lists.newArrayList());
+    }
+    public InMemoryCodiqoServer(List<String> steps) {
+        this.steps = steps;
+    }
+    @Override
+    public void login() {
+        steps.add("login");
+    }
     @Override
     public IndexedCommits indexedCommits() {
         return indexed::contains;
@@ -91,11 +106,13 @@ public final class InMemoryCodiqoServer implements CodiqoServer {
     }
     @Override
     public AnalysisAcceptedModel submitUncommitted(AnalysisSubmissionModel submission) {
-        throw new UnsupportedOperationException("a commit's run submits no uncommitted changes");
+        steps.add("submit");
+        uncommitted.add(submission);
+        return new AnalysisAcceptedModel().analysisId(UUID.randomUUID());
     }
     @Override
     public AnalysisResultModel awaitCompletion(UUID analysisId, Duration deadline, Duration pollInterval) {
-        throw new UnsupportedOperationException("a commit's run does not wait for its score");
+        return new AnalysisResultModel().status(scoring);
     }
     @Override
     public boolean halt(String commitSha, String reason, String detail) {

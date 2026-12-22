@@ -96,6 +96,11 @@ _Avoid_: answer reader, answer validator
 
 ## Runs
 
+**Uncommitted run**:
+One run over a developer's uncommitted changes, from the working tree to its score. It never excludes a commit or halts
+the project.
+_Avoid_: working-tree analysis, dry run
+
 **Setting**:
 A value a user gives a run by name, as a Maven parameter, a Gradle property or the Gradle extension, under the same name
 in each. A setting left unset keeps its default.

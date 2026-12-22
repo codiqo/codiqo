@@ -74,6 +74,10 @@ public final class HttpCodiqoServer implements CodiqoServer {
         this.log = Objects.requireNonNull(log);
     }
     @Override
+    public void login() throws Exception {
+        credential();
+    }
+    @Override
     public IndexedCommits indexedCommits() {
         return sha -> IndexedCommits.of(log, commitIndexClient(), apiUrl, projectCode).contains(sha);
     }
