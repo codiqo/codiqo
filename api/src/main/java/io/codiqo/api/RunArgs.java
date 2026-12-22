@@ -155,13 +155,6 @@ public class RunArgs {
      * error, as that stop did.
      */
     public static final Duration REVIEW_SHELL_LIMIT = Duration.ofMinutes(10);
-    /**
-     * The review's questions wait for the import for at most the review's timeout divided by this. A quarter leaves the
-     * agents most of a short review, and keeps five minutes of waiting in a review of 20. A large project's import can
-     * outlast that, and its questions are then refused until the import ends: a review without lookups is worth more than
-     * one that ran out of time and excluded its commit.
-     */
-    private static final int REVIEW_NAVIGATION_WAIT_DIVISOR = 4;
 
     public static final int SCORE_PRECISION = 2;
     /** the 0-10 scale of the quality dimensions, the architecture impact and the senior-review score */
@@ -1541,7 +1534,7 @@ public class RunArgs {
      * failed.
      */
     public Duration navigationImportWait() {
-        return ObjectUtils.min(reviewNavigationImportWait, reviewTimeout.dividedBy(REVIEW_NAVIGATION_WAIT_DIVISOR));
+        return ObjectUtils.min(reviewNavigationImportWait, reviewTimeout.dividedBy(4));
     }
     public HttpUrl.Builder jdtlsBaseUrl() {
         HttpUrl.Builder toReturn = new HttpUrl.Builder().scheme("https").host("download.eclipse.org").addPathSegment("jdtls");
