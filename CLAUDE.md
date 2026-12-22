@@ -64,7 +64,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 **Codiqo analyzes Java today, but is designed as a multi-language tool.** Kotlin, Scala, and JavaScript/TypeScript are expected next, and most analysis logic should generalize. Engineer with that constraint in mind:
 
 - **Name by capability, not by language.** Prefer `requiresLineFiltering`, `isStructuredLanguage`, `hasJvmTypes` over `isJava` whenever the underlying logic isn't Java-exclusive. A predicate that happens to return true only for Java today, but conceptually applies to Kotlin/Scala tomorrow, must not be named after Java.
-- **Avoid hard-coded language branches in shared code.** Don't sprinkle `if (isJava)` through general modules — push the language-specific behavior behind a capability check (`file.getLanguage().requiresLineFiltering()`) or into the language-specific module.
+- **Avoid hard-coded language branches in shared code.** Don't sprinkle `if (isJava)` through general modules — push the language-specific behavior behind a capability check (`LanguageCapabilities.requiresLineFiltering(file)`) or into the language-specific module.
 - **Keep language-specific code in language-specific modules.** Java-only logic belongs in `lang-java/` (e.g., bytecode parsing, JDT integration, PMD rules). Shared modules (`api/`, `llm/`, `maven-plugin/`) should treat language as data, not as a hardcoded assumption. The one exception is a language's row in `FileKinds` (`lang-config`): the rules that read a file's lines (its wire value, extensions, comment and import filter, whether its whitespace is free-form, so a re-indent or a spacing-only change is cosmetic, its call shape, how it is scored), which the server scores with and reads without the language modules.
 - **Question every Java reference.** When you write `Java`, `java`, or `.java` in a name, type, or string in shared code, stop and ask: "Would this same logic apply to Kotlin or JavaScript?" If yes, rename or abstract before committing.
 - **Bad:** `boolean isJava = isJavaFile(file);` used to gate line-filtering.
@@ -339,27 +339,30 @@ populateStaticAnalysisReview(ctx, response);
 
 ```java
 // Good - blank line between each self-contained block
+Tags tags = response.getTags();
+
 List<String> techTags = Collections.emptyList();
-if (Objects.nonNull(response.getTags()) && Objects.nonNull(response.getTags().getTechnical())) {
-    techTags = response.getTags().getTechnical();
+if (Objects.nonNull(tags) && Objects.nonNull(tags.getTechnical())) {
+    techTags = tags.getTechnical();
 }
 ctx.setVariable("technicalTags", techTags);
 
 List<String> funcTags = Collections.emptyList();
-if (Objects.nonNull(response.getTags()) && Objects.nonNull(response.getTags().getFunctional())) {
-    funcTags = response.getTags().getFunctional();
+if (Objects.nonNull(tags) && Objects.nonNull(tags.getFunctional())) {
+    funcTags = tags.getFunctional();
 }
 ctx.setVariable("functionalTags", funcTags);
 
 // Bad - no separation between blocks
+Tags tags = response.getTags();
 List<String> techTags = Collections.emptyList();
-if (Objects.nonNull(response.getTags()) && Objects.nonNull(response.getTags().getTechnical())) {
-    techTags = response.getTags().getTechnical();
+if (Objects.nonNull(tags) && Objects.nonNull(tags.getTechnical())) {
+    techTags = tags.getTechnical();
 }
 ctx.setVariable("technicalTags", techTags);
 List<String> funcTags = Collections.emptyList();
-if (Objects.nonNull(response.getTags()) && Objects.nonNull(response.getTags().getFunctional())) {
-    funcTags = response.getTags().getFunctional();
+if (Objects.nonNull(tags) && Objects.nonNull(tags.getFunctional())) {
+    funcTags = tags.getFunctional();
 }
 ctx.setVariable("functionalTags", funcTags);
 ```
@@ -446,9 +449,10 @@ Integer count = getCount() != null ? getCount() : 0;
 
 ```java
 // Good - default + if for multi-level null checks
+Tags responseTags = response.getTags();
 List<String> tags = Collections.emptyList();
-if (Objects.nonNull(response.getTags()) && Objects.nonNull(response.getTags().getItems())) {
-    tags = response.getTags().getItems();
+if (Objects.nonNull(responseTags) && Objects.nonNull(responseTags.getItems())) {
+    tags = responseTags.getItems();
 }
 
 // Good - Optional.ofNullable for simple single-level null fallback (see Null Checks above)
@@ -644,7 +648,7 @@ public int calculate() {
 
 ## Utility Libraries - Guava, Apache Commons & Lombok
 
-Guava, Apache Commons and Lombok are always on the classpath. **Prefer these utilities over manual implementations**.
+Guava, Apache Commons and Lombok are available to the modules that declare them. **Prefer these utilities over manual implementations**.
 
 Before hand-rolling anything — a file filter, a path join, a separator character, a null-safe default, a value class —
 check whether Guava, commons-lang3, commons-io, commons-collections4, commons-math3, ASM or Lombok already ships it.
@@ -1114,12 +1118,13 @@ if (isValid && isEnabled && hasPermission) { ... }
 
 ```java
 // OK - short-circuit needed: second condition depends on first being non-null
-if (Objects.nonNull(response.getData()) && Objects.nonNull(response.getData().getValue())) { ... }
+Data data = response.getData();
+if (Objects.nonNull(data) && Objects.nonNull(data.getValue())) { ... }
 
 // WRONG - BooleanUtils evaluates all conditions eagerly, causing NPE
 if (BooleanUtils.and(new boolean[]{
-        Objects.nonNull(response.getData()),
-        Objects.nonNull(response.getData().getValue())})) { ... }  // NPE if getData() is null!
+        Objects.nonNull(data),
+        Objects.nonNull(data.getValue())})) { ... }  // NPE if data is null!
 ```
 
 ## Avoid Negated Conditions
@@ -1549,8 +1554,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   units by id, the triage of the PMD and SpotBugs findings on added lines (`StaticFindings.introduced`; a confirmed
   defect becomes a bug unless the review already reported one on that line, and every verdict places its finding in
   `LocalAssessmentModel.staticAnalysisReview`) and the trace. The server scores such a commit from the assessment alone
-  and never builds a prompt. Off, nothing of the review runs and the server excludes the commit (`LOCAL_REVIEW_FAILURE`):
-  there is no server prompt any more. There are no sub-switches: never add one.
+  and never builds a prompt. Off, nothing of the review runs and the server excludes the commit (`LOCAL_REVIEW_FAILURE`).
+  There are no sub-switches: never add one.
 - **Error Prone never fails a commit's build, and its findings are triaged.** `ErrorProneErrorsAsWarnings` (a lifecycle
   participant in the always-injected `codiqo-maven-build-eventspy` jar) appends `-XepAllErrorsAsWarnings` to every
   `-Xplugin:ErrorProne` argument of maven-compiler-plugin and sets `showWarnings` (off, `-nowarn` hides them) in the
@@ -1887,7 +1892,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   action too), and offers MCP tools through Code Mode, a script in an `execute` tool, unless the server sets
   `codemode: false`, as the review's does (checked on 2.1.1 and 2.1.2). The review waits until OpenCode lists the server
   as connected (`OpenCodeClient.awaitMcpConnected`, `GET /api/mcp`) before it starts, so a server OpenCode cannot reach
-  costs nothing. The shared `answer-rules` close every answered prompt, the labelling and triage turns' included.
+  costs nothing. The shared `answer-rules` are part of every answered prompt, the labelling and triage turns' included.
 - **A review lasts until every reviewer has reported, in the foreground or the background.** OpenCode 2.3 runs every
   subagent in the background (its tool has no `background` input any more): the call returns at once and tells the
   model to end its response, and each reviewer's report, put in the coordinator's inbox, wakes it for a new run. Its
@@ -1976,8 +1981,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   with `.env` reads denied instead of asked (an `ask`, and a call no rule matches, hangs a headless review) and one short
   addition, `DENIED_SHELL`: the git writes and builds (`mvn`, `gradle`) that would change the analysis clone while the
   commit's own build runs in it. OpenCode has no shell deny list of its own. Keep it to that: never add flags or reading forms
-  to it, since every addition refuses commands the reviewers need. Each agent may call only its own answer tools; the
-  coordinator's include the forks', since a fork runs with the coordinator's permissions. The prompts state the rules
+  to it, since every addition refuses commands the reviewers need. Each agent may call its own answer tools, and the
+  `codiqo_find_*` code lookups (`NavigationTool`) when the review has them; the coordinator's answer tools include the
+  forks', since a fork runs with the coordinator's permissions, and it alone may call `codiqo_reviewer_reports`. The prompts state the rules
   (`opencode/tools`). Convention
   files are fenced with `PromptFences`' markers, which `ConventionGuidance` strips from every file.
 - What the model writes is checked before it is sent: a bug without a title or description and a dimension score off
