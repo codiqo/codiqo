@@ -67,35 +67,10 @@ class UnifiedDiffLinesTest {
         List<ChangeBlock> blocks = UnifiedDiffLines.parse(TWO_HUNK_DIFF, C_STYLE).getBlocks();
 
         assertEquals(2, blocks.size(), "import-only run produces no block; two code runs remain");
-        assertEquals("B1", blocks.get(0).getId());
         assertEquals(List.of(281), blocks.get(0).getDeletedLines());
         assertEquals(List.of(279), blocks.get(0).getAddedLines());
-        assertEquals("B2", blocks.get(1).getId());
         assertEquals(List.of(283, 284), blocks.get(1).getDeletedLines());
         assertEquals(List.of(281), blocks.get(1).getAddedLines());
-    }
-    @Test
-    void annotateTagsOnlyCandidateLines() {
-        String annotated = UnifiedDiffLines.parse(TWO_HUNK_DIFF, C_STYLE).getAnnotated();
-
-        assertTrue(annotated.contains("\n-6|import java.util.Arrays;"),
-                "filtered deletion keeps its number but gets no block tag");
-        assertTrue(annotated.contains("\n+7|import org.springframework.kafka.test.EmbeddedKafkaKraftBroker;"),
-                "filtered addition keeps its number but gets no block tag");
-        assertTrue(annotated.contains("\n-281|B1|        Map<String, EmbeddedKafkaZKBroker> mzk = lookup();"),
-                "candidate deletion carries old-file number and block id");
-        assertTrue(annotated.contains("\n+279|B1|        Map<String, EmbeddedKafkaKraftBroker> mzk = lookup();"),
-                "candidate addition carries new-file number and block id");
-        assertTrue(annotated.contains("\n-283|B2|            if (Objects.nonNull(broker.getBrokerAddresses())) {"),
-                "second run gets the next block id");
-        assertTrue(annotated.contains("\n-284|B2|                BrokerServiceInfo ksi = old(broker);"),
-                "back-to-back deletions share the block");
-        assertTrue(annotated.contains("\n+281|B2|            if (Objects.nonNull(broker.getBrokersAsString())) {"),
-                "addition after a deletion run stays in the same block");
-        assertTrue(annotated.contains("\n     if (context.containsBean(EmbeddedKafkaBroker.BEAN_NAME)) {"),
-                "context lines stay unannotated");
-        assertTrue(annotated.contains("\n--- a/src/Foo.java"), "pre-hunk file headers stay untouched");
-        assertTrue(annotated.contains("\n\\ No newline at end of file"), "no-newline marker stays untouched");
     }
     @Test
     void noneProfileKeepsImportsAndComments() {
@@ -112,6 +87,5 @@ class UnifiedDiffLinesTest {
         assertTrue(lines.getAddedLines().isEmpty(), "lines before any hunk header are metadata");
         assertTrue(lines.getDeletedLines().isEmpty());
         assertTrue(lines.getBlocks().isEmpty());
-        assertEquals("just some text\n+not a real diff line", lines.getAnnotated(), "metadata round-trips unchanged");
     }
 }

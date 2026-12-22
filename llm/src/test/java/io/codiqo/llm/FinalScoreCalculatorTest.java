@@ -1,15 +1,12 @@
 package io.codiqo.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -19,7 +16,6 @@ import org.junit.jupiter.api.Test;
 
 import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
@@ -36,15 +32,9 @@ import io.codiqo.llm.schema.LlmScoringRequest.ChangeSummary;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
 import io.codiqo.llm.schema.LlmScoringRequest.Operation;
 import io.codiqo.llm.schema.LlmScoringResponse;
-import io.codiqo.llm.schema.LlmScoringResponse.ArchitectureEffortBonus;
 import io.codiqo.llm.schema.LlmScoringResponse.CodeBlockCategory;
 import io.codiqo.llm.schema.LlmScoringResponse.CodeBlockCategoryView;
-import io.codiqo.llm.schema.LlmScoringResponse.ComplexityMultiplier;
-import io.codiqo.llm.schema.LlmScoringResponse.DiffClassification;
-import io.codiqo.llm.schema.LlmScoringResponse.EffortBreakdown;
 import io.codiqo.llm.schema.LlmScoringResponse.FileDiffClassification;
-import io.codiqo.llm.schema.LlmScoringResponse.LinePair;
-import io.codiqo.llm.schema.LlmScoringResponse.QualityMultiplier;
 
 class FinalScoreCalculatorTest {
     /** a lone line within one file or across the test boundary is no relocation; a run of them, or a move between two production files, is */
@@ -89,165 +79,300 @@ class FinalScoreCalculatorTest {
         assertEquals(expected, calculator.relocations(candidates, testFiles));
     }
     @Test
-    void qualityMultiplierBelowMinIsClampedToMin() {
+    void theQualityMultiplierStaysWithinItsBounds() {
         RunArgs args = new RunArgs();
         FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(0.1).build());
-        PreComputedScores preComputed = baseScores(100.0);
 
-        calculator.apply(response, preComputed);
+        LlmScoringResponse penalised = new LlmScoringResponse();
+        calculator.applyRules(penalised, baseScores(100.0).toBuilder().cpdRecommendedImpact(-5.0).build(), unmeasured(), noBugs());
+        assertEquals(args.getQualityMultiplierMin(), penalised.getQualityMultiplier().getFinalMultiplier(), 0.001);
 
-        assertEquals(args.getQualityMultiplierMin(), response.getQualityMultiplier().getFinalMultiplier(), 0.001,
-                "LLM-returned quality multiplier below qualityMultiplierMin must be clamped up to the floor");
+        LlmScoringResponse rewarded = new LlmScoringResponse();
+        calculator.applyRules(rewarded, baseScores(100.0).toBuilder().cpdRecommendedImpact(5.0).build(), unmeasured(), noBugs());
+        assertEquals(args.getQualityMultiplierMax(), rewarded.getQualityMultiplier().getFinalMultiplier(), 0.001);
+
+        LlmScoringResponse failedBuild = new LlmScoringResponse();
+        calculator.applyRules(failedBuild, baseScores(100.0).toBuilder().cpdRecommendedImpact(5.0).build(), degradedRequest(), noBugs());
+        assertEquals(1.0, failedBuild.getQualityMultiplier().getFinalMultiplier(), 0.001, "a commit that failed the build never scores above its base effort");
     }
     @Test
-    void qualityMultiplierAboveMaxIsClampedToMax() {
+    void aPenaltyCapOfTheWrongSignEarnsAFailedBuildNoBonus() {
+        RunArgs args = new RunArgs();
+        args.setArchitecturePenaltyCap(-0.15);
+        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
+
+        LlmScoringResponse built = new LlmScoringResponse();
+        calculator.applyRules(built, baseScores(100.0), unmeasured(), noBugs());
+        assertTrue(built.getQualityMultiplier().getFinalMultiplier() > 1.0, "the cap turns the penalty into a bonus");
+
+        LlmScoringResponse failedBuild = new LlmScoringResponse();
+        calculator.applyRules(failedBuild, baseScores(100.0), degradedRequest(), noBugs());
+        assertEquals(1.0, failedBuild.getQualityMultiplier().getFinalMultiplier(), 0.001);
+    }
+    @Test
+    void theArchitectureBonusFollowsTheImpactAndTheQualityFactor() {
         RunArgs args = new RunArgs();
         FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(5.0).build());
-        PreComputedScores preComputed = baseScores(100.0);
+        LlmScoringRequest request = unmeasured();
+        request.setCodeBlockChanges(List.of(LlmScoringRequest.CodeBlockChange.builder().file("Foo.java").signature("doStuff()").operation(Operation.MODIFY).build()));
 
-        calculator.apply(response, preComputed);
+        LlmScoringResponse judged = architectureImpact(7);
+        calculator.applyRules(judged, baseScores(100.0), request, noBugs());
+        double qualityFactor = judged.getArchitectureEffortBonus().getQualityFactor();
+        assertTrue(qualityFactor > 0.0, "unmeasured coverage still earns a factor");
+        assertEquals(7 * 100.0 * args.getArchitectureBonusFactor() * qualityFactor, judged.getArchitectureEffortBonus().getBonusPoints(), 0.05);
+        assertEquals(Math.round(100.0 + judged.getArchitectureEffortBonus().getBonusPoints()), judged.getScore(), 0.001);
 
-        assertEquals(args.getQualityMultiplierMax(), response.getQualityMultiplier().getFinalMultiplier(), 0.001,
-                "LLM-returned quality multiplier above qualityMultiplierMax must be clamped down to the ceiling");
+        LlmScoringResponse aboveTheScale = architectureImpact(50);
+        calculator.applyRules(aboveTheScale, baseScores(100.0), request, noBugs());
+        assertEquals(10, aboveTheScale.getArchitectureEffortBonus().getArchitectureImpactScore());
+
+        LlmScoringResponse belowTheScale = architectureImpact(-3);
+        calculator.applyRules(belowTheScale, baseScores(100.0), request, noBugs());
+        assertEquals(0.0, belowTheScale.getArchitectureEffortBonus().getBonusPoints(), 0.001);
     }
     @Test
-    void qualityMultiplierWithinRangeIsPassedThrough() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(0.9).build());
-        PreComputedScores preComputed = baseScores(100.0);
-
-        calculator.apply(response, preComputed);
-
-        assertEquals(0.9, response.getQualityMultiplier().getFinalMultiplier(), 0.001,
-                "in-range LLM multiplier is preserved");
-    }
-    @Test
-    void qualityMultiplierMissingDefaultsToOne() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        PreComputedScores preComputed = baseScores(100.0);
-
-        calculator.apply(response, preComputed);
-
-        assertNotNull(response.getQualityMultiplier(), "missing qualityMultiplier replaced by default");
-        assertEquals(1.0, response.getQualityMultiplier().getFinalMultiplier(), 0.001);
-    }
-    @Test
-    void degradedBuildFailureCapsQualityMultiplierAtOne() {
-        RunArgs args = new RunArgs();
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(1.15).build());
-
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(response, baseScores(100.0), degradedRequest());
-
-        assertEquals(1.0, response.getQualityMultiplier().getFinalMultiplier(), 0.001,
-                "diff-only degraded analysis caps the quality multiplier at 1.0 even when below qualityMultiplierMax");
-    }
-    @Test
-    void degradedBuildFailurePassesThroughMultiplierBelowOne() {
-        RunArgs args = new RunArgs();
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(0.85).build());
-
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(response, baseScores(100.0), degradedRequest());
-
-        assertEquals(0.85, response.getQualityMultiplier().getFinalMultiplier(), 0.001,
-                "degraded cap only bounds the upside — penalties below 1.0 pass through");
-    }
-    @Test
-    void nonDegradedRequestKeepsFullMultiplierRange() {
-        RunArgs args = new RunArgs();
-        LlmScoringRequest request = degradedRequest();
-        request.setBuildFailure(null);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(1.15).build());
-
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(response, baseScores(100.0), request);
-
-        assertEquals(1.15, response.getQualityMultiplier().getFinalMultiplier(), 0.001,
-                "without a buildFailure the multiplier keeps the full [min, max] range");
-    }
-    @Test
-    void architectureBonusComputedFromImpactAndQualityFactor() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setArchitectureEffortBonus(ArchitectureEffortBonus.builder()
-                .architectureImpactScore(7)
-                .qualityFactor(0.5)
-                .build());
-        response.setEffortBreakdown(EffortBreakdown.builder()
-                .volumeScore(LlmScoringResponse.VolumeScore.builder().build())
-                .complexityMultiplier(ComplexityMultiplier.builder().combinedMultiplier(1.0).build())
-                .build());
-        PreComputedScores preComputed = baseScores(100.0);
-
-        calculator.apply(response, preComputed);
-
-        double expected = 7 * 100.0 * args.getArchitectureBonusFactor() * 0.5;
-        assertEquals(expected, response.getArchitectureEffortBonus().getBonusPoints(), 0.05);
-    }
-    @Test
-    void architectureImpactScoreIsClampedToZeroTenRange() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setArchitectureEffortBonus(ArchitectureEffortBonus.builder()
-                .architectureImpactScore(50)
-                .qualityFactor(1.0)
-                .build());
-        PreComputedScores preComputed = baseScores(100.0);
-
-        calculator.apply(response, preComputed);
-
-        double expected = 10 * 100.0 * args.getArchitectureBonusFactor() * 1.0;
-        assertEquals(expected, response.getArchitectureEffortBonus().getBonusPoints(), 0.05,
-                "hallucinated impact score 50 must be clamped to 10 before entering the bonus formula");
-    }
-    @Test
-    void negativeArchitectureImpactScoreIsClampedToZero() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setArchitectureEffortBonus(ArchitectureEffortBonus.builder()
-                .architectureImpactScore(-3)
-                .qualityFactor(1.0)
-                .build());
-        PreComputedScores preComputed = baseScores(100.0);
-
-        calculator.apply(response, preComputed);
-
-        assertEquals(0.0, response.getArchitectureEffortBonus().getBonusPoints(), 0.001,
-                "negative impact score must be clamped to 0 → zero bonus");
-    }
-    @Test
-    void configOnlyCommitEarnsNoArchitectureBonus() {
-        RunArgs args = new RunArgs();
+    void aConfigOnlyCommitEarnsNoArchitectureBonus() {
         LlmScoringRequest request = LlmScoringRequest.builder()
                 .fileChanges(List.of(FileChange.builder().path("pom.xml").isConfig(true).build()))
                 .codeBlockChanges(List.of())
                 .build();
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setArchitectureEffortBonus(ArchitectureEffortBonus.builder()
-                .architectureImpactScore(7)
-                .qualityFactor(1.0)
-                .build());
+        LlmScoringResponse response = architectureImpact(7);
 
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(response, baseScores(100.0), request);
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, baseScores(100.0), request, noBugs());
 
         assertEquals(0.0, response.getArchitectureEffortBonus().getBonusPoints(), 0.001,
                 "a commit with no code blocks (pom-only) must not earn an architecture bonus");
         assertEquals(0, response.getArchitectureEffortBonus().getArchitectureImpactScore(),
-                "stored impact score must match the zeroed bonus, not the LLM's original 7");
+                "stored impact score must match the zeroed bonus, not the review's 7");
     }
+    /** calls of two tokens are too short for the move detector, which would otherwise take the respaced run as moved */
+    @Test
+    void linesWhoseOnlyChangeIsSpacingCostNothing() {
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 3, 3, hunk(10, 10, "-a( );", "-b( );", "-c( );", "+a();", "+b();", "+c();"));
 
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), request);
+
+        assertEquals(0.0, vs.getBlockEffortSum(), 0.01);
+        assertEquals(0.0, vs.getTotalVolumeScore(), 0.01);
+        assertEquals(6, vs.getLinesChangedRaw());
+        assertEquals(0, vs.getLinesChangedAdjusted());
+        assertEquals(6, vs.getCosmeticLinesDropped());
+        assertEquals(0, vs.getInPlaceLinesCollapsed());
+    }
+    @Test
+    void aModifiedLineCostsOneLineNotTwo() {
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 4, 4, hunk(10, 10, "-a(1);", "-b(1);", "-c(1);", "-d(1);", "+a(2);", "+b(2);", "+c(2);", "+d(2);"));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), request);
+
+        assertEquals(50.0, vs.getBlockEffortSum(), 0.01, "4 pairs of 8 raw lines give the factor 0.5");
+        assertEquals(8, vs.getLinesChangedRaw());
+        assertEquals(4, vs.getLinesChangedAdjusted());
+        assertEquals(0, vs.getCosmeticLinesDropped());
+        assertEquals(4, vs.getInPlaceLinesCollapsed());
+    }
+    /** a version bump reads as one deleted and one added line: collapsed exactly once, and discounted as config */
+    @Test
+    void aConfigFilesModifiedLinesCollapseOnceAndStayDiscounted() {
+        RunArgs args = new RunArgs();
+        FileChange pom = FileChange.builder()
+                .path("pom.xml").isConfig(true).linesJustificationRequired(true)
+                .lineFilter(new IneffectiveLineFilter(CommentSyntax.XML, null)).linesAdded(4).linesDeleted(4)
+                .diff(hunk(10, 10, "-<a>1</a>", "-<b>1</b>", "-<c>1</c>", "-<d>1</d>", "+<a>2</a>", "+<b>2</b>", "+<c>2</c>", "+<d>2</d>"))
+                .build();
+        LlmScoringRequest request = LlmScoringRequest.builder()
+                .changeSummary(ChangeSummary.builder().totalFilesChanged(1).build())
+                .codeBlockChanges(List.of())
+                .fileChanges(List.of(pom))
+                .build();
+        PreComputedScores preComputed = new VolumeScoreCalculator(args).calculate(request, 1000, 100, 0, 0, 0, 0);
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(preComputed, request);
+
+        assertEquals(4 * preComputed.getModifyMult() * args.getConfigFileScoreMultiplier(), vs.getBlockEffortSum(), 0.01,
+                "4 pairs score as 4 logical lines, not 2");
+        assertEquals(8, vs.getLinesChangedRaw());
+        assertEquals(4, vs.getLinesChangedAdjusted());
+        assertEquals(4, vs.getInPlaceLinesCollapsed());
+    }
+    @Test
+    void addedLinesKeepTheirFullEffort() {
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 3, 0, hunk(10, 10, "+a(1);", "+b(1);", "+c(1);"));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), request);
+
+        assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
+        assertEquals(3, vs.getLinesChangedAdjusted());
+        assertEquals(0, vs.getCosmeticLinesDropped());
+        assertEquals(0, vs.getInPlaceLinesCollapsed());
+    }
+    /** one respaced line, one modified, one deleted alone and two added alone: 1 + 1 + 2 effective of 7 raw lines */
+    @Test
+    void everyKindOfLineCountsInTheFilesFactor() {
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 4, 3, Joiner.on(StringUtils.LF).join(
+                hunk(10, 10, "-a( );", "-b(1);", "+a();", "+b(2);"),
+                "@@ -30,3 +30,2 @@", " context", "-c(1);", " context2",
+                "@@ -50,2 +49,4 @@", " context", "+d(1);", "+e(1);", " context2"));
+        LlmScoringResponse response = labelled(routine("Foo.java", "doStuff()"));
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithFileEffort("Foo.java", 100.0), request, noBugs());
+
+        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
+        assertEquals(100.0 * 4 / 7, vs.getBlockEffortSum(), 0.01);
+        assertEquals(7, vs.getLinesChangedRaw());
+        assertEquals(4, vs.getLinesChangedAdjusted());
+        assertEquals(2, vs.getCosmeticLinesDropped());
+        assertEquals(1, vs.getInPlaceLinesCollapsed());
+
+        FileDiffClassification entry = response.getEffortBreakdown().getDiffClassification().getPerFile().getFirst();
+        assertEquals(2, entry.getCosmeticLines());
+        assertEquals(1, entry.getPairsCollapsed());
+        assertEquals(3, entry.getPureAddDeleteLines());
+    }
+    @Test
+    void theFilesFactorAndTheMechanicalFallbackStack() {
+        RunArgs args = new RunArgs();
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, hunk(10, 10, "-a(1);", "+a(2);"));
+        LlmScoringResponse response = new LlmScoringResponse();
+
+        new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(response, scoresWithFileEffort("Foo.java", 100.0), request, noBugs());
+
+        assertEquals(100.0 * 0.5 * args.getCategoryMechanicalCoeff(), response.getEffortBreakdown().getVolumeScore().getBlockEffortSum(), 0.01);
+    }
+    /** the counts drift from the diff only when the two sides filter lines differently, and then the factor is not to be trusted */
+    @Test
+    void aFileWhoseCountsDoNotMatchItsDiffKeepsItsEffort() {
+        String diff = hunk(10, 10, "-a(1);", "+a(2);");
+        for (LlmScoringRequest request : List.of(requestWithFileChangeAndDiff("Foo.java", 2, 1, diff), requestWithFileChangeAndDiff("Foo.java", 1, 2, diff))) {
+            LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), request);
+
+            assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
+            assertEquals(0, vs.getLinesChangedRaw());
+            assertEquals(0, vs.getLinesChangedAdjusted());
+        }
+    }
+    @Test
+    void aFileNotEligibleForClassificationIsLeftOut() {
+        FileChange foo = fileChange("Foo.java", 1, 1, true);
+        foo.setDiff(hunk(10, 10, "-a(1);", "+a(2);"));
+        FileChange resource = fileChange("data.json", 1, 1, false);
+        resource.setDiff(hunk(10, 10, "-1", "+2"));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(foo, resource));
+
+        assertEquals(50.0, vs.getBlockEffortSum(), 0.01);
+        assertEquals(2, vs.getLinesChangedRaw());
+    }
+    /** git reports a file that became a symbolic link, or stopped being one, as deleted and added under one path */
+    @Test
+    void aPathThatComesTwiceIsScoredByItsLastEntry() {
+        FileChange deleted = fileChange("Foo.java", 0, 2, true);
+        deleted.setDiff(hunk(10, 10, "-a(1);", "-b(1);"));
+        FileChange added = fileChange("Foo.java", 1, 0, true);
+        added.setDiff(hunk(10, 10, "+../Bar.java"));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(deleted, added));
+
+        assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
+        assertEquals(1, vs.getLinesChangedRaw());
+    }
+    @Test
+    void anEntryWithoutADiffDoesNotHideTheRespacedLinesOfItsPath() {
+        FileChange respaced = fileChange("Foo.java", 1, 1, true);
+        respaced.setDiff(hunk(57, 57, "-a( );", "+a();"));
+        LlmScoringResponse response = new LlmScoringResponse();
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13), requestWithFileChanges(respaced, fileChange("Foo.java", 1, 1, true)), noBugs());
+
+        assertEquals(0, blocksOf(response).getFirst().getEffectiveLinesChanged());
+    }
+    @Test
+    void aPairCollapsesInTheBlockThatHoldsBothItsSides() {
+        FinalScoreCalculator calculator = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE);
+
+        LlmScoringResponse inside = new LlmScoringResponse();
+        calculator.applyRules(inside, scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13), requestWithFileChangeAndDiff("Foo.java", 1, 1, hunk(57, 57, "-a(1);", "+a(2);")), noBugs());
+        assertEquals(1, blocksOf(inside).getFirst().getEffectiveLinesChanged());
+
+        LlmScoringResponse across = new LlmScoringResponse();
+        calculator.applyRules(across, scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13), requestWithFileChangeAndDiff("Foo.java", 1, 1, hunk(119, 57, "-a(1);", "+a(2);")), noBugs());
+        assertEquals(2, blocksOf(across).getFirst().getEffectiveLinesChanged(), "the deleted side, old line 120, lies outside the block");
+    }
+    @Test
+    void aPairInsideANestedBlockCollapsesOnlyThere() {
+        CodeBlockEffort outer = blockEffort("Foo.java", "outer", /*effLinesChanged*/ 1, /*bodyStart*/ 1, /*bodyEnd*/ 50, /*bodyCodeLines*/ 50);
+        CodeBlockEffort inner = blockEffort("Foo.java", "createInstance", /*effLinesChanged*/ 2, /*bodyStart*/ 10, /*bodyEnd*/ 20, /*bodyCodeLines*/ 11);
+        LlmScoringResponse response = new LlmScoringResponse();
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithBlocks("Foo.java", outer, inner), requestWithFileChangeAndDiff("Foo.java", 1, 1, hunk(14, 14, "-a(1);", "+a(2);")), noBugs());
+
+        assertEquals(List.of(1, 1), blocksOf(response).stream().map(LlmScoringResponse.CodeBlockEffortView::getEffectiveLinesChanged).toList(),
+                "the enclosing block keeps its count, and the innermost one goes from 2 to 1");
+    }
+    /** 2 moved lines, 1 deleted and 1 added alone: 4 moved sides × 0.25/2 + 2 = 2.5 effective of 6 raw lines */
+    @Test
+    void movedLinesCostTheirCoefficient() {
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 3, 3, Joiner.on(StringUtils.LF).join(MOVE_DIFF,
+                "@@ -50,3 +50,2 @@", " context", "-a(1);", " context2",
+                "@@ -70,2 +69,3 @@", " context", "+b(1);", " context2"));
+        LlmScoringResponse response = labelled(routine("Foo.java", "doStuff()"));
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithFileEffort("Foo.java", 100.0), request, noBugs());
+
+        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
+        assertEquals(6, vs.getLinesChangedRaw());
+        assertEquals(3, vs.getLinesChangedAdjusted());
+        assertEquals(4, vs.getMovedLinesDiscounted());
+        assertEquals(100.0 * 2.5 / 6, vs.getBlockEffortSum(), 0.1);
+
+        FileDiffClassification entry = response.getEffortBreakdown().getDiffClassification().getPerFile().getFirst();
+        assertEquals(List.of(11, 12), entry.getMovedDeleted());
+        assertEquals(List.of(29, 30), entry.getMovedAdded());
+        assertEquals(4, entry.getMovedLines());
+        assertEquals(4, response.getEffortBreakdown().getDiffClassification().getMovedLines());
+    }
+    @Test
+    void withMoveDetectionOffNoLineIsMoved() {
+        RunArgs args = new RunArgs();
+        args.setMoveDetectionEnabled(false);
+        LlmScoringResponse response = labelled(routine("Foo.java", "doStuff()"));
+
+        new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(response, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChangeAndDiff("Foo.java", 2, 2, MOVE_DIFF), noBugs());
+
+        assertEquals(0, response.getEffortBreakdown().getVolumeScore().getMovedLinesDiscounted());
+        assertEquals(100.0, response.getEffortBreakdown().getVolumeScore().getBlockEffortSum(), 0.001);
+    }
+    /** one line moved between two production files is 0.25 of a line, which must not read as an empty change */
+    @Test
+    void aMovedOnlyCommitReportsAtLeastOneLine() {
+        FileChange from = fileChange("Bar.java", 0, 1, true);
+        from.setDiff(hunk(10, 10, "-registry.register(handler, priority);"));
+        FileChange to = fileChange("Foo.java", 1, 0, true);
+        to.setDiff(hunk(30, 30, "+registry.register(handler, priority);"));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(from, to));
+
+        assertEquals(2, vs.getMovedLinesDiscounted());
+        assertEquals(1, vs.getLinesChangedAdjusted());
+    }
+    private static LlmScoringResponse.VolumeScore volumeOf(PreComputedScores preComputed, LlmScoringRequest request) {
+        LlmScoringResponse response = labelled(routine("Foo.java", "doStuff()"));
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, preComputed, request, noBugs());
+        return response.getEffortBreakdown().getVolumeScore();
+    }
+    private static List<LlmScoringResponse.CodeBlockEffortView> blocksOf(LlmScoringResponse response) {
+        return response.getEffortBreakdown().getFileEfforts().getFirst().getCodeBlockEfforts();
+    }
+    private static LlmScoringResponse architectureImpact(int score) {
+        LlmScoringResponse toReturn = new LlmScoringResponse();
+        toReturn.setQualityDimensions(LlmScoringResponse.QualityDimensions.builder().architectureImpact(dimension(score)).build());
+        return toReturn;
+    }
+    /** one hunk whose first line is context, so its first changed lines are the ones after the given old and new line */
+    private static String hunk(int oldLine, int newLine, String... changed) {
+        return Joiner.on(StringUtils.LF).join("--- a/File", "+++ b/File", "@@ -" + oldLine + " +" + newLine + " @@", " context", Joiner.on(StringUtils.LF).join(changed), " context2");
+    }
     @Test
     void perBlockCategoryWeightsEffortIndependentOfVolume() {
         RunArgs args = new RunArgs();
@@ -269,10 +394,9 @@ class FinalScoreCalculatorTest {
         response.setBlockCategories(List.of(CodeBlockCategoryView.builder()
                 .file("Foo.java").signature("doStuff()").category(category).build()));
 
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0), null);
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0), unmeasured(), noBugs());
         return response.getScore();
     }
-
     @Test
     void omittedNewBlockDefaultsToMechanical() {
         RunArgs args = new RunArgs();
@@ -280,7 +404,7 @@ class FinalScoreCalculatorTest {
 
         // NEW block the LLM returned no category for at all
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), null);
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), unmeasured(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -294,7 +418,7 @@ class FinalScoreCalculatorTest {
         LlmScoringResponse response = new LlmScoringResponse();
         response.setBlockCategories(List.of(CodeBlockCategoryView.builder()
                 .file("Foo.java").signature("doStuff()").category(CodeBlockCategory.SUBSTANTIVE).build()));
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), null);
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), unmeasured(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -310,7 +434,7 @@ class FinalScoreCalculatorTest {
          * MODIFY cannot keep the neutral 1.0 it used to: that coupled the score to the model's verbosity
          */
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0, Operation.MODIFY), null);
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0, Operation.MODIFY), unmeasured(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -324,7 +448,7 @@ class FinalScoreCalculatorTest {
         LlmScoringResponse response = new LlmScoringResponse();
         response.setBlockCategories(List.of(CodeBlockCategoryView.builder()
                 .file("Foo.java").signature("doStuff()").category(CodeBlockCategory.ROUTINE).build()));
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0, Operation.MODIFY), null);
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0, Operation.MODIFY), unmeasured(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryRoutineCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -336,7 +460,7 @@ class FinalScoreCalculatorTest {
         FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
 
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0, Operation.MODIFY), degradedRequest());
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0, Operation.MODIFY), degradedRequest(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -349,7 +473,7 @@ class FinalScoreCalculatorTest {
 
         // a deletion block is never offered to the LLM, so it can only ever be uncategorized
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithDeletionBlock("Gone.java", 100.0), null);
+        calculator.applyRules(response, scoresWithDeletionBlock("Gone.java", 100.0), unmeasured(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -362,7 +486,7 @@ class FinalScoreCalculatorTest {
 
         // unlike the NEW floor, there is no parsed/unparsed asymmetry to protect: no deletion is ever categorized
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithDeletionBlock("Gone.java", 100.0), degradedRequest());
+        calculator.applyRules(response, scoresWithDeletionBlock("Gone.java", 100.0), degradedRequest(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -374,7 +498,7 @@ class FinalScoreCalculatorTest {
         FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
 
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), degradedRequest());
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0, Operation.NEW), degradedRequest(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
@@ -391,410 +515,11 @@ class FinalScoreCalculatorTest {
          * the floor from inverting scoring between parsed and unparsed files inside one commit
          */
         LlmScoringResponse response = new LlmScoringResponse();
-        calculator.apply(response, scoresWithUnparsedSourceFile("Unparsed.java", 100.0), degradedRequest());
+        calculator.applyRules(response, scoresWithUnparsedSourceFile("Unparsed.java", 100.0), degradedRequest(), noBugs());
 
         double expected = Math.round(Math.pow(100.0 * args.getCategoryMechanicalCoeff(), args.getVolumeExponent()));
         assertEquals(expected, response.getScore(), 0.001,
                 "an unparsed source file is the least understood work in the commit, so it cannot stay neutral");
-    }
-    @Test
-    void allCosmeticClassificationDropsBlockEffortToZero() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 3, /*deleted*/ 3);
-        LlmScoringResponse response = responseWithClassification(
-                cosmeticOnly("Foo.java", /*addedLines*/ list(1, 2, 3), /*deletedLines*/ list(11, 12, 13)));
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(0.0, vs.getBlockEffortSum(), 0.01,
-                "all cosmetic → file factor 0 → MODIFY block effort scaled to 0");
-        assertEquals(0.0, vs.getTotalVolumeScore(), 0.01);
-        assertEquals(6, vs.getLinesChangedRaw(), "raw lines = added + deleted = 6");
-        assertEquals(0, vs.getLinesChangedAdjusted(), "all 6 lines were cosmetic → 0 effective");
-        assertEquals(6, vs.getCosmeticLinesDropped());
-        assertEquals(0, vs.getInPlaceLinesCollapsed());
-    }
-    @Test
-    void allInPlacePairsHalveFileBlockEffort() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 4, /*deleted*/ 4);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .inPlaceModifyPairs(pairs(p(1, 11), p(2, 12), p(3, 13), p(4, 14)))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(50.0, vs.getBlockEffortSum(), 0.01,
-                "4 in-place pairs (8 raw → 4 effective) → factor 0.5 → 50.0");
-        assertEquals(8, vs.getLinesChangedRaw());
-        assertEquals(4, vs.getLinesChangedAdjusted(), "4 pairs of effort each");
-        assertEquals(0, vs.getCosmeticLinesDropped());
-        assertEquals(4, vs.getInPlaceLinesCollapsed(), "4 pairs collapsed");
-    }
-    @Test
-    void configFileInPlaceVersionBumpCollapsesAndStaysDiscounted() {
-        RunArgs args = new RunArgs();
-        FileChange pom = FileChange.builder()
-                .path("pom.xml").isConfig(true).linesJustificationRequired(true)
-                .lineFilter(new IneffectiveLineFilter(CommentSyntax.XML, null)).linesAdded(4).linesDeleted(4).build();
-        LlmScoringRequest request = LlmScoringRequest.builder()
-                .changeSummary(ChangeSummary.builder().totalFilesChanged(1).build())
-                .codeBlockChanges(List.of())
-                .fileChanges(List.of(pom))
-                .build();
-        PreComputedScores preComputed = new VolumeScoreCalculator(args).calculate(request, 1000, 100, 0, 0, 0, 0);
-
-        // 4 in-place pairs: a <version> bump reads as 1 delete + 1 add but is one logical change
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("pom.xml")
-                .inPlaceModifyPairs(pairs(p(1, 11), p(2, 12), p(3, 13), p(4, 14)))
-                .build());
-
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(response, preComputed, request);
-
-        // 4 in-place pairs = 4 logical changed lines, each discounted by configFileScoreMultiplier.
-        // The delete+add collapse must happen exactly once (not twice → would be 2 logical lines).
-        double expectedFourLogicalLines = 4 * preComputed.getModifyMult() * args.getConfigFileScoreMultiplier();
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(expectedFourLogicalLines, vs.getBlockEffortSum(), 0.01,
-                "4 in-place pairs must score as 4 logical lines, not 2 — no double collapse");
-        assertEquals(8, vs.getLinesChangedRaw());
-        assertEquals(4, vs.getLinesChangedAdjusted());
-        assertEquals(4, vs.getInPlaceLinesCollapsed());
-    }
-    @Test
-    void trueModifyPairsCostSameAsInPlacePairs() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 4, /*deleted*/ 4);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .trueModifyPairs(pairs(p(1, 11), p(2, 12), p(3, 13), p(4, 14)))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(50.0, vs.getBlockEffortSum(), 0.01,
-                "4 trueModify pairs cost 1 each (same as in-place) → factor 0.5 → 50.0");
-        assertEquals(4, vs.getInPlaceLinesCollapsed(),
-                "trueModify pairs count toward the same 'pairs collapsed' bookkeeping as in-place");
-    }
-    @Test
-    void pureAddCountsOneEffortPerLineNoReduction() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0, Operation.NEW);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 10, /*deleted*/ 0);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .pureAdd(list(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-        // explicit ROUTINE isolates the pure-add factor from the uncategorized-NEW mechanical floor
-        response.setBlockCategories(List.of(CodeBlockCategoryView.builder()
-                .file("Foo.java").signature("doStuff()").category(CodeBlockCategory.ROUTINE).build()));
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(100.0, vs.getBlockEffortSum(), 0.01,
-                "10 pureAdd / 10 raw = factor 1.0 → no reduction");
-        assertEquals(10, vs.getLinesChangedAdjusted(), "all 10 lines kept");
-        assertEquals(0, vs.getCosmeticLinesDropped());
-        assertEquals(0, vs.getInPlaceLinesCollapsed());
-    }
-    @Test
-    void pureAddWithCosmeticTrims() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0, Operation.NEW);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 10, /*deleted*/ 0);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .cosmeticAdded(list(1, 2, 3, 4))
-                .pureAdd(list(5, 6, 7, 8, 9, 10))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-        // explicit ROUTINE isolates the pure-add factor from the uncategorized-NEW mechanical floor
-        response.setBlockCategories(List.of(CodeBlockCategoryView.builder()
-                .file("Foo.java").signature("doStuff()").category(CodeBlockCategory.ROUTINE).build()));
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(60.0, vs.getBlockEffortSum(), 0.01,
-                "4 cosmetic + 6 pureAdd / 10 raw → factor 0.6");
-        assertEquals(6, vs.getLinesChangedAdjusted());
-        assertEquals(4, vs.getCosmeticLinesDropped());
-    }
-    @Test
-    void uncategorizedNewBlockStacksPerFileFactorWithMechanicalFloor() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0, Operation.NEW);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 10, /*deleted*/ 0);
-        // no blockCategories: the uncategorized NEW block is floored to mechanical (0.7) AND scaled
-        // by the per-file factor (0.6) — the two discounts must stack multiplicatively in recompute
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .cosmeticAdded(list(1, 2, 3, 4))
-                .pureAdd(list(5, 6, 7, 8, 9, 10))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-        response.setBlockCategories(List.of());
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(100.0 * 0.6 * args.getCategoryMechanicalCoeff(), vs.getBlockEffortSum(), 0.01,
-                "per-file factor 0.6 × mechanical floor 0.7 → 100 × 0.42 = 42");
-        assertEquals(6, vs.getLinesChangedAdjusted());
-        assertEquals(4, vs.getCosmeticLinesDropped());
-    }
-    @Test
-    void mixedAllFiveCategoriesComputesCorrectFactor() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 6, /*deleted*/ 4);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .cosmeticAdded(list(1))
-                .cosmeticDeleted(list(11))
-                .inPlaceModifyPairs(pairs(p(12, 2), p(13, 3)))
-                .trueModifyPairs(pairs(p(14, 4)))
-                .pureAdd(list(5, 6))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        // added: cosmetic 1 + inPlace 2 + trueModify 1 + pureAdd 2 = 6 ✓
-        // deleted: cosmetic 1 + inPlace 2 + trueModify 1 + pureDelete 0 = 4 ✓
-        // effective = 2 + 1 + 2 + 0 = 5; raw = 6+4 = 10; factor = 0.5
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(50.0, vs.getBlockEffortSum(), 0.01, "factor 5/10 = 0.5 → blockEffortSum 50");
-        assertEquals(10, vs.getLinesChangedRaw());
-        assertEquals(5, vs.getLinesChangedAdjusted());
-        assertEquals(2, vs.getCosmeticLinesDropped(), "1 added + 1 deleted = 2 cosmetic");
-        assertEquals(3, vs.getInPlaceLinesCollapsed(), "2 in-place + 1 trueModify = 3 collapsed pairs");
-        assertTrue(vs.getLinesChangedAdjusted() <= vs.getLinesChangedRaw(),
-                "invariant: adjusted ≤ raw must always hold on success");
-    }
-    @Test
-    void serverDerivesCountFieldsFromArrays() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 4, /*deleted*/ 4);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .cosmeticAdded(list(12))
-                .cosmeticDeleted(list(7))
-                .inPlaceModifyPairs(pairs(p(8, 10), p(9, 11)))
-                .pureAdd(list(13))
-                .pureDelete(list(6))
-                .cosmeticLines(999)
-                .pairsCollapsed(999)
-                .pureAddDeleteLines(999)
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        FileDiffClassification mutated = response.getEffortBreakdown().getDiffClassification().getPerFile().get(0);
-        assertEquals(2, mutated.getCosmeticLines(), "server overwrites with 1 cosmeticAdded + 1 cosmeticDeleted");
-        assertEquals(2, mutated.getPairsCollapsed(), "2 in-place pairs (0 trueModify)");
-        assertEquals(2, mutated.getPureAddDeleteLines(), "1 pureAdd + 1 pureDelete");
-    }
-    @Test
-    void addedTotalMismatchFallsBack() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 5, /*deleted*/ 5);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .pureAdd(list(1, 2, 3)) // 3 ≠ linesAdded=5
-                .pureDelete(list(11, 12, 13, 14, 15))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(preComputed.getBlockEffortSum(), vs.getBlockEffortSum(), 0.01,
-                "addedTotal (3) ≠ linesAdded (5) → fallback, no reduction applied");
-        assertEquals(0, vs.getLinesChangedRaw(), "on fallback, bookkeeping is zero (no validated files)");
-        assertEquals(0, vs.getLinesChangedAdjusted());
-    }
-    @Test
-    void deletedTotalMismatchFallsBack() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 3, /*deleted*/ 3);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .pureAdd(list(1, 2, 3))
-                .pureDelete(list(11)) // 1 ≠ linesDeleted=3
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(preComputed.getBlockEffortSum(), vs.getBlockEffortSum(), 0.01,
-                "deletedTotal (1) ≠ linesDeleted (3) → fallback");
-    }
-    @Test
-    void mismatchedTotalsSkipFileWithoutMutatingArrays() {
-        // Totals can only mismatch the per-file targets when derivation was impossible (no diff
-        // stored) or candidate filtering drifted. The file is skipped WITHOUT mutating any array —
-        // the persisted classification stays the audit trail of what was produced.
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 5, /*deleted*/ 2);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .trueModifyPairs(buildPairs(4))
-                .pureAdd(list(1, 2, 3))
-                .pureDelete(list(11))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(preComputed.getBlockEffortSum(), vs.getBlockEffortSum(), 0.01,
-                "addedTotal (7) ≠ linesAdded (5) → file skipped → no reduction");
-        FileDiffClassification persisted = response.getEffortBreakdown().getDiffClassification().getPerFile().get(0);
-        assertEquals(3, persisted.getPureAdd().size(), "skipped file's pureAdd must stay untouched");
-        assertEquals(1, persisted.getPureDelete().size(), "skipped file's pureDelete must stay untouched");
-    }
-    @Test
-    void underCountStillFallsBackNotTrimmed() {
-        // Target: linesAdded=5, linesDeleted=5 but only 2 added lines classified (no diff stored,
-        // so derivation could not rebuild the entry). Hard reject — no reduction.
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 5, /*deleted*/ 5);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .pureAdd(list(1, 2))
-                .pureDelete(list(11, 12, 13, 14, 15))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(preComputed.getBlockEffortSum(), vs.getBlockEffortSum(), 0.01,
-                "addedTotal (2) < linesAdded (5) → hard reject, no reduction");
-        assertEquals(0, vs.getLinesChangedRaw(), "on fallback, bookkeeping zero");
-        assertEquals(0, vs.getLinesChangedAdjusted());
-    }
-    @Test
-    void onlyUnknownFilesInClassificationFallsBack() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 3, 3);
-        FileDiffClassification unknown = FileDiffClassification.builder()
-                .file("Bar.java")
-                .cosmeticAdded(list(1, 2, 3))
-                .cosmeticDeleted(list(11, 12, 13))
-                .build();
-        LlmScoringResponse response = responseWithClassification(unknown);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(preComputed.getBlockEffortSum(), vs.getBlockEffortSum(), 0.01,
-                "Bar.java not in request → entry skipped, perFileFactor empty → no reduction");
-    }
-    @Test
-    void nonEligibleFileEntryIsSkippedWhileEligibleEntriesStillApply() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChanges(
-                fileChange("Foo.java", /*added*/ 5, /*deleted*/ 5, /*justify*/ true),
-                fileChange("pom.xml", /*added*/ 6, /*deleted*/ 4, /*justify*/ false));
-        FileDiffClassification foo = FileDiffClassification.builder()
-                .file("Foo.java")
-                .inPlaceModifyPairs(pairs(p(11, 1), p(12, 2)))
-                .pureAdd(list(3, 4, 5))
-                .pureDelete(list(13, 14, 15))
-                .build();
-        // pom.xml entry would not be eligible — server ignores it and still applies Foo.java
-        FileDiffClassification pom = FileDiffClassification.builder()
-                .file("pom.xml")
-                .pureAdd(list(1, 2, 3, 4, 5, 6))
-                .pureDelete(list(11, 12, 13, 14))
-                .build();
-        LlmScoringResponse response = responseWithClassification(foo, pom);
-
-        calculator.apply(response, preComputed, request);
-
-        // Foo.java: pairs=2, pureAdd=3, pureDelete=3 → effective = 2+3+3 = 8; raw = 10; factor = 0.8
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(80.0, vs.getBlockEffortSum(), 0.01,
-                "pom.xml skipped (not justified); Foo.java factor = 8/10 = 0.8");
-        assertEquals(10, vs.getLinesChangedRaw());
-        assertEquals(8, vs.getLinesChangedAdjusted());
-        assertEquals(2, vs.getInPlaceLinesCollapsed());
-    }
-
-    @Test
-    void inPlacePairFullyInsideBlockCollapsesEffectiveLinesChanged() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithBlockBody("Foo.java", /*blockEffort*/ 100.0,
-                /*effLinesChanged*/ 2, /*bodyStart*/ 55, /*bodyEnd*/ 67, /*bodyCodeLines*/ 13);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", /*added*/ 1, /*deleted*/ 1);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .inPlaceModifyPairs(pairs(p(58, 58)))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.CodeBlockEffortView block = response.getEffortBreakdown().getFileEfforts().get(0).getCodeBlockEfforts().get(0);
-        assertEquals(1, block.getEffectiveLinesChanged(),
-                "1 in-place pair fully inside block collapses 2 → 1");
-    }
-    @Test
-    void trueModifyPairFullyInsideBlockCollapsesEffectiveLinesChanged() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 1, 1);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .trueModifyPairs(pairs(p(60, 60)))
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.CodeBlockEffortView block = response.getEffortBreakdown().getFileEfforts().get(0).getCodeBlockEfforts().get(0);
-        assertEquals(1, block.getEffectiveLinesChanged(),
-                "trueModify pairs collapse effectiveLinesChanged the same way as in-place pairs");
     }
     @Test
     void aRespacedLineLeavesTheBlockWhereItWasCountedEvenBelowAddedLines() {
@@ -809,9 +534,9 @@ class FinalScoreCalculatorTest {
                 "-return  process(a,b);",
                 "+return process(a, b);",
                 " context2"));
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
+        LlmScoringResponse response = labelled(routine("Foo.java", "doStuff()"));
 
-        calculator.apply(response, preComputed, request);
+        calculator.applyRules(response, preComputed, request, noBugs());
 
         LlmScoringResponse.CodeBlockEffortView block = response.getEffortBreakdown().getFileEfforts().get(0).getCodeBlockEfforts().get(0);
         assertEquals(0, block.getEffectiveLinesChanged(),
@@ -831,230 +556,14 @@ class FinalScoreCalculatorTest {
                 "-return  process(a,b);",
                 "+return process(a, b);",
                 " context2"));
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
+        LlmScoringResponse response = labelled(routine("Foo.java", "doStuff()"));
 
-        calculator.apply(response, scoresWithBlocks("Foo.java", outer, run), request);
+        calculator.applyRules(response, scoresWithBlocks("Foo.java", outer, run), request, noBugs());
 
         List<LlmScoringResponse.CodeBlockEffortView> blocks = response.getEffortBreakdown().getFileEfforts().get(0).getCodeBlockEfforts();
         assertEquals(3, blocks.get(0).getEffectiveLinesChanged(), "the deleted side is anchored in NEW run(), whose lines outer never counted");
         assertEquals(0.3, blocks.get(0).getChangeRatio(), "outer's ratio is unchanged with its counted lines");
         assertEquals(0, blocks.get(1).getEffectiveLinesChanged(), "the added side lies in the NEW run(), which counted none, and outer never counted it");
-    }
-    @Test
-    void pairWithSideOutsideBlockDoesNotCollapse() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 1, 1);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .inPlaceModifyPairs(pairs(p(120, 58))) // deleted side at 120 is outside [55..67]
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.CodeBlockEffortView block = response.getEffortBreakdown().getFileEfforts().get(0).getCodeBlockEfforts().get(0);
-        assertEquals(2, block.getEffectiveLinesChanged(),
-                "deleted side outside block range → pair not fully in block → no per-block collapse");
-    }
-    @Test
-    void pairInsideNestedBlockCollapsesOnlyInInnermostBlock() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        CodeBlockEffort outer = blockEffort("Foo.java", "outer", /*effLinesChanged*/ 1, /*bodyStart*/ 1, /*bodyEnd*/ 50, /*bodyCodeLines*/ 50);
-        CodeBlockEffort inner = blockEffort("Foo.java", "createInstance", /*effLinesChanged*/ 2, /*bodyStart*/ 10, /*bodyEnd*/ 20, /*bodyCodeLines*/ 11);
-        FileEffort fileEffort = new FileEffort("Foo.java", 100.0, false, List.of(outer, inner), 0, 0, 0.0, 0.0, false);
-        PreComputedScores preComputed = PreComputedScores.builder()
-                .blockEffortSum(100.0)
-                .totalEffortRaw(100.0)
-                .totalBaseline(1000.0)
-                .globalCap(10000.0)
-                .filesScopeMultiplier(1.0)
-                .volumeScore(100.0)
-                .baseEffort(100.0)
-                .codeBlockEfforts(Lists.newArrayList(List.of(outer, inner)))
-                .fileEfforts(Lists.newArrayList(List.of(fileEffort)))
-                .build();
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 1, 1);
-        FileDiffClassification fileDiff = FileDiffClassification.builder()
-                .file("Foo.java")
-                .trueModifyPairs(pairs(p(15, 15))) // inside both [1..50] and the nested [10..20]
-                .build();
-        LlmScoringResponse response = responseWithClassification(fileDiff);
-
-        calculator.apply(response, preComputed, request);
-
-        List<LlmScoringResponse.CodeBlockEffortView> blocks = response.getEffortBreakdown().getFileEfforts().get(0).getCodeBlockEfforts();
-        assertEquals(1, blocks.get(0).getEffectiveLinesChanged(),
-                "pair belongs to the nested block — the enclosing block must not collapse it");
-        assertEquals(1, blocks.get(1).getEffectiveLinesChanged(),
-                "innermost block collapses the pair: 2 → 1");
-    }
-
-    @Test
-    void bookkeepingInvariantAdjustedNeverExceedsRawAcrossMixedScenarios() {
-        // Validated happy path: invariant holds tightly via construction.
-        assertBookkeepingInvariantHolds(100.0,
-                fc -> fc.file("Foo.java").inPlaceModifyPairs(pairs(p(11, 1), p(12, 2), p(13, 3))).pureAdd(list(4, 5)),
-                requestWithFileChange("Foo.java", 5, 3));
-
-        // Pure addition: factor=1.0; adjusted == raw exactly.
-        assertBookkeepingInvariantHolds(100.0,
-                fc -> fc.file("Foo.java").pureAdd(list(1, 2, 3, 4)),
-                requestWithFileChange("Foo.java", 4, 0));
-
-        // Fallback on duplicate: bookkeeping is zero → invariant holds (0 ≤ 0).
-        assertBookkeepingInvariantHolds(100.0,
-                fc -> fc.file("Foo.java")
-                        .cosmeticAdded(list(1)).pureAdd(list(1))
-                        .pureDelete(list(11, 12)),
-                requestWithFileChange("Foo.java", 2, 2));
-    }
-    @Test
-    void explicitNullPerFileFallsBackWithoutThrowing() {
-        // Jackson calls setPerFile(null) for an explicit JSON "perFile": null, bypassing @Builder.Default
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 3, 3);
-        LlmScoringResponse response = responseWithClassification();
-        response.getEffortBreakdown().getDiffClassification().setPerFile(null);
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-        assertFalse(report.hasFailures(), "null perFile → nothing to validate");
-
-        calculator.apply(response, preComputed, request);
-        assertEquals(preComputed.getBlockEffortSum(), response.getEffortBreakdown().getVolumeScore().getBlockEffortSum(), 0.01,
-                "null perFile → no adjustment, no NPE");
-    }
-    @Test
-    void validateAcceptsValidBlockKindsAndCosmetic() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 2, VALIDATION_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .blockKinds(kinds("B1", "inPlace"))
-                .cosmeticAdded(list(11))
-                .cosmeticDeleted(list(13))
-                .build());
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertFalse(report.hasFailures(), "block id and cosmetic numbers all exist in the diff");
-    }
-    @Test
-    void validateReportsUnknownBlockId() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 2, VALIDATION_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .blockKinds(kinds("B7", "inPlace"))
-                .build());
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertTrue(report.hasFailures());
-        FinalScoreCalculator.ValidationFailure failure = report.getFailures().stream()
-                .filter(f -> f.getReason() == FinalScoreCalculator.FailureReason.UNKNOWN_BLOCK)
-                .findFirst().orElseThrow();
-        assertEquals(List.of("B7"), failure.getOffending(), "the nonexistent block id is reported");
-        assertEquals(List.of("B1", "B2"), failure.getValid(), "the diff's real block ids are listed for the retry feedback");
-    }
-    @Test
-    void validateReportsCosmeticAddedPointingAtContextLine() {
-        // the failure shape of a real regression: a cited number lands on unchanged context
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 2, VALIDATION_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .cosmeticAdded(list(12)) // new-file 12 is a context line, not a + line
-                .build());
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertTrue(report.hasFailures());
-        FinalScoreCalculator.ValidationFailure failure = report.getFailures().stream()
-                .filter(f -> f.getReason() == FinalScoreCalculator.FailureReason.UNKNOWN_ADDED_LINE)
-                .findFirst().orElseThrow();
-        assertEquals(List.of("12"), failure.getOffending(), "the context-line number is reported as offending");
-        assertEquals(List.of("11"), failure.getValid(), "the real candidate + numbers are listed for the retry feedback");
-    }
-    @Test
-    void validateReportsCosmeticDeletedNotPresentInDiff() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 2, VALIDATION_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .cosmeticDeleted(list(12)) // old-file 12 is a context line, not a - line
-                .build());
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertTrue(report.hasFailures());
-        FinalScoreCalculator.ValidationFailure failure = report.getFailures().stream()
-                .filter(f -> f.getReason() == FinalScoreCalculator.FailureReason.UNKNOWN_DELETED_LINE)
-                .findFirst().orElseThrow();
-        assertEquals(List.of("12"), failure.getOffending());
-        assertEquals(List.of("11", "13"), failure.getValid());
-    }
-    @Test
-    void movedLinesAreDiscountedInEffectiveLines() {
-        // 3 added (1 pure + 2 moved), 3 deleted (1 pure + 2 moved); rawLines = 6
-        // effectiveLines = 1 + 1 + 4 × 0.25/2 = 2.5 → factor = 2.5/6
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 3, 3);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .pureAdd(list(3))
-                .pureDelete(list(13))
-                .movedAdded(list(1, 2))
-                .movedDeleted(list(11, 12))
-                .build());
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(6, vs.getLinesChangedRaw());
-        assertEquals(3, vs.getLinesChangedAdjusted(), "round(2.5) — moved lines count at the coefficient, not full weight");
-        assertEquals(4, vs.getMovedLinesDiscounted());
-        assertEquals(100.0 * 2.5 / 6, vs.getBlockEffortSum(), 0.1, "block effort scales by the discounted factor");
-
-        FileDiffClassification entry = response.getEffortBreakdown().getDiffClassification().getPerFile().get(0);
-        assertEquals(4, entry.getMovedLines());
-        assertEquals(4, response.getEffortBreakdown().getDiffClassification().getMovedLines());
-    }
-    @Test
-    void applyDerivesAndDiscountsConfirmedMoves() {
-        // real diff: "registry.register(handler, priority);" deleted at old 11, re-added at new 29
-        String moveDiff = Joiner.on(StringUtils.LF).join(
-                "--- a/Foo.java",
-                "+++ b/Foo.java",
-                "@@ -10,3 +10,1 @@",
-                " context",
-                "-registry.register(handler, priority);",
-                " context2",
-                "@@ -30,1 +28,3 @@",
-                " context3",
-                "+registry.register(handler, priority);",
-                " context4");
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, moveDiff);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
-
-        calculator.apply(response, preComputed, request);
-
-        FileDiffClassification entry = response.getEffortBreakdown().getDiffClassification().getPerFile().get(0);
-        assertEquals(List.of(29), entry.getMovedAdded(), "detector candidate M1 confirmed → derived added side");
-        assertEquals(List.of(11), entry.getMovedDeleted());
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(2, vs.getMovedLinesDiscounted());
-        assertEquals(100.0 * 0.25 / 2, vs.getBlockEffortSum(), 0.1,
-                "both raw lines are one moved pair → factor is movedLineCoefficient / 2 per side");
     }
     @Test
     void applyRulesConfirmsARelocatedRunAndComputesTheMultiplier() {
@@ -1077,7 +586,7 @@ class FinalScoreCalculatorTest {
         request.setCoverage(LlmScoringRequest.CoverageInfo.builder().changedLineCoverage(95.0).build());
         LlmScoringResponse response = new LlmScoringResponse();
 
-        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0), request, LlmScoringResponse.Bugs.builder().build());
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0), request, noBugs());
 
         assertEquals(List.of("M1", "M2"), response.getEffortBreakdown().getDiffClassification().getConfirmedMoveIds());
         assertEquals(4, response.getEffortBreakdown().getVolumeScore().getMovedLinesDiscounted());
@@ -1101,7 +610,7 @@ class FinalScoreCalculatorTest {
         FinalScoreCalculator calculator = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE);
         LlmScoringResponse response = new LlmScoringResponse();
 
-        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChangeAndDiff("Foo.java", 1, 1, moveDiff), LlmScoringResponse.Bugs.builder().build());
+        calculator.applyRules(response, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChangeAndDiff("Foo.java", 1, 1, moveDiff), noBugs());
 
         assertTrue(response.getEffortBreakdown().getDiffClassification().getConfirmedMoveIds().isEmpty());
         assertEquals(0, response.getEffortBreakdown().getVolumeScore().getMovedLinesDiscounted());
@@ -1117,34 +626,33 @@ class FinalScoreCalculatorTest {
 
         from.setTest(true);
         LlmScoringResponse acrossTests = new LlmScoringResponse();
-        calculator.applyRules(acrossTests, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(from, to), LlmScoringResponse.Bugs.builder().build());
+        calculator.applyRules(acrossTests, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(from, to), noBugs());
         assertTrue(acrossTests.getEffortBreakdown().getDiffClassification().getConfirmedMoveIds().isEmpty(), "test line repeated in production code");
 
         from.setTest(false);
         LlmScoringResponse betweenProduction = new LlmScoringResponse();
-        calculator.applyRules(betweenProduction, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(from, to), LlmScoringResponse.Bugs.builder().build());
+        calculator.applyRules(betweenProduction, scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(from, to), noBugs());
         assertEquals(List.of("M1"), betweenProduction.getEffortBreakdown().getDiffClassification().getConfirmedMoveIds());
     }
     @Test
     void movedInvocationsDiscountBillingAndDestinationBlocks() {
         RunArgs args = new RunArgs();
         FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        // deleted line anchors at new-file 11 (inside "billed"), re-added at 29 (inside "destination")
+        // deleted line anchors at new-file 11 (inside "billed"), re-added at 29 and 30 (inside "destination")
         CodeBlockEffort billed = invocationBlock("Foo.java", "billed", Operation.MODIFY, /*billedInvocations*/ 4,
                 /*scaledLines*/ 6.0, /*scaledInvocations*/ 8.0, /*bodyStart*/ 1, /*bodyEnd*/ 20, /*bodyCodeLines*/ 20);
         CodeBlockEffort destination = invocationBlock("Foo.java", "destination", Operation.MODIFY, 2,
                 6.0, 4.0, 25, 35, 11);
         PreComputedScores preComputed = scoresWithBlocks("Foo.java", billed, destination);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 2, 2, MOVE_DIFF);
+        LlmScoringResponse response = new LlmScoringResponse();
         // explicit ROUTINE on both blocks isolates the moved-invocation discount from the mechanical fallback
         response.setBlockCategories(List.of(routine("Foo.java", "billed()"), routine("Foo.java", "destination()")));
 
-        calculator.apply(response, preComputed, request);
+        calculator.applyRules(response, preComputed, request, noBugs());
 
         /**
-         * fileFactor = 2 moved lines × 0.25/2 / 2 raw = 0.125. Each component carries its driver weight,
+         * fileFactor = 4 moved lines × 0.25/2 / 4 raw = 0.125. Each component carries its driver weight,
          * so the factor is exactly the driver recomputed without the moved share over the driver.
          * billed: driver (6 + 0.5×8)/1.5 = 6.667; the moved line's 1 call scales by invFactor 8/4 = 2,
          * so factor (6 + 0.5×8 − 0.5×2×0.875)/(6 + 0.5×8) = 0.9125. destination: driver
@@ -1170,11 +678,10 @@ class FinalScoreCalculatorTest {
         CodeBlockEffort nested = invocationBlock("Foo.java", "run", Operation.MODIFY, 4, 6.0, 8.0, 12, 20, 9).toBuilder()
                 .deletedCallAnchors(Set.of(11)).build();
         CodeBlockEffort destination = invocationBlock("Foo.java", "destination", Operation.MODIFY, 2, 6.0, 4.0, 25, 35, 11);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
+        LlmScoringResponse response = new LlmScoringResponse();
         response.setBlockCategories(List.of(routine("Foo.java", "outer()"), routine("Foo.java", "run()"), routine("Foo.java", "destination()")));
 
-        calculator.apply(response, scoresWithBlocks("Foo.java", outer, nested, destination), requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF));
+        calculator.applyRules(response, scoresWithBlocks("Foo.java", outer, nested, destination), requestWithFileChangeAndDiff("Foo.java", 2, 2, MOVE_DIFF), noBugs());
 
         List<LlmScoringResponse.CodeBlockEffortView> blocks = response.getEffortBreakdown().getFileEfforts().iterator().next().getCodeBlockEfforts();
         assertEquals(0.83, blocks.get(0).getEffort(), 0.005, "outer was not billed the line's calls");
@@ -1188,11 +695,10 @@ class FinalScoreCalculatorTest {
         CodeBlockEffort second = invocationBlock("Foo.java", "second", Operation.MODIFY, 4, 6.0, 8.0, 11, 20, 10).toBuilder()
                 .deletedCallAnchors(Set.of(11)).build();
         CodeBlockEffort destination = invocationBlock("Foo.java", "destination", Operation.MODIFY, 2, 6.0, 4.0, 25, 35, 11);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
+        LlmScoringResponse response = new LlmScoringResponse();
         response.setBlockCategories(List.of(routine("Foo.java", "first()"), routine("Foo.java", "second()"), routine("Foo.java", "destination()")));
 
-        calculator.apply(response, scoresWithBlocks("Foo.java", first, second, destination), requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF));
+        calculator.applyRules(response, scoresWithBlocks("Foo.java", first, second, destination), requestWithFileChangeAndDiff("Foo.java", 2, 2, MOVE_DIFF), noBugs());
 
         List<LlmScoringResponse.CodeBlockEffortView> blocks = response.getEffortBreakdown().getFileEfforts().iterator().next().getCodeBlockEfforts();
         assertEquals(0.76, blocks.get(0).getEffort(), 0.005, "the client billed the line between them to both");
@@ -1206,13 +712,12 @@ class FinalScoreCalculatorTest {
         /** a NEW destination is billed via directInvocationCount, and its driver is (lines + ncss + 0.5 × inv)/2.5 */
         CodeBlockEffort destination = invocationBlock("Foo.java", "destination", Operation.NEW, 2, 6.0, 4.0, 25, 35, 11);
         PreComputedScores preComputed = scoresWithBlocks("Foo.java", billed, destination);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 2, 2, MOVE_DIFF);
+        LlmScoringResponse response = new LlmScoringResponse();
         // explicit ROUTINE on both blocks isolates the moved-invocation discount from the mechanical fallback
         response.setBlockCategories(List.of(routine("Foo.java", "billed()"), routine("Foo.java", "destination()")));
 
-        calculator.apply(response, preComputed, request);
+        calculator.applyRules(response, preComputed, request, noBugs());
 
         /**
          * destination driver = (6 + 0.5×4)/2.5 = 3.2; its factor is the same 0.890625 as in the MODIFY
@@ -1235,12 +740,11 @@ class FinalScoreCalculatorTest {
         CodeBlockEffort billed = invocationBlock("main.go", "billed", Operation.MODIFY, 4, 6.0, 8.0, 1, 20, 20);
         CodeBlockEffort destination = invocationBlock("main.go", "destination", Operation.MODIFY, 2, 6.0, 4.0, 25, 35, 11);
         PreComputedScores preComputed = scoresWithBlocks("main.go", billed, destination);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("main.go", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("main.go").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
+        LlmScoringRequest request = requestWithFileChangeAndDiff("main.go", 2, 2, MOVE_DIFF);
+        LlmScoringResponse response = new LlmScoringResponse();
         response.setBlockCategories(List.of(routine("main.go", "billed()"), routine("main.go", "destination()")));
 
-        calculator.apply(response, preComputed, request);
+        calculator.applyRules(response, preComputed, request, noBugs());
 
         LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
         assertEquals((20.0 / 3.0 + 16.0 / 3.0) * 0.125, vs.getBlockEffortSum(), 0.005);
@@ -1249,166 +753,33 @@ class FinalScoreCalculatorTest {
     void movedLinesOutsideBlockSpansKeepUniformFileFactorOnly() {
         RunArgs args = new RunArgs();
         FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        // neither the deleted anchor (11) nor the added line (29) falls inside a block body
+        // neither the deleted anchor (11) nor an added line (29, 30) falls inside a block body
         CodeBlockEffort first = invocationBlock("Foo.java", "first", Operation.MODIFY, 4, 6.0, 8.0, 100, 120, 21);
         CodeBlockEffort second = invocationBlock("Foo.java", "second", Operation.MODIFY, 2, 6.0, 4.0, 200, 210, 11);
         PreComputedScores preComputed = scoresWithBlocks("Foo.java", first, second);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
+        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 2, 2, MOVE_DIFF);
+        LlmScoringResponse response = new LlmScoringResponse();
         response.setBlockCategories(List.of(routine("Foo.java", "first()"), routine("Foo.java", "second()")));
 
-        calculator.apply(response, preComputed, request);
+        calculator.applyRules(response, preComputed, request, noBugs());
 
         LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
         assertEquals((20.0 / 3.0 + 16.0 / 3.0) * 0.125, vs.getBlockEffortSum(), 0.001,
                 "unassigned moved lines fall back to the uniform per-file treatment — no per-block factor");
     }
-    @Test
-    void validateAcceptsConfirmedMoveIdFromCandidates() {
-        String moveDiff = Joiner.on(StringUtils.LF).join(
-                "--- a/Foo.java",
-                "+++ b/Foo.java",
-                "@@ -10,3 +10,1 @@",
-                " context",
-                "-registry.register(handler, priority);",
-                " context2",
-                "@@ -30,1 +28,3 @@",
-                " context3",
-                "+registry.register(handler, priority);",
-                " context4");
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, moveDiff);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
 
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertFalse(report.hasFailures(), "M1 is a server-offered candidate");
+    /** a commit that built, with no coverage and no findings: its quality multiplier is 1.0 */
+    private static LlmScoringRequest unmeasured() {
+        return LlmScoringRequest.builder().build();
     }
-    @Test
-    void validateReportsUnknownMoveId() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 2, VALIDATION_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M7")));
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertTrue(report.hasFailures());
-        FinalScoreCalculator.ValidationFailure failure = report.getFailures().stream()
-                .filter(f -> f.getReason() == FinalScoreCalculator.FailureReason.UNKNOWN_MOVE_ID)
-                .findFirst().orElseThrow();
-        assertEquals(List.of("M7"), failure.getOffending(), "the invented id is reported");
-        assertTrue(failure.getValid().isEmpty(), "VALIDATION_DIFF has no relocation candidates");
+    private static LlmScoringResponse.Bugs noBugs() {
+        return LlmScoringResponse.Bugs.builder().build();
     }
-    @Test
-    void moveDetectionDisabledIgnoresMovedPairs() {
-        RunArgs args = new RunArgs();
-        args.setMoveDetectionEnabled(false);
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setMovedPairs(Lists.newArrayList(List.of("Foo.java:11->Foo.java:29")));
-
-        FinalScoreCalculator.ValidationReport report = calculator.validate(response, request);
-        assertFalse(report.hasFailures(), "disabled feature must not burn retries on cited pairs");
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(0, vs.getMovedLinesDiscounted(), "no relocation discount when detection is disabled");
-        assertEquals(100.0, vs.getBlockEffortSum(), 0.001, "both lines stay pure → factor 1.0");
-        assertTrue(response.getEffortBreakdown().getDiffClassification().getMovedPairs().isEmpty(),
-                "cited pairs are stripped, not persisted");
+    private static LlmScoringResponse labelled(CodeBlockCategoryView... labels) {
+        LlmScoringResponse toReturn = new LlmScoringResponse();
+        toReturn.setBlockCategories(List.of(labels));
+        return toReturn;
     }
-    @Test
-    void movedOnlyCommitReportsAtLeastOneAdjustedLine() {
-        RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort("Foo.java", 100.0);
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertEquals(2, vs.getMovedLinesDiscounted());
-        assertEquals(1, vs.getLinesChangedAdjusted(),
-                "one moved pair = 0.25 adjusted — clamps to 1, never 0 for a non-empty change");
-    }
-    @Test
-    void validateAcceptsMovedPairsCitingEffectiveLines() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setMovedPairs(Lists.newArrayList(List.of("Foo.java:11->Foo.java:29")));
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertFalse(report.hasFailures(), "both sides are block-tagged effective lines");
-    }
-    @Test
-    void validateReportsInvalidMovedPairs() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        // unparseable citation, and a deleted side pointing at a context line
-        response.getEffortBreakdown().getDiffClassification().setMovedPairs(Lists.newArrayList(List.of(
-                "garbage", "Foo.java:10->Foo.java:29")));
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertTrue(report.hasFailures());
-        FinalScoreCalculator.ValidationFailure failure = report.getFailures().stream()
-                .filter(f -> f.getReason() == FinalScoreCalculator.FailureReason.INVALID_MOVED_PAIR)
-                .findFirst().orElseThrow();
-        assertEquals(List.of("garbage", "Foo.java:10->Foo.java:29"), failure.getOffending());
-    }
-    @Test
-    void validateReportsMovedPairOverlappingConfirmedId() {
-        LlmScoringRequest request = requestWithFileChangeAndDiff("Foo.java", 1, 1, MOVE_DIFF);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder().file("Foo.java").build());
-        response.getEffortBreakdown().getDiffClassification().setConfirmedMoveIds(Lists.newArrayList(List.of("M1")));
-        response.getEffortBreakdown().getDiffClassification().setMovedPairs(Lists.newArrayList(List.of("Foo.java:11->Foo.java:29")));
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertTrue(report.hasFailures());
-        FinalScoreCalculator.ValidationFailure failure = report.getFailures().stream()
-                .filter(f -> f.getReason() == FinalScoreCalculator.FailureReason.INVALID_MOVED_PAIR)
-                .findFirst().orElseThrow();
-        assertEquals(List.of("Foo.java:11->Foo.java:29"), failure.getOffending(),
-                "lines already claimed by a confirmed candidate must not be repeated as a pair");
-    }
-    @Test
-    void validateSkipsFileWhenDiffIsMissing() {
-        // FileChange without a diff (e.g. older submissions) → nothing to validate against
-        LlmScoringRequest request = requestWithFileChange("Foo.java", 1, 2);
-        LlmScoringResponse response = responseWithClassification(FileDiffClassification.builder()
-                .file("Foo.java")
-                .blockKinds(kinds("B9", "inPlace"))
-                .cosmeticAdded(list(999))
-                .build());
-
-        FinalScoreCalculator.ValidationReport report = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).validate(response, request);
-
-        assertFalse(report.hasFailures(), "no diff to check against → file skipped");
-    }
-
-    private static void assertBookkeepingInvariantHolds(double blockEffort,
-            Function<FileDiffClassification.FileDiffClassificationBuilder, FileDiffClassification.FileDiffClassificationBuilder> shape,
-            LlmScoringRequest request) {
-        FinalScoreCalculator calculator = new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE);
-        PreComputedScores preComputed = scoresWithFileEffort(request.getFileChanges().get(0).getPath(), blockEffort);
-        LlmScoringResponse response = responseWithClassification(shape.apply(FileDiffClassification.builder()).build());
-
-        calculator.apply(response, preComputed, request);
-
-        LlmScoringResponse.VolumeScore vs = response.getEffortBreakdown().getVolumeScore();
-        assertTrue(vs.getLinesChangedAdjusted() <= vs.getLinesChangedRaw(),
-                "bookkeeping invariant: adjusted (" + vs.getLinesChangedAdjusted()
-                        + ") must be ≤ raw (" + vs.getLinesChangedRaw() + ")");
-    }
-
     private static LlmScoringRequest degradedRequest() {
         return LlmScoringRequest.builder()
                 .fileChanges(List.of(FileChange.builder().path("Foo.java").diff("dummy").build()))
@@ -1431,7 +802,7 @@ class FinalScoreCalculatorTest {
         response.setBlastRadiusAnalysis(LlmScoringResponse.BlastRadiusAnalysis.builder().moduleType(LlmScoringResponse.ModuleType.CORE_LIBRARY).build());
         response.setRiskAssessment(LlmScoringResponse.RiskAssessment.builder().riskScore(61).riskLevel(LlmScoringResponse.RiskLevel.HIGH).build());
 
-        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).apply(response, baseScores(100.0));
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, baseScores(100.0), unmeasured(), noBugs());
 
         // 8 × 7 + one extra high dimension × 5 + library × 10; testingCoverage is not a risk axis
         assertEquals(71, response.getRiskAssessment().getRiskScore());
@@ -1450,7 +821,7 @@ class FinalScoreCalculatorTest {
                 .signatureChanges(LlmScoringResponse.SignatureChanges.builder().hasBreakingChanges(true).build())
                 .build());
 
-        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).apply(response, baseScores(100.0));
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, baseScores(100.0), unmeasured(), noBugs());
 
         assertEquals(100, response.getRiskAssessment().getRiskScore(), "70 + 2 × 5 + 10 + 10 = 100, the cap");
         assertEquals(LlmScoringResponse.RiskLevel.CRITICAL, response.getRiskAssessment().getRiskLevel());
@@ -1460,7 +831,7 @@ class FinalScoreCalculatorTest {
         LlmScoringResponse response = new LlmScoringResponse();
         response.setRiskAssessment(LlmScoringResponse.RiskAssessment.builder().riskScore(40).riskLevel(LlmScoringResponse.RiskLevel.MODERATE).build());
 
-        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).apply(response, baseScores(100.0));
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, baseScores(100.0), unmeasured(), noBugs());
 
         assertEquals(0, response.getRiskAssessment().getRiskScore());
         assertEquals(LlmScoringResponse.RiskLevel.LOW, response.getRiskAssessment().getRiskLevel());
@@ -1471,11 +842,11 @@ class FinalScoreCalculatorTest {
 
         LlmScoringResponse large = new LlmScoringResponse();
         large.setChangeClassification(LlmScoringResponse.ChangeClassification.HUGE);
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(large, baseScores(100.0));
+        new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(large, baseScores(100.0), unmeasured(), noBugs());
         assertEquals(LlmScoringResponse.ChangeClassification.LARGE, large.getChangeClassification(), "100 is at least the large floor (90) and below huge (150)");
 
         LlmScoringResponse trivial = new LlmScoringResponse();
-        new FinalScoreCalculator(args, NoopLog.INSTANCE).apply(trivial, baseScores(10.0));
+        new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(trivial, baseScores(10.0), unmeasured(), noBugs());
         assertEquals(LlmScoringResponse.ChangeClassification.TRIVIAL, trivial.getChangeClassification(), "10 is below the small floor (20)");
     }
     private static LlmScoringResponse.DimensionScore dimension(int score) {
@@ -1640,42 +1011,28 @@ class FinalScoreCalculatorTest {
                 /*effortShare*/ 0.5, /*globalCapDriver*/ false,
                 bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false, /**deletedCallAnchors*/ Set.of());
     }
-    // single hunk: deleted old-file lines {11, 13}, added new-file line {11}
-    private static final String VALIDATION_DIFF = Joiner.on(StringUtils.LF).join(
-            "--- a/Foo.java",
-            "+++ b/Foo.java",
-            "@@ -10,5 +10,4 @@",
-            " context",
-            "-old line A",
-            "+new line A",
-            " context2",
-            "-old line B",
-            " context3");
-    // detector candidate M1: deleted at old 11 (anchor = new 11), re-added at new 29
+    /**
+     * Two lines moved together within one file, since a lone line within a file is no relocation: deleted at old 11 and 12
+     * (both anchored at new 11) and added at new 29 and 30. Only the first holds a call.
+     */
     private static final String MOVE_DIFF = Joiner.on(StringUtils.LF).join(
             "--- a/Foo.java",
             "+++ b/Foo.java",
-            "@@ -10,3 +10,1 @@",
+            "@@ -10,4 +10,2 @@",
             " context",
             "-registry.register(handler, priority);",
+            "-int attempts = maxAttempts + offset;",
             " context2",
-            "@@ -30,1 +28,3 @@",
+            "@@ -31,2 +28,4 @@",
             " context3",
             "+registry.register(handler, priority);",
+            "+int attempts = maxAttempts + offset;",
             " context4");
 
-    private static LlmScoringRequest requestWithFileChange(String file, int linesAdded, int linesDeleted) {
-        return requestWithFileChange(file, linesAdded, linesDeleted, /*linesJustificationRequired*/ true);
-    }
     private static LlmScoringRequest requestWithFileChangeAndDiff(String file, int linesAdded, int linesDeleted, String diff) {
         FileChange fc = fileChange(file, linesAdded, linesDeleted, /*linesJustificationRequired*/ true);
         fc.setDiff(diff);
         return requestWithFileChanges(fc);
-    }
-    private static LlmScoringRequest requestWithFileChange(String file, int linesAdded, int linesDeleted, boolean linesJustificationRequired) {
-        return LlmScoringRequest.builder()
-                .fileChanges(Lists.newArrayList(List.of(fileChange(file, linesAdded, linesDeleted, linesJustificationRequired))))
-                .build();
     }
     private static LlmScoringRequest requestWithFileChanges(FileChange... fileChanges) {
         return LlmScoringRequest.builder().fileChanges(Lists.newArrayList(List.of(fileChanges))).build();
@@ -1688,34 +1045,6 @@ class FinalScoreCalculatorTest {
                 .linesJustificationRequired(linesJustificationRequired)
                 .build();
     }
-    private static FileDiffClassification cosmeticOnly(String file, List<Integer> addedLines, List<Integer> deletedLines) {
-        return FileDiffClassification.builder()
-                .file(file)
-                .cosmeticAdded(addedLines)
-                .cosmeticDeleted(deletedLines)
-                .build();
-    }
-    private static List<Integer> list(Integer... values) {
-        return Lists.newArrayList(List.of(values));
-    }
-    private static Map<String, String> kinds(String blockId, String kind) {
-        Map<String, String> toReturn = Maps.newHashMap();
-        toReturn.put(blockId, kind);
-        return toReturn;
-    }
-    private static LinePair p(int deleted, int added) {
-        return LinePair.builder().deleted(deleted).added(added).build();
-    }
-    private static List<LinePair> pairs(LinePair... entries) {
-        return Lists.newArrayList(List.of(entries));
-    }
-    private static List<LinePair> buildPairs(int count) {
-        List<LinePair> toReturn = Lists.newArrayListWithCapacity(count);
-        for (int i = 0; i < count; i++) {
-            toReturn.add(p(3000 + i, 4000 + i));
-        }
-        return toReturn;
-    }
     /**
      * Pins ROUTINE on the standard block so these tests measure the per-file / per-block factor they are
      * about and nothing else. Without it every expectation here would silently carry the uncategorized
@@ -1724,15 +1053,6 @@ class FinalScoreCalculatorTest {
      */
     private static CodeBlockCategoryView routine(String file, String signature) {
         return CodeBlockCategoryView.builder().file(file).signature(signature).category(CodeBlockCategory.ROUTINE).build();
-    }
-    private static LlmScoringResponse responseWithClassification(FileDiffClassification... perFile) {
-        DiffClassification classification = DiffClassification.builder()
-                .perFile(Lists.newArrayList(List.of(perFile)))
-                .build();
-        LlmScoringResponse response = new LlmScoringResponse();
-        response.setEffortBreakdown(EffortBreakdown.builder().diffClassification(classification).build());
-        response.setBlockCategories(List.of(routine("Foo.java", "doStuff()")));
-        return response;
     }
     private static MoveCandidate move(String id, String fromFile, int fromLine, String toFile, int toLine) {
         return new MoveCandidate(id, fromFile, fromLine, toFile, toLine, 1.0, "return value;");

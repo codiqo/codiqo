@@ -799,7 +799,7 @@ collide when a part contains the separator and hide what the key is made of: use
 `Triple.of(...)`, or a `@Value` class for four or more parts (`StaticFindings.FindingKey`). A member's identity is a
 path of typed steps (`JavaSourceIdentity.Step`), and a Java signature written by two different producers is compared
 through `JavaSignatures.comparable`, never by regexes that re-derive one side's naming. Wire formats a model or a
-user reads (`MovedPair`'s `file:line->file:line`, Maven `groupId:artifactId`) stay strings.
+user reads (a moved pair's `file:line->file:line`, Maven `groupId:artifactId`) stay strings.
 
 ### Lombok @Value Instead of Java Records
 
