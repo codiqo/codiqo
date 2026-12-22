@@ -19,6 +19,14 @@ import net.sourceforge.pmd.lang.rule.RulePriority;
 
 class RunArgsTest {
     @Test
+    void theReviewsQuestionsWaitForTheImportAtMostAQuarterOfItsTimeout() {
+        RunArgs args = new RunArgs();
+        assertEquals(Duration.ofMinutes(15), args.navigationImportWait());
+
+        args.setReviewTimeout(Duration.ofMinutes(20));
+        assertEquals(Duration.ofMinutes(5), args.navigationImportWait());
+    }
+    @Test
     void perTestTimeoutDerivesHalfOfTestTimeoutWhenUnset() {
         RunArgs args = new RunArgs();
         args.validate();
