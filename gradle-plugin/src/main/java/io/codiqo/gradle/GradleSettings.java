@@ -89,6 +89,20 @@ public class GradleSettings {
                         .orElseThrow(() -> new GradleException(String.format("%s=%s is not true or false", name, text))))
                 .orElse(fallback);
     }
+    /**
+     * A text property of the plugin's own (the login, the hash key, the index's files), else the extension's value. A blank
+     * one is no value given, as for a setting: taken as given, {@code -Pcodiqo.apiKey=$UNSET} hid the key of the
+     * {@code codiqo} block, and a blank {@code codiqo.apiUrl} replaced the default address with none. Any other value is
+     * kept as it was written, the space around it included: a {@code codiqo.sourceHashKey} trimmed here would hash every
+     * name of a hidden project unlike the submissions made before.
+     */
+    public String text(Project project, String name, String fallback) {
+        return text(project::findProperty, name, fallback);
+    }
+    @VisibleForTesting
+    public String text(Function<String, Object> properties, String name, String fallback) {
+        return Optional.ofNullable(properties.apply(name)).map(String::valueOf).filter(StringUtils::isNotBlank).orElse(fallback);
+    }
     /** the extension property a setting is read from, which may not exist: not every setting has one */
     @VisibleForTesting
     public String extensionProperty(String setting) {

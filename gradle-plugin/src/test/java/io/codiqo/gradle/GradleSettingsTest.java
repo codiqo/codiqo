@@ -128,6 +128,19 @@ class GradleSettingsTest {
         assertEquals("http://127.0.0.1:11434/v1", settings.get("codiqo.review.baseUrl"));
         assertFalse(settings.containsKey("codiqo.review.coordinatorModel"));
     }
+    /** the login and the index's files are no settings, but an unset CI variable passes them blank just the same */
+    @Test
+    void aBlankTextOfThePluginsOwnLeavesTheExtensionsValue() {
+        assertEquals("env:KEY", GradleSettings.text(Map.of("codiqo.apiKey", StringUtils.EMPTY)::get, "codiqo.apiKey", "env:KEY"));
+        assertEquals("env:KEY", GradleSettings.text(Map.of("codiqo.apiKey", StringUtils.SPACE)::get, "codiqo.apiKey", "env:KEY"));
+        assertEquals("env:KEY", GradleSettings.text(_ -> null, "codiqo.apiKey", "env:KEY"));
+        assertNull(GradleSettings.text(Map.of("codiqo.commitId", StringUtils.EMPTY)::get, "codiqo.commitId", null));
+    }
+    /** trimmed, a hash key would hash a hidden project's names unlike the submissions made before */
+    @Test
+    void aTextOfThePluginsOwnIsKeptAsItWasWritten() {
+        assertEquals("key ", GradleSettings.text(Map.of("codiqo.sourceHashKey", "key ")::get, "codiqo.sourceHashKey", "block"));
+    }
     /** written in the block on purpose, an empty filter is a value: it excludes nobody */
     @Test
     void anEmptyTextInTheExtensionIsAValue() {

@@ -1,7 +1,6 @@
 package io.codiqo.gradle;
 
 import java.io.IOException;
-import java.util.Optional;
 
 import org.gradle.api.DefaultTask;
 import org.gradle.api.tasks.TaskAction;
@@ -17,9 +16,9 @@ public class CodiqoLoginTask extends DefaultTask {
     @TaskAction
     public void login() throws IOException {
         CodiqoExtension ext = getProject().getExtensions().getByType(CodiqoExtension.class);
-        CodiqoCredentials.login(prop("codiqo.authUrl", ext.getAuthUrl()), prop("codiqo.resourceUrl", ext.getResourceUrl()), new GradleLifecycleLog(getLogger()));
-    }
-    private String prop(String name, String fallback) {
-        return Optional.ofNullable(getProject().findProperty(name)).map(Object::toString).orElse(fallback);
+        CodiqoCredentials.login(
+                GradleSettings.text(getProject(), "codiqo.authUrl", ext.getAuthUrl()),
+                GradleSettings.text(getProject(), "codiqo.resourceUrl", ext.getResourceUrl()),
+                new GradleLifecycleLog(getLogger()));
     }
 }
