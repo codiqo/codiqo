@@ -28,6 +28,7 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOCase;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.Range;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Validate;
@@ -44,8 +45,10 @@ import com.google.common.collect.Sets;
 import edu.umd.cs.findbugs.Priorities;
 import io.codiqo.util.DownloadFailedException;
 import io.codiqo.util.Fetch;
+import lombok.AccessLevel;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.ToString;
 import net.sourceforge.pmd.lang.rule.RulePriority;
 import okhttp3.HttpUrl;
@@ -762,18 +765,23 @@ public class RunArgs {
     private transient Duration reviewTimeout = Duration.ofMinutes(150);
 
     /**
-     * Local review: how long, from the review's start, the agents' questions to the language server wait for it to import
-     * the work tree. The review starts once the commit compiled and the import only after that, and the prompt sends the
-     * agents to these tools first, so their first questions come while the import runs. Each question used to wait
+     * Local review: the longest, from the review's start, that the agents' questions to the language server wait for it
+     * to import the work tree; {@link #navigationImportWait()} shortens it for a short review. The review starts once
+     * the commit compiled and the import only after that, and the prompt sends the agents to these tools first, so
+     * their first questions come while the import runs. Each question used to wait
      * {@link #lspQueryTimeout} and was then refused: an import on a CI runner takes minutes, the agents stopped asking
      * after a few refusals, and many reviews never got an answer although they ran on well past the import. Until this
      * deadline a question waits for the import to end; past it a question asked during the import is refused at once,
      * and one asked after the import is answered. The deadline holds for the whole review, never per question, so a
-     * project whose import takes much longer does not hold each question the agents ask in turn. Shorter, the questions
-     * of a typical import are refused again; longer, an agent waiting on a slow import sits idle while the review's own
-     * timeout runs.
+     * project whose import takes much longer does not hold each question the agents ask in turn. It covers what the run
+     * does before the language server starts as well: on a large multi-module project the modules were read and the work
+     * tree readied for 76 to 81 seconds, and the import then took 228 to 266, so the imports of all five measured commits
+     * ended 6 to 47 seconds past a deadline of five minutes. Fifteen covers about two and a half times that project's
+     * slowest. Shortened towards five minutes, that project's questions are refused again; longer, an agent waiting on an
+     * import that hangs sits idle while the review's own timeout runs.
      */
-    private transient Duration reviewNavigationImportWait = Duration.ofMinutes(5);
+    @Getter(AccessLevel.NONE)
+    private transient Duration reviewNavigationImportWait = Duration.ofMinutes(15);
 
     private transient Duration reviewStartupTimeout = Duration.ofSeconds(60);
 
@@ -1519,6 +1527,15 @@ public class RunArgs {
     @Setting
     private transient Integer jdtDebugPort;
 
+    /**
+     * How long the review's questions wait for the import: {@link #reviewNavigationImportWait}, and never more than a
+     * quarter of {@link #reviewTimeout}, which a user can shorten. Without that cap a review limited to 20 minutes whose
+     * import took 14 would have 6 left for the review itself, run out of time, and exclude its commit as a review that
+     * failed.
+     */
+    public Duration navigationImportWait() {
+        return ObjectUtils.min(reviewNavigationImportWait, reviewTimeout.dividedBy(4));
+    }
     public HttpUrl.Builder jdtlsBaseUrl() {
         HttpUrl.Builder toReturn = new HttpUrl.Builder().scheme("https").host("download.eclipse.org").addPathSegment("jdtls");
         if (jdtlsUseSnapshot) {
