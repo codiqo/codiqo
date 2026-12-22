@@ -28,14 +28,16 @@ public enum NavigationTool {
     CALLERS("find_callers", "Lists every method or constructor in the repository's code, its tests included, that calls the method or constructor named"
             + " `symbol` on line `line` of `path`, given at its declaration or at one of its calls. The compiler's model of the code resolves it, so"
             + " overloads, calls through an interface or a superclass and method references are told apart, which grep cannot. Each caller comes"
-            + " with the line of its call and its file, which tells a test apart.", CodeNavigation::callers, "callers", "nothing in the repository's code calls it, its tests included"),
+            + " with the line of its call and its file, which tells a test apart. At most " + NavigationTool.MAX_LISTED + " are listed, then how many were left out.",
+            CodeNavigation::callers, "callers", "nothing in the repository's code calls it, its tests included"),
     REFERENCES("find_references", "Lists every line of the repository's production code that refers to the symbol named `symbol` on line `line`"
             + " of `path`: a type, a field, a constant, a constructor or a method the repository declares, given at its declaration or at one of"
             + " its uses. The compiler's model of the code resolves it, so a same-named symbol of another type is left out. For a library's"
-            + " symbol, grep the repository for its name.",
+            + " symbol, grep the repository for its name. At most " + NavigationTool.MAX_LISTED + " are listed, then how many were left out.",
             CodeNavigation::references, "references", "nothing in the repository's production code refers to it"),
     IMPLEMENTATIONS("find_implementations", "Lists the types that implement or extend the type, or the methods that implement or override the"
-            + " method, named `symbol` on line `line` of `path`, as the compiler's model of the code resolves them.", CodeNavigation::implementations,
+            + " method, named `symbol` on line `line` of `path`, as the compiler's model of the code resolves them. At most " + NavigationTool.MAX_LISTED
+            + " are listed, then how many were left out.", CodeNavigation::implementations,
             "implementations", "nothing implements or overrides it"),
     DEFINITION("find_definition", "Shows where the symbol named `symbol` on line `line` of `path` is declared, with the code around the declaration."
             + " For a library's class it shows that class's code at the version the build uses (decompiled when the library has no source"
