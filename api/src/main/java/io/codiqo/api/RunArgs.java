@@ -147,6 +147,12 @@ public class RunArgs {
      */
     public static final Duration REVIEW_SHELL_POLL = Duration.ofSeconds(1);
     /**
+     * The least time between two progress lines written while the model's answers arrive. An answer comes in hundreds of
+     * small chunks, and the watcher of the build progress file looks at it every ten seconds, so a line per chunk would
+     * only make a long review's file grow by megabytes.
+     */
+    public static final Duration REVIEW_MODEL_PROGRESS_INTERVAL = Duration.ofSeconds(5);
+    /**
      * How long a review lets a shell command run, from its start, before it stops the command. OpenCode 2.3.2 never stops
      * a command it moved to the background at its two-minute timeout (nor one an agent started there), so a hung command
      * or a server would hold the review to its whole timeout and then fail it. Of 4,967 shell commands in 23 local review

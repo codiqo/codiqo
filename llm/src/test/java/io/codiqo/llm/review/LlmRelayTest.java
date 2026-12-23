@@ -16,6 +16,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.sun.net.httpserver.HttpExchange;
@@ -40,6 +43,7 @@ import com.sun.net.httpserver.HttpServer;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.llm.NoopLog;
+import io.codiqo.util.ProgressStage;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -527,6 +531,50 @@ class LlmRelayTest {
         assertEquals(HttpResponseStatus.OK.code(), response.statusCode());
         assertTrue(response.headers().firstValue(HttpHeaderNames.CONTENT_TYPE.toString()).orElseThrow().startsWith(HttpHeaderValues.TEXT_EVENT_STREAM.toString()));
         assertEquals("m", JsonMapper.builder().build().readTree(upstreamBody.get()).path("model").asString(), "the request reaches the proxy");
+    }
+    /**
+     * The build progress file shows a call while it is open, when its data last came, and how it ended: the watcher's
+     * only sign of a remote model. The end is awaited, since the agent has its whole answer just before it is recorded.
+     */
+    @Test
+    void theProgressFileFollowsTheModelsCalls(@TempDir Path tempDir) throws Exception {
+        RunArgs args = relayArgs();
+        args.setBuildProgressFile(tempDir.resolve("progress.tsv").toFile());
+        long before = System.currentTimeMillis();
+        try (LlmRelay watched = relayTo(upstream, args)) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(watched.getUrl() + "/chat/completions"))
+                    .header(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(watched.getSecret()))
+                    .POST(HttpRequest.BodyPublishers.ofString(CHAT_REQUEST))
+                    .build();
+            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            assertEquals(List.of("1", "0", "0", "0"), awaitModelLine(args, 1), "open, and nothing received yet");
+            /** the upstream holds its answer here, as a model that stalls after its first data does */
+            List<String> stalled = awaitModelLine(args, 2);
+            assertEquals(List.of("1", "0", "0"), stalled.subList(0, 3));
+            assertTrue(Long.parseLong(stalled.get(3)) >= before, "when the first data came, however soon after the start");
+
+            firstChunkRead.countDown();
+            response.body().readAllBytes();
+            assertEquals(List.of("0", "1", "0"), awaitModelLine(args, 3).subList(0, 3));
+        }
+
+        HttpServer refusing = fakeProxy(exchange -> respond(exchange, HttpResponseStatus.SERVICE_UNAVAILABLE.code(), MODELS));
+        try (LlmRelay refused = relayTo(refusing, args)) {
+            getModels(refused);
+            assertEquals(List.of("0", "0", "1"), awaitModelLine(args, 6).subList(0, 3), "a failed answer is not an answer");
+        } finally {
+            refusing.stop(0);
+        }
+    }
+    /** the counts and the time of the n-th line, from 1, once it is written */
+    private static List<String> awaitModelLine(RunArgs args, int number) throws Exception {
+        Path file = args.getBuildProgressFile().toPath();
+        for (int attempt = 0; attempt < 500 && Files.readAllLines(file).size() < number; attempt++) {
+            Thread.sleep(10);
+        }
+        String[] fields = StringUtils.splitPreserveAllTokens(Files.readAllLines(file).get(number - 1), ProgressStage.FIELD_SEPARATOR);
+        assertEquals("MODEL", fields[1]);
+        return List.of(fields).subList(2, 6);
     }
     private HttpRequest.Builder get(String path) {
         return HttpRequest.newBuilder(URI.create(relay.getUrl() + path)).GET();

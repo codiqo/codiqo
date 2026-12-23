@@ -81,6 +81,19 @@ public final class ProgressStage implements AutoCloseable {
     public static void abort(RunArgs args, String cause, String trace) {
         append(args.getBuildProgressFile(), Joiner.on(FIELD_SEPARATOR).join(System.currentTimeMillis(), "ABORT", oneField(cause), oneField(trace)));
     }
+    /**
+     * The review's model calls so far. The model is remote, so while an agent waits for it nothing on the machine moves
+     * and no stage ends: these lines are what tells a watcher a model at work from one that stopped answering.
+     *
+     * <pre>
+     * epochMillis  MODEL  open  answered  failed  lastDataEpochMillis
+     * </pre>
+     *
+     * @param lastDataAt when the model last sent anything, 0 before it did
+     */
+    public static void modelCalls(RunArgs args, int open, int answered, int failed, long lastDataAt) {
+        append(args.getBuildProgressFile(), Joiner.on(FIELD_SEPARATOR).join(System.currentTimeMillis(), "MODEL", open, answered, failed, lastDataAt));
+    }
     private static void append(File progressFile, String line) {
         if (Objects.nonNull(progressFile)) {
             synchronized (LOCK) {
