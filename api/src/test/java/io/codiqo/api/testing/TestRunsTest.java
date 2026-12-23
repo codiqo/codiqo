@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
+import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -66,6 +67,28 @@ class TestRunsTest {
                 new FailedTest("a.ATest#silent", "expected 1"),
                 new FailedTest("a.ATest#twice", "first"),
                 new FailedTest("a.ATest", "set-up")), TestRuns.read(List.of(reports.toFile()), new NoopLog()).getFailedTests());
+    }
+    /** wherever the root cause starts and however long its message is, the line that names it is kept */
+    @Test
+    void aRootCauseIsKeptWhereverItStarts() throws IOException {
+        String frames = "\n at x".repeat(TestRuns.MAX_FAILURE_OUTPUT);
+        for (int before = 0; before <= TestRuns.MAX_FAILURE_OUTPUT + 100; before += 20) {
+            String output = outputOf("E: " + "x".repeat(before) + "\nCaused by: ROOT" + frames);
+            assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
+            assertEquals(1, StringUtils.countMatches(output, "Caused by: ROOT"), "a root cause " + before + " characters in");
+        }
+
+        String wide = "\n" + "m".repeat(290);
+        String output = outputOf("E: first" + frames + "\nCaused by: ROOT" + wide + wide + wide + wide + frames);
+        assertTrue(output.contains("Caused by: ROOT\nmmm"), output);
+        assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
+    }
+    private String outputOf(String trace) throws IOException {
+        Path reports = Files.createDirectories(tempDir.resolve("reports"));
+        Files.writeString(reports.resolve("TEST-a.ATest.xml"),
+                "<testsuite tests=\"1\" failures=\"0\" errors=\"1\" skipped=\"0\" time=\"1\"><testcase classname=\"a.ATest\" name=\"t\"><error>" + trace + "</error></testcase></testsuite>",
+                StandardCharsets.UTF_8);
+        return TestRuns.read(List.of(reports.toFile()), new NoopLog()).getFailedTests().getFirst().getOutput();
     }
     /** a parameterised test's cases can share a name, and so can the tests two modules report */
     @Test

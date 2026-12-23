@@ -11,7 +11,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
@@ -29,6 +28,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.time.DateUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 
+import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
 
@@ -56,7 +56,6 @@ public class TestRuns {
     private static final String CAUSED_BY = "Caused by:";
     /** the frames kept below a cause's own line, the innermost, which say where it was thrown */
     private static final int CAUSE_FRAMES = 3;
-    private static final int MAX_CAUSE_LINE = 300;
     /**
      * A report's text arrives as either event: surefire writes a stack trace as CDATA, which Woodstox, on the class path
      * of the Maven plugin, reports as an event of its own, for which {@code isCharacters()} is false.
@@ -156,7 +155,7 @@ public class TestRuns {
                         output.setLength(0);
                     }
                 } else if (BooleanUtils.and(new boolean[] { TEXT.contains(event), Objects.nonNull(failure) })) {
-                    output.append(xml.getText());
+                    output.append(text(xml));
                 } else if (event == XMLStreamConstants.END_ELEMENT) {
                     String element = xml.getLocalName();
                     if (TEST_SUITE.equals(element)) {
@@ -178,9 +177,22 @@ public class TestRuns {
         }
     }
     /**
+     * The text of the event the parser is at. Woodstox reads it only here and wraps what is wrong with it, a CDATA
+     * section cut by a killed test JVM or a character XML does not allow, in an unchecked exception of its own. Left
+     * unchecked, it would pass the handling of an unreadable report and halt the project over one truncated file.
+     */
+    private static String text(XMLStreamReader xml) throws XMLStreamException {
+        try {
+            return xml.getText();
+        } catch (RuntimeException err) {
+            throw new XMLStreamException(err.getMessage(), err);
+        }
+    }
+    /**
      * A failure's output within {@link #MAX_FAILURE_OUTPUT}: its start, and below it the causes the cut would lose, the
      * last of them first in line for the room, since a wrapped exception's root cause is the one that explains it. A
-     * cut through the middle alone kept the root cause's last frames, the runner's, and lost the line that names it.
+     * cut through the middle alone kept the root cause's last frames, the runner's, and lost the line that names it. A
+     * root cause too long for the room is cut to it rather than left out.
      */
     private static String shortened(String output) {
         if (output.length() <= MAX_FAILURE_OUTPUT) {
@@ -188,14 +200,21 @@ public class TestRuns {
         }
 
         int room = MAX_FAILURE_OUTPUT / 2;
-        List<String> lines = Splitter.on(CharUtils.LF).splitToList(output.substring(room));
+        List<String> lines = Splitter.on(CharUtils.LF).splitToList(output);
+        int start = output.length() + 1;
         String causes = StringUtils.EMPTY;
         for (int i = lines.size() - 1; i >= 0; i--) {
+            start -= lines.get(i).length() + 1;
             if (lines.get(i).strip().startsWith(CAUSED_BY)) {
-                String cause = lines.subList(i, Math.min(lines.size(), i + 1 + CAUSE_FRAMES)).stream()
-                        .map(line -> StringUtils.abbreviate(line, MAX_CAUSE_LINE))
-                        .collect(Collectors.joining(StringUtils.LF));
-                if (OUTPUT_CUT.length() + cause.length() + causes.length() > room) {
+                String cause = Joiner.on(StringUtils.LF).join(lines.subList(i, Math.min(lines.size(), i + 1 + CAUSE_FRAMES)));
+                boolean shownByTheStart = start + cause.length() <= MAX_FAILURE_OUTPUT - Math.max(causes.length(), OUTPUT_CUT.length());
+                if (BooleanUtils.and(new boolean[] { shownByTheStart, causes.isEmpty() })) {
+                    return output.substring(0, MAX_FAILURE_OUTPUT - OUTPUT_CUT.length()) + OUTPUT_CUT;
+                }
+                if (causes.isEmpty()) {
+                    cause = StringUtils.abbreviate(cause, room - OUTPUT_CUT.length());
+                }
+                if (BooleanUtils.or(new boolean[] { shownByTheStart, OUTPUT_CUT.length() + cause.length() + causes.length() > room })) {
                     break;
                 }
                 causes = OUTPUT_CUT + cause + causes;

@@ -37,4 +37,13 @@ class WoodstoxTestReportTest {
         assertEquals(List.of(new FailedTest("a.ATest#traced", "E: no\n at a.ATest.traced(ATest.java:9)")),
                 TestRuns.read(List.of(reports.toFile()), new MavenMessageReporter(new SystemStreamLog())).getFailedTests());
     }
+    /** Woodstox fails on text it cannot read with an unchecked exception, which would halt the project over one report */
+    @Test
+    void aReportCutInsideAStackTraceIsLeftOut() throws Exception {
+        Files.writeString(reports.resolve("TEST-whole.xml"), "<testsuite tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\" time=\"1\"/>");
+        Files.writeString(reports.resolve("TEST-cut.xml"),
+                "<testsuite tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\"><testcase classname=\"a.A\" name=\"t\"><failure message=\"no\"><![CDATA[E: no\n at a");
+
+        assertEquals(2, TestRuns.read(List.of(reports.toFile()), new MavenMessageReporter(new SystemStreamLog())).getTests());
+    }
 }

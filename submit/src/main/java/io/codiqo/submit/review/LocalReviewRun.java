@@ -94,7 +94,7 @@ public final class LocalReviewRun implements AutoCloseable {
      * {@link io.codiqo.submit.outcome.CommitRun}, decides what that does to the commit). The review is mapped before anything is attached, and its labels are applied all or
      * nothing, so a failure while mapping leaves no half-attached review behind.
      *
-     * @param testRun the build's test run; empty when the build ran no tests to read
+     * @param testRun the build's test run; empty when there was no test run to read
      */
     public ReviewVerdict attachTo(SubmissionContext ctx, Optional<TestRun> testRun) {
         UnitLabelling.Checklist checklist = UnitLabelling.checklist(ctx.getSubmissionModel());
@@ -180,14 +180,19 @@ public final class LocalReviewRun implements AutoCloseable {
             List<ReviewLanguage> languages,
             Optional<CodeNavigation> navigation,
             LogFactory logFactory) {
+        AtomicReference<LocalReviewer> reviewer = new AtomicReference<>();
+        return start(reviewer, (units, findings, failedTests) -> {
+            reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, navigation, logFactory.getLogger(LocalReviewer.class)));
+            return reviewer.get().reviewThenFollowUp(workTree, sha, Optional.of(units), Optional.of(findings), Optional.of(failedTests));
+        }, languages, logFactory);
+    }
+    /** starts the review on a thread of its own, where each of the build's sources waits for {@link #attachTo} to hand it over */
+    @VisibleForTesting
+    public static LocalReviewRun start(AtomicReference<LocalReviewer> reviewer, Reviewing reviewing, List<ReviewLanguage> languages, LogFactory logFactory) {
         CompletableFuture<List<StaticFinding>> findings = new CompletableFuture<>();
         CompletableFuture<List<ReviewUnit>> units = new CompletableFuture<>();
         CompletableFuture<List<FailedTest>> failedTests = new CompletableFuture<>();
-        AtomicReference<LocalReviewer> reviewer = new AtomicReference<>();
-        BackgroundReview<ReviewVerdict> review = BackgroundReview.start(() -> {
-            reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, navigation, logFactory.getLogger(LocalReviewer.class)));
-            return reviewer.get().reviewThenFollowUp(workTree, sha, Optional.of(units::get), Optional.of(findings::get), Optional.of(failedTests::get));
-        });
+        BackgroundReview<ReviewVerdict> review = BackgroundReview.start(() -> reviewing.review(units::get, findings::get, failedTests::get));
         return new LocalReviewRun(review, reviewer, findings, units, failedTests, languages, logFactory);
     }
     /**
@@ -234,5 +239,13 @@ public final class LocalReviewRun implements AutoCloseable {
                 .category(AnalysisExcludeCategory.LOCAL_REVIEW_FAILURE)
                 .detail(ExceptionUtils.getStackTrace(failed.getError()))
                 .files(Lists.newArrayList());
+    }
+
+    @FunctionalInterface
+    public interface Reviewing {
+        ReviewVerdict review(
+                LocalReviewer.BuildSource<ReviewUnit> units,
+                LocalReviewer.BuildSource<StaticFinding> findings,
+                LocalReviewer.BuildSource<FailedTest> failedTests) throws Exception;
     }
 }

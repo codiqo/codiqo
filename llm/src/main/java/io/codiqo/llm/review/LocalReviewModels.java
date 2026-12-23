@@ -75,7 +75,7 @@ public class LocalReviewModels {
      * coordinator's model with its whole context: on one commit reviewed with GLM-5.3 coordinating, the single fork was
      * about a fifth of the review's model cost at Ollama's list prices, and leaving it out under-reported that cost.
      *
-     * @param testRun the build's test run, whose counts the digest gives; empty when the build ran no tests to read
+     * @param testRun the build's test run, whose counts the digest gives unless it holds no test; empty when there was no test run to read
      */
     public LocalReviewModel toModel(LocalReviewer.ReviewOutcome reviewed, Optional<TestRun> testRun) {
         LocalReview review = reviewed.getReview();
@@ -203,7 +203,7 @@ public class LocalReviewModels {
         ctx.setVariable("observations", CollectionUtils.emptyIfNull(review.getObservations()));
         ctx.setVariable("notChecked", CollectionUtils.emptyIfNull(review.getNotChecked()));
         reviewed.getTriage().ifPresent(t -> ctx.setVariable("triage", TriageDigest.of(t.getVerdicts())));
-        testRun.ifPresent(run -> ctx.setVariable("tests", TestDigest.of(run, reviewed.getTestFailures())));
+        testRun.filter(run -> run.getTests() > 0 || run.getCutOff().isPresent()).ifPresent(run -> ctx.setVariable("tests", TestDigest.of(run, reviewed.getTestFailures())));
         return StringUtils.trimToNull(PromptTemplates.process(TEMPLATE_DIGEST, ctx));
     }
     private static void addDefects(LlmScoringResponse.Bugs bugs, FindingTriage triage) {
