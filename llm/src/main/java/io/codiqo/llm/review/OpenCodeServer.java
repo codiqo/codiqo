@@ -179,13 +179,14 @@ public final class OpenCodeServer implements Closeable {
     }
     /**
      * Takes out of the environment OpenCode starts with, which every command its agents run inherits, OpenCode's own
-     * settings and the variables that hold a secret. The review calls the model through the relay and needs none of them,
-     * while its agents may run any command, {@code env} and {@code curl} included. The files a command can read are not
-     * covered: a password in {@code ~/.m2/settings.xml} stays readable, and only the relay keeps it from the model.
+     * settings and the variables that hold a secret or contain one. The review calls the model through the relay and
+     * needs none of them, while its agents may run any command, {@code env} and {@code curl} included. This keeps a
+     * secret from being picked up by accident and is no boundary against a hostile command, which can still read the
+     * user's files, {@code ~/.m2/settings.xml} among them, and on Linux the environment of a process of the same user.
      */
     @VisibleForTesting
     public static void closeEnvironment(Map<String, String> env) {
-        env.keySet().removeAll(SecretRedaction.secretNames(env));
+        env.keySet().removeAll(SecretRedaction.secretBearing(env));
         env.keySet().removeIf(name -> Strings.CS.startsWith(name, OPENCODE_ENV_PREFIX));
     }
     /**

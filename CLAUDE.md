@@ -1839,15 +1839,17 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   its place. Every submitted commit with a local review sends it as the staged upload's `review-trace` part (JSON as
   written, `AnalysisSubmitter.putReviewTrace`), so the commit page can show what the review did. It is retried like
   every other part (`ApiRetry.call`), and a refused, unreadable, missing or oversized (`RunArgs.REVIEW_TRACE_MAX_BYTES`)
-  trace fails the submission; a single-request submission carries none. Its tool outputs are what commands printed with the
-  build's environment, and the Action redacts its logs only after the submission, so `SecretRedaction` scrubs every
-  string of the trace first (the Action's rules: the variables it names, variables named like secrets, raw and
-  Base64). The server keeps it 90 days and shows it only to those who may act on the commit.
+  trace fails the submission; a single-request submission carries none. Its tool outputs are what the agents' commands
+  printed, files that hold secrets included, and the Action redacts its logs only after the submission, so `SecretRedaction` scrubs every
+  string of the trace first (the variables the Action names, variables named like secrets and the passwords of
+  `~/.m2/settings.xml`, plain and as a URL, JSON, XML or Base64 writes them). The server keeps it 90 days and shows it only to those who may act on the commit.
 - **The build's secrets reach neither the agents' environment nor the model**, by the same rules (`SecretRedaction`):
-  `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold one, and `LlmRelay` takes their
-  values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry passwords. A value
-  that reads as an ordinary word (`postgres`) stays in a chat completion, where masking it would falsify the code under
-  review. Not covered: a secret that is in no such variable, and what an agent's command does with a file it reads.
+  `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold or contain one, and `LlmRelay`
+  takes their values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry
+  passwords. A word in one case (`postgres`) or a path of this machine stays in a chat completion, where masking it
+  would falsify the code under review. Not covered: a secret in any other file, one a caller names in the Action's
+  `redact-env-names` until the Action passes that list to the submit step too, and what an agent's command does with a
+  file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),

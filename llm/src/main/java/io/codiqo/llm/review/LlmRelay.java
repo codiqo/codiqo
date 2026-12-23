@@ -447,7 +447,7 @@ public final class LlmRelay implements AutoCloseable {
                 .map(Duration::ofSeconds);
     }
     public static LlmRelay start(RunArgs args, ReviewEndpoint upstream, Log log) throws IOException {
-        return start(args, upstream, System.getenv(), log);
+        return start(args, upstream, SecretRedaction.environment(), log);
     }
     /** @param environment the variables whose secrets are taken out of every chat completion */
     @VisibleForTesting
