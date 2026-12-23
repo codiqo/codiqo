@@ -1,6 +1,5 @@
 package io.codiqo.llm.client;
 
-import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -17,6 +16,7 @@ import com.openai.models.chat.completions.ChatCompletionStreamOptions;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.llm.client.OpenAIClientWrapper.StreamingResult;
+import tools.jackson.core.JacksonException;
 
 /**
  * One prompt in, one JSON object out, with the sampling the module has settled on: the shape every secondary model call
@@ -58,6 +58,10 @@ public class JsonCompletionClient implements LlmClient {
         this.numCtx = args.getLlmNumCtx();
 
     }
+    /**
+     * @throws UnusableAnswerException when the model answered and the answer is cut off or cannot be read; it carries the
+     *         usage, which was spent all the same
+     */
     public <T> Result<T> complete(String label, String prompt, Class<T> responseType) throws Exception {
         ChatCompletionCreateParams.Builder paramsBuilder = ChatCompletionCreateParams.builder();
         paramsBuilder.model(model);
@@ -103,10 +107,15 @@ public class JsonCompletionClient implements LlmClient {
          * to see, not one to retry until it passes.
          */
         StreamingResult result = wrapper.stream(paramsBuilder.build(), new OpenAIClientWrapper.StreamingHandler() {});
+        LlmUsage usage = LlmUsage.of(result);
         if (FINISH_REASON_STOP.equals(result.getFinishReason())) {
-            return new Result<>(LlmJson.readAnswer(result.getContent().toString(), responseType), LlmUsage.of(result));
+            try {
+                return new Result<>(LlmJson.readAnswer(result.getContent().toString(), responseType), usage);
+            } catch (JacksonException err) {
+                throw new UnusableAnswerException(label + ": the answer could not be read: " + err.getOriginalMessage(), usage, err);
+            }
         }
-        throw new IOException(label + ": unexpected finishReason: " + result.getFinishReason());
+        throw new UnusableAnswerException(label + ": unexpected finishReason: " + result.getFinishReason(), usage);
     }
     @Override
     public void close() {

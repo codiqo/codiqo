@@ -13,6 +13,7 @@ import com.openai.client.OpenAIClient;
 import com.openai.core.http.StreamResponse;
 import com.openai.models.chat.completions.ChatCompletionChunk;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
+import com.openai.models.completions.CompletionUsage;
 
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -53,6 +54,7 @@ public class OpenAIClientWrapper {
 
                 chunk.usage().ifPresent(usage -> {
                     result.setPromptTokens((int) usage.promptTokens());
+                    usage.promptTokensDetails().flatMap(CompletionUsage.PromptTokensDetails::cachedTokens).ifPresent(cached -> result.setCachedPromptTokens((int) (long) cached));
                     result.setCompletionTokens((int) usage.completionTokens());
                     result.setTotalTokens((int) usage.totalTokens());
                 });
@@ -86,6 +88,7 @@ public class OpenAIClientWrapper {
         private final StringBuilder content = new StringBuilder();
         private String finishReason;
         private int promptTokens;
+        private int cachedPromptTokens;
         private int completionTokens;
         private int totalTokens;
         private List<AccumulatedToolCall> toolCalls = Lists.newArrayList();
