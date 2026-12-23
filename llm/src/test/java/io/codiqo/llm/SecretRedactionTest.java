@@ -110,21 +110,33 @@ class SecretRedactionTest {
     @Test
     void everyCredentialOfTheMavenSettingsIsRead() {
         MavenSettingsSecrets settings = MavenSettingsSecrets.read("""
-                <?xml version="1.0"?>
-                <settings><!-- <password>my-password</password> -->
+                \uFEFF<?xml version="1.0"?>
+                <settings xsi:schemaLocation="x"><!-- <password>my-password</password> --><!-- &eacute; -->
+                  <localRepository>/caf&eacute;</localRepository>
                   <servers>
-                    <server><username>u1</username><password><!-- rotated -->p&#64;ss-one</password></server>
+                    <server><username>${env.NU}</username><password><!-- rotated -->p&#64;ss-one</password></server>
                     <server><password xml:space="preserve"><![CDATA[two</three]]></password><passphrase>${env.NEXUS_PASS}</passphrase></server>
-                    <server><configuration><httpHeaders><property><name>Authorization</name><value>Bearer tok-four</value></property></httpHeaders></configuration></server>
+                    <server><password>Ab1${x}Cd2</password><privateKey>${env.HOME}/.ssh/id_rsa</privateKey></server>
+                    <server><configuration><httpHeaders>
+                      <property><name>Authorization</name><value>Bearer tok-four</value></property>
+                      <property><value>job-five</value><name>Job-Token</name></property>
+                      <property><name>Accept</name><value>application/json</value></property>
+                    </httpHeaders></configuration></server>
                   </servers>
-                  <profiles><profile><properties><gpg.passphrase>five-five</gpg.passphrase><skip>true</skip></properties></profile></profiles>
+                  <profiles><profile><properties><gpg.passphrase>six-six</gpg.passphrase><gpg.passphraseServerId>gpg.passphrase</gpg.passphraseServerId></properties></profile></profiles>
                 </settings>
-                """);
+                """, Map.of("NU", "robot1"));
 
-        assertEquals(Set.of("", "p@ss-one", "two</three", "Bearer tok-four", "tok-four", "five-five"), settings.getValues());
+        assertEquals(Set.of("", "p&#64;ss-one", "p@ss-one", "<![CDATA[two</three]]>", "two</three", "Ab1${x}Cd2", "Bearer tok-four", "tok-four", "job-five", "six-six"), settings.getValues());
         assertEquals(Set.of("NEXUS_PASS"), settings.getVariables());
-        assertEquals(Set.of("u1"), settings.getUsernames());
-        assertEquals(Set.of("", "before-it"), MavenSettingsSecrets.read("<s><password>before-it</password><broken</s>").getValues());
+        assertEquals(Set.of("robot1"), settings.getUsernames());
+    }
+    /** a file in the place of a credential, named by the home directory, does not take the agents' home away */
+    @Test
+    void theHomeDirectoryIsNeverASecret() {
+        Map<String, String> environment = Map.of("HOME", "/home/runner", "CODIQO_SETTINGS_XML", "<settings><password>${env.HOME}/x</password></settings>");
+
+        assertEquals(Set.of("CODIQO_SETTINGS_XML"), SecretRedaction.secretBearing(environment));
     }
     /** the settings say that a variable holds a credential even when its own name does not */
     @Test

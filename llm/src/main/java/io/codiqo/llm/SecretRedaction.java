@@ -66,7 +66,7 @@ public class SecretRedaction {
     /** a line of a multi-line secret this long is part of a key; a shorter one can be any document's */
     private static final int KEY_LINE_LENGTH = 40;
     /** a name that ends in what it points to a secret by, such as {@code SECRETS_DIR} or {@code AWS_SECRET_NAME}, holds none itself */
-    private static final Pattern SECRET_NAME = Pattern.compile("(?i)(?!.*_(?:NAME|DIR|PATH|FILE)$).*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KEY|CREDENTIAL).*");
+    private static final Pattern SECRET_NAME = Pattern.compile("(?i)(?!.*_(?:NAME|DIR|PATH|FILE)$).*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API[_-]?KEY|PRIVATE_?KEY|CREDENTIAL).*");
     /** the agents' shells do not work without these, so a value in one that happens to equal a secret does not remove it */
     private static final Set<String> SHELL_VARIABLES = Set.of("PATH", "HOME", "USER", "SHELL", "PWD", "TMPDIR", "JAVA_HOME");
     /** what JavaScript's {@code encodeURIComponent} writes, which leaves more characters as they are than Guava's escapers */
@@ -156,7 +156,9 @@ public class SecretRedaction {
     public Set<String> secretNames(Map<String, String> environment) {
         Set<String> named = Sets.newHashSet(ALWAYS);
         named.addAll(Splitter.on(CharMatcher.anyOf(NAME_SEPARATORS)).trimResults().omitEmptyStrings().splitToList(environment.getOrDefault(REDACT_NAMES_VARIABLE, StringUtils.EMPTY)));
-        SETTINGS_VARIABLES.stream().filter(environment::containsKey).forEach(name -> named.addAll(MavenSettingsSecrets.read(environment.get(name)).getVariables()));
+        SETTINGS_VARIABLES.stream().filter(environment::containsKey).forEach(name -> named.addAll(MavenSettingsSecrets.read(environment.get(name), environment).getVariables()));
+        /** settings that name a file under {@code ${env.HOME}} do not make the home directory a secret */
+        named.removeAll(SHELL_VARIABLES);
 
         return environment.keySet().stream()
                 .filter(name -> BooleanUtils.or(new boolean[] { named.contains(name), isSecretName(name) }))
@@ -195,7 +197,7 @@ public class SecretRedaction {
             String value = environment.get(name);
             values.add(value.strip());
             if (SETTINGS_VARIABLES.contains(name)) {
-                MavenSettingsSecrets settings = MavenSettingsSecrets.read(value);
+                MavenSettingsSecrets settings = MavenSettingsSecrets.read(value, environment);
                 values.addAll(settings.getValues());
                 users.addAll(settings.getUsernames());
             } else {
