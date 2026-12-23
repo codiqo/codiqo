@@ -1,52 +1,39 @@
 package io.codiqo.api;
 
-import java.net.URL;
-import java.util.List;
-import java.util.Map;
+import java.io.File;
+import java.util.Optional;
 
-import io.github.classgraph.ClassInfo;
-import io.github.classgraph.ClassInfoList;
-import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.ImmutableTriple;
 
+/** The compiled classes a module's code can call: those of its classpath and of the JDK. */
 public interface ClassGraphSpec extends AutoCloseable {
-    List<URL> getClasspathURLs();
-    ClassInfo getClassInfo(String fqn);
+    /**
+     * The compiled member a call written in the source reaches, empty when the class is not among the compiled ones. A
+     * class found without the member still answers, since the call's owner and artifact are known then too.
+     *
+     * @param className     binary name of the class the source says declares the member
+     * @param name          the member's name in bytecode, {@code <init>} for a constructor
+     * @param descriptor    the member's descriptor as the source reads
+     * @param outerInstance binary name of the class whose instance the declaring class is created with, for an inner
+     *                      class; its compiled constructor takes that instance as a first parameter the source does not
+     *                      show, so {@code descriptor} is written without it
+     */
+    Optional<CallTarget> resolve(String className, String name, String descriptor, Optional<String> outerInstance);
 
-    ClassInfoList getAllClasses();
-    ClassInfoList interfaces(String fqn);
-    ClassInfoList classesImplementing(String fqn);
-    ClassInfoList superclasses(String fqn);
-    ClassInfoList subclasses(String fqn);
-    ClassInfoList annotationsOnClass(String fqn);
-    ClassInfoList classesWithAnnotation(String fqn);
-    ClassInfoList classesWithAllAnnotations(String... fqns);
-    ClassInfoList classesWithAnyAnnotation(String... fqns);
-    ClassInfoList classesWithFieldAnnotation(String fqn);
-    ClassInfoList classesWithMethodAnnotation(String fqn);
-
-    Map<MethodKey, MethodEntry> getMethods(ClassInfo fqn);
-    Map<MethodKey, MethodEntry> getConstructors(ClassInfo fqn);
-
-    public static final class MethodKey extends ImmutablePair<String, String> {
-        public MethodKey(String name, String descriptor) {
-            super(name, descriptor);
+    public static final class CallTarget extends ImmutableTriple<String, Optional<File>, Optional<String>> {
+        public CallTarget(String owner, Optional<File> classpathElement, Optional<String> descriptor) {
+            super(owner, classpathElement, descriptor);
         }
-        public String getName() {
+        /** binary name of the class */
+        public String getOwner() {
             return getLeft();
         }
-        public String getDescriptor() {
-            return getRight();
+        /** the jar or directory the class was read from, absent for a class of the JDK's modules */
+        public Optional<File> getClasspathElement() {
+            return getMiddle();
         }
-    }
-
-    public static final class MethodEntry extends ImmutablePair<String, String> {
-        public MethodEntry(String descriptor, String signature) {
-            super(descriptor, signature);
-        }
-        public String getDescriptor() {
-            return getLeft();
-        }
-        public String getSignature() {
+        /** the member's descriptor in bytecode, absent when the class declares no such member */
+        public Optional<String> getDescriptor() {
             return getRight();
         }
     }

@@ -32,10 +32,6 @@
             <artifactId>spotbugs</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.github.classgraph</groupId>
-            <artifactId>classgraph</artifactId>
-        </dependency>
-        <dependency>
             <groupId>org.rauschig</groupId>
             <artifactId>jarchivelib</artifactId>
         </dependency>

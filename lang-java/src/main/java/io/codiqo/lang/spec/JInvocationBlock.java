@@ -4,7 +4,6 @@ import java.util.Optional;
 import java.util.function.Consumer;
 
 import io.codiqo.api.JvmProjectSpec;
-import io.github.classgraph.ClassInfo;
 import net.sourceforge.pmd.lang.java.ast.MethodUsage;
 import net.sourceforge.pmd.lang.java.symbols.JClassSymbol;
 
@@ -37,7 +36,6 @@ public interface JInvocationBlock extends Consumer<JvmProjectSpec> {
     boolean isExplicitConstructor();
     boolean isEnumConstant();
 
-    Optional<ClassInfo> classInfo();
     Optional<String> artifactCoordinate();
 
     Optional<String> targetDescriptor();

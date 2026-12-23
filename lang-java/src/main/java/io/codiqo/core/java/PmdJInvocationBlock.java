@@ -1,7 +1,5 @@
 package io.codiqo.core.java;
 
-import java.io.File;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -14,11 +12,8 @@ import org.objectweb.asm.commons.Method;
 
 import com.google.common.base.Suppliers;
 
-import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.JvmProjectSpec;
 import io.codiqo.lang.spec.JInvocationBlock;
-import io.github.classgraph.ClassInfo;
-import io.github.classgraph.Resource;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import net.sourceforge.pmd.lang.ast.impl.javacc.JavaccToken;
@@ -36,7 +31,6 @@ import net.sourceforge.pmd.lang.java.types.JMethodSig;
 
 @EqualsAndHashCode(onlyExplicitlyIncluded = true)
 public class PmdJInvocationBlock implements JInvocationBlock {
-    private static final String METHOD_DESCRIPTOR_PREFIX = "(";
     private static final Set<Integer> CTOR_KEYWORD_KINDS = Set.of(JavaTokenKinds.THIS, JavaTokenKinds.SUPER);
 
     @Getter
@@ -48,7 +42,6 @@ public class PmdJInvocationBlock implements JInvocationBlock {
     private final Type ownerType;
     private final String displayName;
     private final Method method;
-    private Optional<ClassInfo> classInfo;
     private Optional<String> artifactCoordinate = Optional.empty();
     private Optional<String> targetDescriptor = Optional.empty();
     private Optional<String> targetOwner = Optional.empty();
@@ -64,36 +57,15 @@ public class PmdJInvocationBlock implements JInvocationBlock {
     }
     @Override
     public void accept(JvmProjectSpec spec) {
-        classInfo = Optional.ofNullable(spec.getClassInfo(declaringType.getBinaryName()));
-        classInfo.ifPresent(info -> {
-            Resource resource = info.getResource();
-            if (Objects.nonNull(resource)) {
-                File file = resource.getClasspathElementFile();
-                if (Objects.nonNull(file)) {
-                    artifactCoordinate = spec.artifactCoordinate(file);
-                }
-            }
-
-            Map<ClassGraphSpec.MethodKey, ClassGraphSpec.MethodEntry> cache = isConstructor() ? spec.getConstructors(info) : spec.getMethods(info);
-            ClassGraphSpec.MethodEntry entry = cache.get(new ClassGraphSpec.MethodKey(method.getName(), method.getDescriptor()));
-
-            // inner class constructors: bytecode has synthetic enclosing-instance first param that PMD doesn't see
-            if (Objects.isNull(entry) && isConstructor()) {
-                JClassSymbol enclosing = declaringType.getEnclosingClass();
-                if (Objects.nonNull(enclosing) && BooleanUtils.isFalse(declaringType.isStatic())) {
-                    String outerDesc = Type.getObjectType(JavaBinaryFormat.getInternalName(enclosing.getBinaryName())).getDescriptor();
-                    entry = cache.get(new ClassGraphSpec.MethodKey(method.getName(),
-                            METHOD_DESCRIPTOR_PREFIX + outerDesc + method.getDescriptor().substring(METHOD_DESCRIPTOR_PREFIX.length())));
-                }
-            }
-
-            targetDescriptor = Optional.ofNullable(entry).map(ClassGraphSpec.MethodEntry::getDescriptor);
-            targetOwner = Optional.of(JavaBinaryFormat.getInternalName(info.getName()));
+        Optional<String> outerInstance = Optional.empty();
+        if (BooleanUtils.and(new boolean[] { isConstructor(), BooleanUtils.negate(declaringType.isStatic()) })) {
+            outerInstance = Optional.ofNullable(declaringType.getEnclosingClass()).map(JClassSymbol::getBinaryName);
+        }
+        spec.resolve(declaringType.getBinaryName(), method.getName(), method.getDescriptor(), outerInstance).ifPresent(target -> {
+            artifactCoordinate = target.getClasspathElement().flatMap(spec::artifactCoordinate);
+            targetDescriptor = target.getDescriptor();
+            targetOwner = Optional.of(JavaBinaryFormat.getInternalName(target.getOwner()));
         });
-    }
-    @Override
-    public Optional<ClassInfo> classInfo() {
-        return classInfo;
     }
     @Override
     public Optional<String> artifactCoordinate() {
