@@ -7,7 +7,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Date;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -100,20 +99,6 @@ class ProjectSpecContainsTest {
             @Override
             public boolean isTestResource(File destination) {
                 return false;
-            }
-            @Override
-            public Optional<Date> latestModified() {
-                return Optional.empty();
-            }
-            @Override
-            public void setLatestModified(Date date) {
-            }
-            @Override
-            public Optional<Date> latestSourceModified() {
-                return Optional.empty();
-            }
-            @Override
-            public void setLatestSourceModified(Date date) {
             }
         };
     }

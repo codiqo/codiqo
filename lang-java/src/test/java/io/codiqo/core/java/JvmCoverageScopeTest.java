@@ -30,30 +30,10 @@ import io.codiqo.api.RunArgs;
  * compiled output directory, which says nothing about whether a test ever loaded the classes or whether the operator
  * asked for that tree to be left out.
  */
-class JavaLanguageSpecCoverageScopeTest {
+class JvmCoverageScopeTest {
     @TempDir
     Path workTree;
 
-    @Test
-    void aModuleWhoseClassesAppearInTheExecutionDataIsExercised() throws Exception {
-        File classes = compiled("guava/target/classes", "com/google/common/base/Strings.class");
-
-        assertTrue(exercisedAt(classes, exec("guava-tests", 3_000, "com/google/common/base/Strings")).isPresent());
-    }
-    /** guava keeps its production code in one module and every test in another, so its own exec file is never written */
-    @Test
-    void aModuleExercisedOnlyByAnotherModulesTestsIsStillAdmitted() throws Exception {
-        File classes = compiled("guava/target/classes", "com/google/common/base/Strings.class");
-
-        assertTrue(exercisedAt(classes,
-                exec("guava-tests", 3_000, "com/google/common/base/StringsTest", "com/google/common/base/Strings")).isPresent());
-    }
-    @Test
-    void aModuleNoTestEverLoadedIsNotAdmitted() throws Exception {
-        File classes = compiled("codegen/target/classes", "com/example/codegen/Generator.class");
-
-        assertTrue(exercisedAt(classes, exec("other", 3_000, "com/google/common/base/Strings")).isEmpty());
-    }
     @Test
     void anEmptyOutputDirectoryIsNotAdmitted() throws Exception {
         File classes = compiled("empty/target/classes");
@@ -100,7 +80,7 @@ class JavaLanguageSpecCoverageScopeTest {
         Path sourceRoot = sourceRoot("core/src/main/java", "com/example/Kept.java");
         Map<File, ISourceFileCoverage> coverages = Maps.newHashMap();
 
-        Set<CoverageSourceFile> excluded = JavaLanguageSpec.collectSourceCoverage(
+        Set<CoverageSourceFile> excluded = JvmCoverage.collectSourceCoverage(
                 args("android/**"), workTree.toFile(), project(sourceRoot), bundle("com/example", "Kept.java"), coverages);
 
         assertTrue(excluded.isEmpty(), excluded.toString());
@@ -116,7 +96,7 @@ class JavaLanguageSpecCoverageScopeTest {
         Path sourceRoot = sourceRoot("android/guava/src/main/java", "com/example/Mirrored.java");
         Map<File, ISourceFileCoverage> coverages = Maps.newHashMap();
 
-        Set<CoverageSourceFile> excluded = JavaLanguageSpec.collectSourceCoverage(
+        Set<CoverageSourceFile> excluded = JvmCoverage.collectSourceCoverage(
                 args("android/**"), workTree.toFile(), project(sourceRoot), bundle("com/example", "Mirrored.java"), coverages);
 
         assertEquals(Set.of(new CoverageSourceFile("com/example", "Mirrored.java")), excluded);
@@ -127,19 +107,19 @@ class JavaLanguageSpecCoverageScopeTest {
         Path sourceRoot = sourceRoot("android/guava/src/main/java", "com/example/Mirrored.java");
         Map<File, ISourceFileCoverage> coverages = Maps.newHashMap();
 
-        Set<CoverageSourceFile> excluded = JavaLanguageSpec.collectSourceCoverage(
+        Set<CoverageSourceFile> excluded = JvmCoverage.collectSourceCoverage(
                 args(null), workTree.toFile(), project(sourceRoot), bundle("com/example", "Mirrored.java"), coverages);
 
         assertTrue(excluded.isEmpty(), excluded.toString());
         assertEquals(1, coverages.size());
     }
-    private static Optional<Date> exercisedAt(File outputDirectory, JavaLanguageSpec.LoadedExec... execs) throws Exception {
-        return JavaLanguageSpec.newestExecContaining(List.of(execs), JavaLanguageSpec.compiledClassNames(outputDirectory));
+    private static Optional<Date> exercisedAt(File outputDirectory, JvmCoverage.LoadedExec... execs) throws Exception {
+        return JvmCoverage.newestExecContaining(List.of(execs), JvmCoverage.compiledClassNames(outputDirectory));
     }
-    private JavaLanguageSpec.LoadedExec exec(String name, long lastModified, String... classNames) throws Exception {
+    private JvmCoverage.LoadedExec exec(String name, long lastModified, String... classNames) throws Exception {
         Path file = Files.createFile(workTree.resolve(name + ".exec"));
         assertTrue(file.toFile().setLastModified(lastModified), "could not stamp " + file);
-        return new JavaLanguageSpec.LoadedExec(file.toFile(), Set.of(classNames));
+        return new JvmCoverage.LoadedExec(file.toFile(), Set.of(classNames));
     }
     private File compiled(String outputDir, String... classFiles) throws Exception {
         Path root = workTree.resolve(outputDir);

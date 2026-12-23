@@ -18,7 +18,7 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.gradle.model.ModuleData;
 
 /**
- * The merged exec file must inherit the OLDEST contributing part's timestamp. JavaLanguageSpec.captureJacocoCoverage
+ * The merged exec file must inherit the OLDEST contributing part's timestamp. JvmCoverage.capture
  * aborts when the coverage file predates the project's latest modification, and that guard is the only thing standing
  * between a leftover part from a previous checkout and one commit being scored with another commit's coverage.
  */

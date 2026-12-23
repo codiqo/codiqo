@@ -22,13 +22,13 @@ import io.codiqo.api.ProjectSpec;
  * that owns the layout (surefire's and failsafe's {@code reportsDirectory}, every Gradle {@code Test} task's
  * {@code reports.junitXml}), so nothing here derives a path from the shape of the compiled-output directory.
  */
-class JavaLanguageSpecCoverageTest {
+class JvmCoverageExpectedTest {
     @Test
     void aModuleWithCompiledClassesAndAnExecutedTestReportExpectsCoverage(@TempDir Path dir) throws IOException {
         File classes = compiled(dir, "target/classes");
         File reports = reportsWith(dir, "target/surefire-reports", "TEST-com.example.FooTest.xml");
 
-        assertTrue(JavaLanguageSpec.expectsCoverage(project(classes, reports)));
+        assertTrue(JvmCoverage.expectsCoverage(project(classes, reports)));
     }
     /** a module whose only executed tests belong to a second task or execution still ran tests */
     @Test
@@ -37,7 +37,7 @@ class JavaLanguageSpecCoverageTest {
         File unit = dir(dir, "build/test-results/test");
         File integration = reportsWith(dir, "build/test-results/integrationTest", "TEST-com.example.FooIT.xml");
 
-        assertTrue(JavaLanguageSpec.expectsCoverage(project(classes, unit, integration)));
+        assertTrue(JvmCoverage.expectsCoverage(project(classes, unit, integration)));
     }
     /**
      * modules whose only src/test source is a main()-style helper (dev-server starter, migration generator) compile a
@@ -48,13 +48,13 @@ class JavaLanguageSpecCoverageTest {
         File classes = compiled(dir, "target/classes");
         File reports = dir(dir, "target/surefire-reports");
 
-        assertFalse(JavaLanguageSpec.expectsCoverage(project(classes, reports)));
+        assertFalse(JvmCoverage.expectsCoverage(project(classes, reports)));
     }
     @Test
     void aModuleWhoseBuildReportedNoTestDirectoryAtAllIsNotFlagged(@TempDir Path dir) throws IOException {
         File classes = compiled(dir, "target/classes");
 
-        assertFalse(JavaLanguageSpec.expectsCoverage(project(classes)));
+        assertFalse(JvmCoverage.expectsCoverage(project(classes)));
     }
     /**
      * the directory is named by the build tool and may simply not exist — a module that never ran a test task has no
@@ -64,7 +64,7 @@ class JavaLanguageSpecCoverageTest {
     void aReportedDirectoryThatWasNeverCreatedIsNotEvidence(@TempDir Path dir) throws IOException {
         File classes = compiled(dir, "target/classes");
 
-        assertFalse(JavaLanguageSpec.expectsCoverage(project(classes, dir.resolve("target/surefire-reports").toFile())));
+        assertFalse(JvmCoverage.expectsCoverage(project(classes, dir.resolve("target/surefire-reports").toFile())));
     }
     /** surefire writes plain-text and dump files beside the XML; only an executed test class produces TEST-*.xml */
     @Test
@@ -72,7 +72,7 @@ class JavaLanguageSpecCoverageTest {
         File classes = compiled(dir, "target/classes");
         File reports = reportsWith(dir, "target/surefire-reports", "com.example.FooTest.txt");
 
-        assertFalse(JavaLanguageSpec.expectsCoverage(project(classes, reports)));
+        assertFalse(JvmCoverage.expectsCoverage(project(classes, reports)));
     }
     /**
      * regression: the report location used to be guessed by walking up from target/classes, which for a Maven module
@@ -85,18 +85,18 @@ class JavaLanguageSpecCoverageTest {
         File classes = compiled(dir, "module/target/classes");
         reportsWith(dir, "test-results", "TEST-com.example.StrayTest.xml");
 
-        assertFalse(JavaLanguageSpec.expectsCoverage(project(classes)));
+        assertFalse(JvmCoverage.expectsCoverage(project(classes)));
     }
     @Test
     void aModuleWithoutCompiledClassesIsNotFlagged(@TempDir Path dir) throws IOException {
         File classes = dir(dir, "target/classes");
         File reports = reportsWith(dir, "target/surefire-reports", "TEST-com.example.FooTest.xml");
 
-        assertFalse(JavaLanguageSpec.expectsCoverage(project(classes, reports)));
+        assertFalse(JvmCoverage.expectsCoverage(project(classes, reports)));
     }
     @Test
     void aNonJvmProjectIsNotFlagged() throws IOException {
-        assertFalse(JavaLanguageSpec.expectsCoverage(mock(ProjectSpec.class)));
+        assertFalse(JvmCoverage.expectsCoverage(mock(ProjectSpec.class)));
     }
     private static JvmProjectSpec project(File outputDirectory, File... testReportDirectories) {
         JvmProjectSpec toReturn = mock(JvmProjectSpec.class);

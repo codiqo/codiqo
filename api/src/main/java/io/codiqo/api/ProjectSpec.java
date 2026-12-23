@@ -1,7 +1,6 @@
 package io.codiqo.api;
 
 import java.io.File;
-import java.util.Date;
 import java.util.Optional;
 
 public interface ProjectSpec {
@@ -24,8 +23,4 @@ public interface ProjectSpec {
     default boolean declaresSource(File filePath) {
         return false;
     }
-    Optional<Date> latestModified();
-    void setLatestModified(Date date);
-    Optional<Date> latestSourceModified();
-    void setLatestSourceModified(Date date);
 }

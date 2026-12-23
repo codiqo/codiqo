@@ -31,6 +31,8 @@ public class IndexingSummary {
     private List<DeclaredType> types = Lists.newArrayList();
     @Builder.Default
     private List<TypeReference> references = Lists.newArrayList();
+    @Builder.Default
+    private SourceDates sourceDates = new SourceDates();
     private List<Path> totalFiles;
     private List<Path> skippedFiles;
     private List<Path> ignoredFiles;

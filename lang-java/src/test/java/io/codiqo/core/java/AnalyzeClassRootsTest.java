@@ -50,12 +50,12 @@ class AnalyzeClassRootsTest {
         Files.writeString(notADirectory, "not a class\n", StandardCharsets.UTF_8);
 
         CoverageBuilder builder = new CoverageBuilder();
-        assertEquals(0, JavaLanguageSpec.analyzeClassRoots(
+        assertEquals(0, JvmCoverage.analyzeClassRoots(
                 new Analyzer(new ExecutionDataStore(), builder), notADirectory.toFile()));
     }
     private int analyze() throws Exception {
         CoverageBuilder builder = new CoverageBuilder();
-        return JavaLanguageSpec.analyzeClassRoots(new Analyzer(new ExecutionDataStore(), builder), outputDir.toFile());
+        return JvmCoverage.analyzeClassRoots(new Analyzer(new ExecutionDataStore(), builder), outputDir.toFile());
     }
     private void writeClassTo(Path target) throws Exception {
         Files.createDirectories(target.getParent());
