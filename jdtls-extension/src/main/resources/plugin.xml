@@ -8,5 +8,8 @@
       <delegateCommandHandler class="io.codiqo.jdtls.extension.WorkspaceInitialization">
          <command id="codiqo.workspace.awaitInitialization"/>
       </delegateCommandHandler>
+      <delegateCommandHandler class="io.codiqo.jdtls.extension.DeclarationsByName">
+         <command id="codiqo.declarations.byName"/>
+      </delegateCommandHandler>
    </extension>
 </plugin>

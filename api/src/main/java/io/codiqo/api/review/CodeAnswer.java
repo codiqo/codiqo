@@ -14,7 +14,7 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
  *
  * <p>
  * An answer found {@link #byName} has no such line: the file does not hold the symbol, and its places are the
- * declarations of that name in all the code the build reads.
+ * declarations of that name on the classpath of the file's module.
  */
 public final class CodeAnswer extends ImmutablePair<Integer, List<CodeReference>> {
     /** lines count from 1, so no symbol is found on this one */

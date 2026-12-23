@@ -428,8 +428,8 @@ class JdtCodeNavigationTest {
     /** the lines a definition's excerpt shows above the declaration */
     private static final int DEFINITION_CONTEXT = 3;
     /** what a definition's refusal adds when no type has the name either */
-    private static final String NOT_BY_NAME = ". No type of that name is in the code the build reads either; ask for a member that another type declares,"
-            + " a library's included, as `Type.member`";
+    private static final String NOT_BY_NAME = ". Looked for by its name, no type on the classpath of the file's module has it either;"
+            + " a member is found as `Type.member`";
 
     @TempDir
     static Path root;
@@ -870,19 +870,58 @@ class JdtCodeNavigationTest {
         assertEquals(List.of(SOURCES + "Tally.java:17"), places(navigation.definitions(SOURCES + "Shelf.java", 8, "Tally.label").getPlaces()));
         assertTrue(navigation.definitions(SOURCES + "Orders.java", 4, "java.lang.CharSequence.charAt").getPlaces().getFirst().getExcerpt().contains("char charAt(int"));
     }
-    /** the type's header names what it extends, where the agent then finds an inherited member */
+    /** a type's inherited member is shown where it is declared, so the agent need not walk up the types itself */
     @Test
-    void aMemberTheNamedTypeDoesNotDeclareIsRefusedWithItsHeader() {
+    void anInheritedMemberIsFoundInTheTypeThatDeclaresIt() throws Exception {
+        assertEquals(List.of(SOURCES + "Account.java:11"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Joint.direct").getPlaces()));
+    }
+    @Test
+    void aMemberTheNamedTypeDoesNotHaveIsRefused() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Vault.copy"));
-        assertEquals("`copy` is not declared in com.lib.Vault (vault-1.jar), declared as `public class Vault<K extends Comparable<K>> {`: if it is inherited, ask for it in the"
-                + " type that declares it, as `Type.copy`", err.getMessage());
+        assertTrue(err.getMessage().startsWith("`Vault.copy` is no name the compiler resolves in " + SOURCES + "Orders.java"), err.getMessage());
+        assertTrue(err.getMessage().endsWith(". Looked for by its name, `copy` is written neither in `com.lib.Vault` nor in a type it extends or implements:"
+                + " it does not exist there, or a tool such as Lombok or the compiler generates it"), err.getMessage());
+    }
+    /** what the compiler adds to a type is written nowhere, so the type itself is shown */
+    @Test
+    void aGeneratedMemberIsFoundAtItsType() throws Exception {
+        assertEquals(List.of("public static record Coin(int cents) {"), declaredByName("Coin.cents"));
+        assertEquals(List.of("public static enum Mode {"), declaredByName("Vault.Mode.values"));
     }
     /** a name dozens of types share would take the code of each to answer, so the agent chooses one of them */
     @Test
     void aNameManyTypesShareIsRefusedWithTheirFullNames() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Builder"));
-        assertTrue(err.getMessage().contains(" types are named `Builder`; ask for one by its full name: "), err.getMessage());
-        assertTrue(err.getMessage().contains("com.lib.Vault.Left.Builder"), err.getMessage());
+        assertTrue(err.getMessage().endsWith(" fit that name: write out the full name of the type you mean"), err.getMessage());
+        assertTrue(err.getMessage().contains("`com.lib.Vault.Left.Builder`"), err.getMessage());
+    }
+    /** the file's own import decides which of the types of one name is meant, as it does for the compiler */
+    @Test
+    void aNameTheFileImportsIsTheImportedType() throws Exception {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Safe.java", 9, "List.removeIf").getPlaces();
+        assertEquals(1, found.size(), found.toString());
+        assertTrue(found.getFirst().getPlace().startsWith("java.util.Collection "), found.getFirst().getPlace());
+    }
+    /** java.search.scope is main for the analysis's sake, which must not hide test code from an agent */
+    @Test
+    void aTestTypeIsFoundByItsName() throws Exception {
+        assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:4"), places(navigation.definitions(TEST_SOURCES + "OrdersCheck.java", 5, "OrdersCheck.cancelsOneOrder").getPlaces()));
+        assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:3"), places(navigation.definitions(SOURCES + "Orders.java", 4, "OrdersCheck").getPlaces()));
+    }
+    /**
+     * A nested type has a class file of its own, while its library's source holds every type of the file: jdt.ls outlines
+     * the two differently, and either way the lines shown must be the nested type's own. Which of them it is depends on
+     * whether the library's source jar has been downloaded.
+     */
+    @Test
+    void aNestedTypeOfALibraryWithSourcesIsShownWhereItIsWritten() throws Exception {
+        assertTrue(shownLine("DurationFormatUtils.Token").contains("class Token"), shownLine("DurationFormatUtils.Token"));
+        assertTrue(shownLine("DurationFormatUtils.Token.getCount").contains("int getCount()"), shownLine("DurationFormatUtils.Token.getCount"));
+    }
+    private static String shownLine(String symbol) throws IOException {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Orders.java", 4, symbol).getPlaces();
+        assertEquals(1, found.size(), found.toString());
+        return found.getFirst().getExcerpt().lines().filter(shown -> shown.startsWith(found.getFirst().getLine() + ": ")).findFirst().orElseThrow();
     }
     /** the line each declaration found by its name in the library is given at, as its excerpt shows it */
     private static List<String> declaredByName(String symbol) throws IOException {

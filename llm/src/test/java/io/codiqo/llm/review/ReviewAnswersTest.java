@@ -308,7 +308,7 @@ class ReviewAnswersTest {
         navigating(new FakeNavigation(CodeAnswer.byName(List.of()).getLine(), List.of(new CodeReference("com.lib.AbstractJob (jobs-1.jar)", 12, "", "12: public abstract class AbstractJob {"))));
 
         assertEquals("""
-                a/Refunds.java does not have `AbstractJob`, so it was looked for by its name in the repository and its libraries: 1 declarations.
+                a/Refunds.java does not have `AbstractJob`, so it was looked for by its name on the classpath of that file's module: 1 declarations.
                 com.lib.AbstractJob (jobs-1.jar):12
                 12: public abstract class AbstractJob {""", call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"AbstractJob\"}").getText());
     }
