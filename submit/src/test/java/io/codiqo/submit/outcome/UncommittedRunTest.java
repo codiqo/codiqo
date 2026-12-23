@@ -182,7 +182,7 @@ class UncommittedRunTest {
                     return LocalReviewRun.of(BackgroundReview.start(() -> verdict), List.of(), logFactory);
                 })
                 .languages((_, _) -> new Languages())
-                .projectModel(_ -> { })
+                .dependencies(_ -> List.of())
                 .summary(_ -> { })
                 .output(new OutputSerializer(true, LOGS.getLogger(OutputSerializer.class)))
                 .logFactory(LOGS)

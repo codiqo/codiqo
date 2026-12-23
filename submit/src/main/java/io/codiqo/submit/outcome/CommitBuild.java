@@ -1,6 +1,7 @@
 package io.codiqo.submit.outcome;
 
 import io.codiqo.api.ModuleSet;
+import io.codiqo.submit.ModuleDependencies;
 import io.codiqo.submit.SubmissionContext;
 
 /**
@@ -44,8 +45,8 @@ public interface CommitBuild {
      * which that index leaves out as the full analysis does.
      */
     ModuleSet sourceOnlyModules() throws Exception;
-    /** the build tool's model of the project, its modules and dependencies, into the submission */
-    void populateProjectModel(SubmissionContext ctx);
+    /** what the build tool resolved each module's dependencies to; asked once the build has ended, whether or not it passed */
+    ModuleDependencies dependencies();
     /** the assembled submission of a fully analysed commit, summarised in the build's log before it is sent */
     void printSummary(SubmissionContext ctx);
 }

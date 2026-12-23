@@ -36,6 +36,7 @@ import io.codiqo.core.ClassGraphWrapper;
 import io.codiqo.gradle.model.AnalysisRequest;
 import io.codiqo.gradle.model.ModuleData;
 import io.codiqo.lang.config.FileKinds;
+import io.codiqo.submit.ModuleDependencies;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
@@ -221,8 +222,8 @@ public final class GradleCommitBuild implements CommitBuild {
         return ModuleSet.ofWorkTree(GradleSourceOnlyProjectSpec.forWorkTree(args.getGit().getWorkTree(), request), excludedDirectories);
     }
     @Override
-    public void populateProjectModel(SubmissionContext ctx) {
-        new GradleProjectModelPopulator(logFactory.getLogger(GradleProjectModelPopulator.class)).accept(ctx);
+    public ModuleDependencies dependencies() {
+        return new GradleModuleDependencies();
     }
     /** Gradle's worker prints no summary: its output is the analysis it writes beside the build */
     @Override

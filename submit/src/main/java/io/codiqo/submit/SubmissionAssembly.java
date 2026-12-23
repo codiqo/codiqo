@@ -1,6 +1,7 @@
 package io.codiqo.submit;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.function.Consumer;
 
 import org.apache.commons.lang3.CharUtils;
@@ -13,8 +14,8 @@ import io.codiqo.submit.outcome.CompileFailure;
 import lombok.experimental.UtilityClass;
 
 /**
- * The populator sequence every submission runs, in one place. Each build tool contributes its own project-model
- * populator first and then hands the context here.
+ * The populator sequence every submission runs, in one place. The project model comes first, since the metrics are
+ * computed over its modules; a build tool contributes only what it resolved the modules' dependencies to.
  */
 @UtilityClass
 public class SubmissionAssembly {
@@ -26,11 +27,12 @@ public class SubmissionAssembly {
     public static final String DIFF_ONLY_FALLBACK_MARKER = "[codiqo] source-only degraded index failed";
 
     /** a fully indexed submission: coverage, static analysis and duplication were all captured. */
-    public void full(SubmissionContext ctx) {
-        full(ctx, _ -> { });
+    public void full(SubmissionContext ctx, ModuleDependencies dependencies) {
+        full(ctx, dependencies, _ -> { });
     }
-    /** as {@link #full(SubmissionContext)}, with a hook between the populators and {@link #finish}. */
-    public void full(SubmissionContext ctx, Consumer<SubmissionContext> afterPopulators) {
+    /** as {@link #full(SubmissionContext, ModuleDependencies)}, with a hook between the populators and {@link #finish}. */
+    public void full(SubmissionContext ctx, ModuleDependencies dependencies, Consumer<SubmissionContext> afterPopulators) {
+        new ProjectModelPopulator(dependencies).accept(ctx);
         new CommitModelPopulator().accept(ctx);
         new ModuleLevelMetricsPopulator().accept(ctx);
         new FileAnalysisPopulator().accept(ctx);
@@ -48,7 +50,8 @@ public class SubmissionAssembly {
      * the source-only degraded submission for a failed build. Only the driver-score statistics are populated, so the
      * quality and coverage aggregates stay absent rather than being fabricated as zeros.
      */
-    public void degraded(SubmissionContext ctx) {
+    public void degraded(SubmissionContext ctx, ModuleDependencies dependencies) {
+        new ProjectModelPopulator(dependencies).accept(ctx);
         new CommitModelPopulator().accept(ctx);
         new ModuleLevelMetricsPopulator().accept(ctx);
         new FileAnalysisPopulator().accept(ctx);
@@ -58,8 +61,9 @@ public class SubmissionAssembly {
 
         finish(ctx);
     }
-    /** git diff and commit metadata only: no code units, no coverage, no project-level metrics. */
+    /** git diff and commit metadata only: no modules, so no dependencies, no code units, no coverage, no project-level metrics. */
     public void diffOnly(SubmissionContext ctx) {
+        new ProjectModelPopulator(_ -> List.of()).accept(ctx);
         new CommitModelPopulator().accept(ctx);
         new FileAnalysisPopulator().accept(ctx);
 

@@ -48,7 +48,7 @@ public class TimeMachineBackoff {
     /**
      * reads the picked deploy timestamps from a failed attempt's sidecar dir. parses the properties files
      * directly — codiqo-maven-time-machine is provided-scope, so only its inlined String constants are usable
-     * from the plugin realm at runtime (same pattern as ProjectModelPopulator). a null/absent dir is a
+     * from the plugin realm at runtime (same pattern as MavenModuleDependencies). a null/absent dir is a
      * legitimate state: the fork may have died before resolving anything.
      */
     public static List<Instant> readPickedDeploys(File metaDir) {

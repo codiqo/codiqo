@@ -80,7 +80,7 @@ class RegisteredLanguagePipelineTest {
                 registry.collectAndCapture(index, analysis);
 
                 SubmissionContext ctx = SubmissionContext.create(args, modules, index, analysis, workTree, StubAnalysis.LOGS, "group:artifact", "test", new ClientInfoModel(), List.of());
-                SubmissionAssembly.full(ctx);
+                SubmissionAssembly.full(ctx, _ -> List.of());
                 file = ctx.getSubmissionModel().getFiles().iterator().next();
             }
         }

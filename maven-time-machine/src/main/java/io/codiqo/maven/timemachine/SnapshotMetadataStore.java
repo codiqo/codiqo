@@ -26,7 +26,7 @@ import lombok.experimental.UtilityClass;
  * (one per coordinate) that the parent JVM reads back when building the submission model. Property keys
  * mirror the {@code snapshot.*} keys persisted on the backend.
  *
- * <p>The parent reader ({@code ProjectModelPopulator}) lives in the plugin realm and cannot depend on
+ * <p>The parent reader ({@code MavenModuleDependencies}) lives in the plugin realm and cannot depend on
  * this module at runtime, so each file embeds its coordinate ({@link #KEY_GROUP_ID}, {@link #KEY_ARTIFACT_ID},
  * {@link #KEY_BASE_VERSION})
  * — the reader keys off file content, not the filename.

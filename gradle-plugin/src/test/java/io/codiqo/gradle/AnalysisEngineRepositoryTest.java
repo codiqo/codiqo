@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.Set;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.StoredConfig;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,22 @@ class AnalysisEngineRepositoryTest {
 
             assertEquals(Set.of(ORIGIN), args.getRemoteUrls());
             assertEquals(commit.getName(), args.getCommitId());
+        }
+    }
+    /** the server stores the branch as a new project's default, so a commit analysed on a feature branch must not name its own */
+    @Test
+    void aCommitOnAFeatureBranchNamesTheRepositorysDefaultBranch() throws Exception {
+        try (Git git = Git.init().setInitialBranch("feature").setDirectory(tempDir.toFile()).call()) {
+            RevCommit commit = git.commit().setMessage("start").setAuthor("Author", "author@example.com").setAllowEmpty(true).setSign(false).call();
+            RefUpdate main = git.getRepository().updateRef("refs/remotes/origin/main");
+            main.setNewObjectId(commit);
+            main.update();
+            git.getRepository().updateRef("refs/remotes/origin/HEAD").link("refs/remotes/origin/main");
+
+            RunArgs args = new RunArgs();
+            AnalysisEngine.applyRepository(new AnalysisRequest(), args, git.getRepository());
+
+            assertEquals("main", args.getDefaultBranch());
         }
     }
 }
