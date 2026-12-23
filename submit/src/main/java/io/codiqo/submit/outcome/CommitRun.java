@@ -350,7 +350,7 @@ public final class CommitRun {
                      */
                     .importable(build::importable)
                     .afterStep(step -> Optional.ofNullable(MEMORY_CHECKPOINTS.get(step)).ifPresent(checkpoint -> log.info(MemoryReport.snapshot(checkpoint))))
-                    .projectModel(build::populateProjectModel)
+                    .dependencies(build.dependencies())
                     .summary(build::printSummary)
                     .testRun(testRun)
                     .compilerFindings(Lists.newArrayList(compilerFindings))
@@ -582,8 +582,7 @@ public final class CommitRun {
 
         SubmissionContext toReturn = DefaultLanguageProcessors.sourceOnlyIndex(args, workTree, analysis, logFactory, index -> {
             SubmissionContext ctx = context(workTree, index, analysis);
-            build.populateProjectModel(ctx);
-            SubmissionAssembly.degraded(ctx);
+            SubmissionAssembly.degraded(ctx, build.dependencies());
             return ctx;
         });
         toReturn.getSubmissionModel().setBuildFailure(SubmissionAssembly.buildFailure(failed.getReason(), failed.getCategory(), failed.getDetail(), failed.getCompileFailure()));
@@ -602,7 +601,6 @@ public final class CommitRun {
         ModuleSet none = ModuleSet.of();
         SubmissionContext toReturn = context(none, null, new JGitDeltaAnalyzer(logFactory, args, none).analyze());
 
-        build.populateProjectModel(toReturn);
         SubmissionAssembly.diffOnly(toReturn);
         toReturn.getSubmissionModel().setBuildFailure(SubmissionAssembly.buildFailure(
                 failed.getReason(), failed.getCategory(), SubmissionAssembly.diffOnlyFallbackDetail(failed.getDetail(), fallbackCause), failed.getCompileFailure()));

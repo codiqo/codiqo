@@ -24,6 +24,7 @@ import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitExclusions;
 import io.codiqo.submit.CommitExclusions.Exclusion;
 import io.codiqo.submit.FullAnalysis;
+import io.codiqo.submit.ModuleDependencies;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.WorkingTreeCommit;
@@ -64,7 +65,7 @@ public final class UncommittedRun {
     private final AnalysedProject project;
     private final ReviewStarter reviews;
     private final LanguageStarter languages;
-    private final Consumer<SubmissionContext> projectModel;
+    private final ModuleDependencies dependencies;
     private final Consumer<SubmissionContext> summary;
     private final OutputSerializer output;
     private final LogFactory logFactory;
@@ -126,7 +127,7 @@ public final class UncommittedRun {
                  */
                 .checkedOutBranch(Optional.ofNullable(args.getGit().getBranch()).filter(not(JGit::isDetachedHead)))
                 .afterStep(step -> Optional.ofNullable(MEMORY_CHECKPOINTS.get(step)).ifPresent(checkpoint -> log.info(MemoryReport.snapshot(checkpoint))))
-                .projectModel(projectModel)
+                .dependencies(dependencies)
                 .summary(summary)
                 .output(output)
                 .build()

@@ -41,7 +41,7 @@ public final class FullAnalysis {
     private final LanguageProcessors languages;
     private final LogFactory logFactory;
     private final AnalysedProject project;
-    private final Consumer<SubmissionContext> projectModel;
+    private final ModuleDependencies dependencies;
     private final Consumer<SubmissionContext> summary;
     private final Consumer<SubmissionContext> output;
 
@@ -102,8 +102,7 @@ public final class FullAnalysis {
                 project.getName(),
                 project.getClientInfo(),
                 compilerFindings);
-        projectModel.accept(ctx);
-        SubmissionAssembly.full(ctx, summary);
+        SubmissionAssembly.full(ctx, dependencies, summary);
         testRun.ifPresent(ctx.getSubmissionModel()::setTestRun);
         output.accept(ctx);
         return new Analysed(ctx);

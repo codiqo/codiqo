@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +37,7 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.LanguageProcessors;
+import io.codiqo.api.JvmProjectSpec;
 import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CompilerFinding;
@@ -48,6 +51,7 @@ import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.ClientInfoModel;
 import io.codiqo.client.model.CompileErrorModel;
+import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.TestRunModel;
 import io.codiqo.core.DefaultLanguageProcessors;
@@ -62,6 +66,7 @@ import io.codiqo.submit.InMemoryCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.ProjectHaltedException;
 import io.codiqo.submit.ScriptedLanguages;
+import io.codiqo.submit.ModuleDependencies;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.review.BackgroundReview;
 import io.codiqo.submit.review.LocalReviewRun;
@@ -424,18 +429,23 @@ class CommitRunTest {
         assertTrue(steps.contains("capture"), "analysed in full");
         assertEquals(List.of(List.of(finding(1), finding(2), finding(3))), build.compilerFindings);
     }
-    /** a commit whose tests failed is scored as degraded, with the findings of the compile run that passed */
+    /** a commit whose tests failed is scored as degraded, with the findings of the compile run that passed on its units */
     @Test
     void aCommitWhoseTestsFailedKeepsTheCompileRunsFindings() throws Exception {
-        RunArgs args = args(commit("src/main/java/a/A.java", "class A { int a; }"));
-        build.compile = () -> BuildVerdict.passed(Optional.of(Duration.ofMinutes(1)), List.of(finding(1)));
+        RunArgs args = args(commit("src/main/java/a/A.java", "package a;\n\nclass A {\n    int a() {\n        return 1;\n    }\n}\n"));
+        build.compile = () -> BuildVerdict.passed(Optional.of(Duration.ofMinutes(1)), List.of(finding(5)));
         build.test = () -> new BuildVerdict.Failed("tests failed", AnalysisExcludeCategory.BUILD_FAILURE, "ATest.a:12 expected 1", false, CompileFailure.none());
+        build.sourceOnlyModules = () -> ModuleSet.ofWorkTree(wholeWorkTree(), List.of());
 
         CommitOutcome outcome = run(args, reviewed(succeeded())).run();
 
         assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
         assertEquals("tests failed", submission().getBuildFailure().getReason());
-        assertEquals(List.of(List.of(finding(1))), build.compilerFindings);
+        List<DiagnosticModel> sent = submission().getFiles().iterator().next().getCodeUnits().stream()
+                .flatMap(unit -> unit.getDiagnostics().stream())
+                .filter(diagnostic -> diagnostic.getTool() == DiagnosticModel.ToolEnum.ERRORPRONE)
+                .toList();
+        assertEquals(List.of(finding(5).getMessage()), sent.stream().map(DiagnosticModel::getMessage).toList());
     }
     /** the gate after the delta reads the languages the run loaded, and the excluded commit keeps its diff */
     @Test
@@ -539,6 +549,15 @@ class CommitRunTest {
     private static CompilerFinding finding(int line) {
         return new CompilerFinding("errorprone", "FormatString", "src/main/java/a/A.java", line, "extra format arguments: used 0, provided 2");
     }
+    /** one module that owns every file of the work tree, as both build tools' source-only index has */
+    private JvmProjectSpec wholeWorkTree() {
+        JvmProjectSpec toReturn = mock(JvmProjectSpec.class);
+        when(toReturn.getId()).thenReturn("com.example:app");
+        when(toReturn.getName()).thenReturn("app");
+        when(toReturn.getBaseDirectory()).thenReturn(git.getRepository().getWorkTree());
+        when(toReturn.contains(any())).thenReturn(true);
+        return toReturn;
+    }
     private static CompileErrorModel compileError() {
         return new CompileErrorModel().path("src/main/java/a/A.java").line(1).column(10).message("cannot find symbol");
     }
@@ -554,16 +573,19 @@ class CommitRunTest {
     }
 
     /**
-     * Answers each step with what the test scripted, and records it. It gives no source-only project, as a build that
-     * cannot set one up would not, so a build-failed commit is scored from its diff.
+     * Answers each step with what the test scripted, and records it. Unless a test scripts one, it gives no source-only
+     * project, as a build that cannot set one up would not, so a build-failed commit is scored from its diff.
      */
     private static final class ScriptedBuild implements CommitBuild {
         private final List<String> steps;
         private Callable<BuildVerdict> compile = () -> BuildVerdict.passed(Optional.empty());
         private Callable<BuildVerdict> modules = () -> BuildVerdict.passed(Optional.empty());
         private Callable<BuildVerdict> test = () -> BuildVerdict.passed(Optional.empty());
+        private Callable<ModuleSet> sourceOnlyModules = () -> {
+            throw new IOException("this build sets up no source-only project");
+        };
         private int compiled;
-        /** the compiler findings of each submission context the run assembled */
+        /** the compiler findings of each fully analysed commit's submission context */
         private final List<List<CompilerFinding>> compilerFindings = Lists.newArrayList();
 
         private ScriptedBuild(List<String> steps) {
@@ -603,15 +625,16 @@ class CommitRunTest {
             return new ModuleSet(List.of(), List.of(), classGraph);
         }
         @Override
-        public ModuleSet sourceOnlyModules() throws IOException {
-            throw new IOException("this build sets up no source-only project");
+        public ModuleSet sourceOnlyModules() throws Exception {
+            return sourceOnlyModules.call();
         }
         @Override
-        public void populateProjectModel(SubmissionContext ctx) {
-            compilerFindings.add(ctx.getCompilerFindings());
+        public ModuleDependencies dependencies() {
+            return _ -> List.of();
         }
         @Override
         public void printSummary(SubmissionContext ctx) {
+            compilerFindings.add(ctx.getCompilerFindings());
         }
     }
 

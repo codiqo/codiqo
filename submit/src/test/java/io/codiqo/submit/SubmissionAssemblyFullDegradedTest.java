@@ -77,7 +77,7 @@ class SubmissionAssemblyFullDegradedTest {
     }
     @Test
     void fullPopulatesTheWholeSubmissionIncludingTheConfig() throws Exception {
-        SubmissionAssembly.full(ctx);
+        SubmissionAssembly.full(ctx, _ -> List.of());
 
         assertNotNull(ctx.getSubmissionModel().getCommit(), "commit metadata");
         assertNotNull(ctx.getSubmissionModel().getIndex(), "index summary");
@@ -92,7 +92,7 @@ class SubmissionAssemblyFullDegradedTest {
         analysis.withExcludedCoverageClass(
                 new ExcludedCoverageClass("io.codiqo.Duplicated", CoverageExclusionReason.DUPLICATE_FULLY_QUALIFIED_NAME));
 
-        SubmissionAssembly.full(ctx);
+        SubmissionAssembly.full(ctx, _ -> List.of());
 
         assertEquals(1, ctx.getSubmissionModel().getExcludedCoverageClasses().size());
         assertEquals("io.codiqo.Duplicated",
@@ -103,7 +103,7 @@ class SubmissionAssemblyFullDegradedTest {
     void theHookSeesTheDriverMetrics() throws Exception {
         AtomicReference<Object> seen = new AtomicReference<>();
 
-        SubmissionAssembly.full(ctx, c -> seen.set(c.getSubmissionModel().getProjectMetrics()));
+        SubmissionAssembly.full(ctx, _ -> List.of(), c -> seen.set(c.getSubmissionModel().getProjectMetrics()));
 
         assertNotNull(seen.get(), "the hook must run, and must run after the metrics exist");
     }
@@ -112,7 +112,7 @@ class SubmissionAssemblyFullDegradedTest {
     void fullCarriesTheVersionOfTheLanguageServerThatActuallyRan() throws Exception {
         args.setJdtlsArchiveName("jdt-language-server-1.61.0-202609081200.tar.gz");
 
-        SubmissionAssembly.full(ctx);
+        SubmissionAssembly.full(ctx, _ -> List.of());
 
         assertEquals("1.61.0", ctx.getSubmissionModel().getScoringConfig().getJdtlsVersion());
     }
@@ -122,14 +122,14 @@ class SubmissionAssemblyFullDegradedTest {
      */
     @Test
     void degradedReportsNoLanguageServerVersionAndNeverResolvesOne() throws Exception {
-        SubmissionAssembly.degraded(ctx);
+        SubmissionAssembly.degraded(ctx, _ -> List.of());
 
         assertNull(ctx.getSubmissionModel().getScoringConfig().getJdtlsVersion(),
                 "an unresolved language server must be reported as absent, not fetched to fill the field");
     }
     @Test
     void degradedLeavesTheUnmeasuredAggregatesAbsentRatherThanZero() throws Exception {
-        SubmissionAssembly.degraded(ctx);
+        SubmissionAssembly.degraded(ctx, _ -> List.of());
 
         assertNotNull(ctx.getSubmissionModel().getProjectMetrics(), "driver statistics are still derived");
         assertEquals(120, ctx.getSubmissionModel().getProjectMetrics().getTotalStatements());

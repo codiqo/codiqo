@@ -57,7 +57,7 @@ class FullAnalysisTest {
                     .logFactory(StubAnalysis.LOGS)
                     .project(new AnalysedProject("com.example:app", "app", new ClientInfoModel()))
                     .checkedOutBranch(Optional.of("main"))
-                    .projectModel(_ -> { })
+                    .dependencies(_ -> List.of())
                     .summary(_ -> { })
                     .output(new OutputSerializer(true, StubAnalysis.LOGS.getLogger(OutputSerializer.class)))
                     .build()

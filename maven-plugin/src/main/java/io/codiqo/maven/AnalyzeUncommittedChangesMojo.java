@@ -21,7 +21,7 @@ import io.codiqo.core.DefaultLanguageProcessors;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenLogFactory;
 import io.codiqo.maven.logging.MavenMessageReporter;
-import io.codiqo.maven.populator.ProjectModelPopulator;
+import io.codiqo.maven.populator.MavenModuleDependencies;
 import io.codiqo.maven.populator.SubmissionSummaryPrinter;
 import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.HttpCodiqoServer;
@@ -130,7 +130,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
                 .project(new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()))
                 .reviews(ReviewStarter.UNCOMMITTED)
                 .languages(this::startLanguages)
-                .projectModel(new ProjectModelPopulator(getLog(), Optional.empty()))
+                .dependencies(new MavenModuleDependencies(Optional.empty()))
                 .summary(new SubmissionSummaryPrinter(getLog()))
                 .output(new OutputSerializer(preferYaml, logFactory.getLogger(OutputSerializer.class)))
                 .logFactory(logFactory)

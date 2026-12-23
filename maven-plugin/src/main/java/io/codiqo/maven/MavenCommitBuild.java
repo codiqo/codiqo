@@ -36,8 +36,9 @@ import com.google.common.collect.Lists;
 import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
-import io.codiqo.maven.populator.ProjectModelPopulator;
+import io.codiqo.maven.populator.MavenModuleDependencies;
 import io.codiqo.maven.populator.SubmissionSummaryPrinter;
+import io.codiqo.submit.ModuleDependencies;
 import io.codiqo.submit.SubmissionContext;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
@@ -123,7 +124,6 @@ public final class MavenCommitBuild implements CommitBuild {
 
         StopWatch stopWatch = StopWatch.createStarted();
         StoredConfig originalConfig = args.getGit().getConfig();
-        JGit.currentBranchOrDefault(args.getGit()).ifPresent(args::setDefaultBranch);
 
         Repository original = args.getGit();
         String sourceUri = original.getDirectory().toURI().toString();
@@ -328,8 +328,8 @@ public final class MavenCommitBuild implements CommitBuild {
         return ModuleSet.ofWorkTree(SourceOnlyProjectSpec.forWorkTree(args.getGit().getWorkTree(), project), excludedDirectories);
     }
     @Override
-    public void populateProjectModel(SubmissionContext ctx) {
-        new ProjectModelPopulator(log, fork.snapshotPin().map(MavenFork.SnapshotPin::getMetadataDirectory)).accept(ctx);
+    public ModuleDependencies dependencies() {
+        return new MavenModuleDependencies(fork.snapshotPin().map(MavenFork.SnapshotPin::getMetadataDirectory));
     }
     @Override
     public void printSummary(SubmissionContext ctx) {

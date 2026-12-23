@@ -17,7 +17,7 @@ import io.codiqo.maven.timemachine.SnapshotMetadataStore;
 import io.codiqo.maven.timemachine.SnapshotMetadataStore.SnapshotResolution;
 
 /** the time machine writes the sidecar inside the forked build and the plugin reads it back: both sides of one file format */
-class ProjectModelPopulatorSnapshotMetadataTest {
+class MavenModuleDependenciesSnapshotMetadataTest {
     @TempDir
     private File metaDir;
 
@@ -29,7 +29,7 @@ class ProjectModelPopulatorSnapshotMetadataTest {
                 .targetTimestamp(Instant.parse("2024-01-05T15:00:00Z"))
                 .build());
 
-        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = ProjectModelPopulator.loadSnapshotMetadata(metaDir);
+        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = MavenModuleDependencies.loadSnapshotMetadata(metaDir);
 
         assertEquals(1, loaded.size());
         SnapshotMetadataModel model = loaded.get(Triple.of("com.example", "billing", "1.0-SNAPSHOT"));
@@ -45,7 +45,7 @@ class ProjectModelPopulatorSnapshotMetadataTest {
                 .repositoryUrl("https://deployer:secret@repo.example/snapshots")
                 .build());
 
-        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = ProjectModelPopulator.loadSnapshotMetadata(metaDir);
+        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = MavenModuleDependencies.loadSnapshotMetadata(metaDir);
 
         assertEquals(URI.create("https://repo.example/snapshots"), loaded.get(Triple.of("com.example", "billing", "1.0-SNAPSHOT")).getRepositoryUrl());
     }
@@ -60,7 +60,7 @@ class ProjectModelPopulatorSnapshotMetadataTest {
         SnapshotMetadataStore.write(metaDir, "com.example", "a:b", "1.0-SNAPSHOT", resolution);
         SnapshotMetadataStore.write(metaDir, "com.example:a", "b", "1.0-SNAPSHOT", resolution);
 
-        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = ProjectModelPopulator.loadSnapshotMetadata(metaDir);
+        Map<Triple<String, String, String>, SnapshotMetadataModel> loaded = MavenModuleDependencies.loadSnapshotMetadata(metaDir);
 
         assertTrue(loaded.containsKey(Triple.of("com.example", "a:b", "1.0-SNAPSHOT")));
         assertTrue(loaded.containsKey(Triple.of("com.example:a", "b", "1.0-SNAPSHOT")));

@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import io.codiqo.client.model.ModuleDependencyUsageModel;
 
-class ProjectModelPopulatorUsageTest {
+class MavenModuleDependenciesUsageTest {
     private static final String MODULE = "com.example:ledger:jar:1.0";
 
     @Test
@@ -22,7 +22,7 @@ class ProjectModelPopulatorUsageTest {
         Artifact guava = artifact("com.google.guava", "guava", "33.0", Artifact.SCOPE_COMPILE);
         guava.setDependencyTrail(List.of(MODULE, guava.getId()));
 
-        ModuleDependencyUsageModel usage = ProjectModelPopulator.usage(guava);
+        ModuleDependencyUsageModel usage = MavenModuleDependencies.usage(guava);
 
         assertEquals(guava.getId(), usage.getId());
         assertEquals(Artifact.SCOPE_COMPILE, usage.getScope());
@@ -35,7 +35,7 @@ class ProjectModelPopulatorUsageTest {
         failureAccess.setDependencyTrail(List.of(MODULE, "com.google.guava:guava:jar:33.0", failureAccess.getId()));
         failureAccess.setOptional(true);
 
-        ModuleDependencyUsageModel usage = ProjectModelPopulator.usage(failureAccess);
+        ModuleDependencyUsageModel usage = MavenModuleDependencies.usage(failureAccess);
 
         assertTrue(usage.getTransitive());
         assertEquals(Artifact.SCOPE_TEST, usage.getScope());
@@ -43,7 +43,7 @@ class ProjectModelPopulatorUsageTest {
     }
     @Test
     void anArtifactWithoutATrailLeavesTransitiveUnsaid() {
-        ModuleDependencyUsageModel usage = ProjectModelPopulator.usage(artifact("com.example", "billing-api", "1.1", null));
+        ModuleDependencyUsageModel usage = MavenModuleDependencies.usage(artifact("com.example", "billing-api", "1.1", null));
 
         assertNull(usage.getTransitive());
         assertNull(usage.getScope());

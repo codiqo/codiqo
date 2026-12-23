@@ -111,14 +111,14 @@ public class AnalysisEngine {
         return toReturn;
     }
     /**
-     * What the analysed repository says about the commit: its branch, the commit and the repository's URLs, which the
+     * What the analysed repository says about the commit: the repository's default branch, the commit and the repository's URLs, which the
      * project model sends so the server can tie the submission to its repository. Without them every Gradle submission
      * went without repository URLs, which a Maven run of the same commit carries.
      */
     @VisibleForTesting
     public static void applyRepository(AnalysisRequest request, RunArgs args, Repository git) throws Exception {
         args.setGit(git);
-        JGit.currentBranchOrDefault(git).ifPresent(args::setDefaultBranch);
+        JGit.detectDefaultBranch(git).ifPresent(args::setDefaultBranch);
         args.setCommitId(resolveCommitId(request, git));
         args.setHotspotsCommitId(JGit.resolveCommit(git, Optional.ofNullable(args.getHotspotsCommitId()).orElse(Constants.HEAD)));
         args.setRemoteUrls(JGit.detectRemoteUrls(git));

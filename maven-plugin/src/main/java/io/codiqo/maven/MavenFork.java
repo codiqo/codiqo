@@ -403,7 +403,7 @@ public final class MavenFork implements AutoCloseable {
         } else {
             /**
              * a non-time-machine attempt may follow a failed time-machine attempt; drop the failed attempt's
-             * sidecar dir so ProjectModelPopulator never attaches its metadata to this build's submission, and
+             * sidecar dir so MavenModuleDependencies never attaches its metadata to this build's submission, and
              * build into the session's own local repository instead of the private one, so the fallback resolves LATEST
              * from the shared one; no snapshot is pinned here, so the JDT import stays online against that repository.
              * The private repository itself is left on disk: its seeded releases are immutable and the next commit
