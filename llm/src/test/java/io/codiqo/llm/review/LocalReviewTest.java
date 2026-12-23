@@ -457,7 +457,9 @@ class LocalReviewTest {
                     throw new IOException("opencode is gone");
                 });
 
-        assertEquals("opencode is gone", assertInstanceOf(ReviewVerdict.CodiqoFailure.class, verdict).getError().getMessage());
+        Throwable error = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, verdict).getError();
+        assertEquals("opencode is gone", error.getMessage());
+        assertEquals(1, error.getSuppressed().length, "the other batch's failure is kept with it");
     }
     private ReviewVerdict triageTogether(ScriptedAgents.Step first, ScriptedAgents.Step second) {
         RunArgs args = args();

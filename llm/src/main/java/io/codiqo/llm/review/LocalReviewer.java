@@ -387,6 +387,10 @@ public class LocalReviewer {
         if (CollectionUtils.isNotEmpty(thrown)) {
             Throwable first = thrown.iterator().next();
             thrown.stream().skip(1).forEach(first::addSuppressed);
+            failures.stream()
+                    .filter(ReviewVerdict.Failed.class::isInstance)
+                    .map(ReviewVerdict.Failed.class::cast)
+                    .forEach(failed -> first.addSuppressed(failed.getError()));
             Throwables.throwIfInstanceOf(first, IOException.class);
             Throwables.throwIfUnchecked(first);
             throw new IOException("a triage turn failed", first);
