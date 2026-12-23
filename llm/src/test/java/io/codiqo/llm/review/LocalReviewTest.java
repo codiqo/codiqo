@@ -15,6 +15,8 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.AfterEach;
@@ -376,6 +378,47 @@ class LocalReviewTest {
         assertTrue(unanswered.getReason().endsWith("was cut off before it called scripted_submit_labels, so it gave no answer; the LLM provider answered 503 once during the review"),
                 unanswered.getReason());
     }
+    /**
+     * More findings than one triage turn takes are judged in several, each in a fork of its own that is asked about its
+     * batch alone, and the review ends with every verdict and every fork's usage, in the findings' order.
+     */
+    @Test
+    void manyFindingsAreTriagedInBatches() throws Exception {
+        List<StaticFinding> findings = List.of(finding(1), finding(2), finding(3));
+        ScriptedAgents agents = new ScriptedAgents(
+                coordinator(1),
+                turn -> answered(turn, AnswerTool.TRIAGE, verdicts(1, 2)),
+                turn -> answered(turn, AnswerTool.TRIAGE, verdicts(3)));
+
+        ReviewVerdict.Succeeded succeeded = assertInstanceOf(ReviewVerdict.Succeeded.class, triageInPairs(agents, findings));
+
+        FindingTriage triage = succeeded.getOutcome().getTriage().orElseThrow();
+        assertEquals(List.of(1, 2, 3), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList());
+        assertEquals(findings, triage.getFindings());
+        assertEquals(2, triage.getUsages().stream().map(SessionUsage::getSessionId).distinct().count(), "each batch has a session of its own");
+        assertEquals(2, triage.getAnswers().size());
+        assertTrue(agents.prompts.get(1).contains(finding(2).getMessage()), agents.prompts.get(1));
+        assertFalse(agents.prompts.get(1).contains(finding(3).getMessage()), agents.prompts.get(1));
+        assertEquals(4, sessionsTraced().size(), "the coordinator, its reviewer and both triage forks");
+        agents.assertEveryStepRan();
+    }
+    /** a batch without its verdicts leaves findings unjudged, so the review fails and asks for no further batch */
+    @Test
+    void aBatchThatFailsFailsTheReview() throws Exception {
+        ScriptedAgents agents = new ScriptedAgents(
+                coordinator(1),
+                turn -> answered(turn, AnswerTool.TRIAGE, verdicts(1, 2)),
+                _ -> TurnEnd.Ending.STOPPED_ON_ITS_OWN);
+
+        assertInstanceOf(ReviewVerdict.CommitFailure.class, triageInPairs(agents, List.of(finding(1), finding(2), finding(3), finding(4), finding(5))));
+
+        assertEquals(3, agents.prompts.size(), "the review and two of the three batches");
+    }
+    private ReviewVerdict triageInPairs(ScriptedAgents agents, List<StaticFinding> findings) {
+        RunArgs args = args();
+        args.setReviewTriageBatch(2);
+        return reviewer(args, agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> findings));
+    }
     private ReviewVerdict review(ScriptedAgents agents) {
         return reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.of(() -> List.of(UNIT)), Optional.of(() -> List.of(FINDING)));
     }
@@ -392,6 +435,14 @@ class LocalReviewTest {
         File[] written = traces.toFile().listFiles();
         assertEquals(1, written.length);
         return mapper.readTree(written[0]).path("sessions").valueStream().toList();
+    }
+    private static StaticFinding finding(int line) {
+        return new StaticFinding("pmd", "GodClass", "warning", "a/Service.java", line, "possible God Class number " + line);
+    }
+    private static String verdicts(Integer... lines) {
+        return Stream.of(lines)
+                .map(line -> "{\"tool\":\"pmd\",\"rule\":\"GodClass\",\"file\":\"a/Service.java\",\"line\":" + line + ",\"verdict\":\"harmless\",\"reason\":\"one small class\"}")
+                .collect(Collectors.joining(",", "{\"verdicts\":[", "]}"));
     }
     /** a coordinator that starts the given number of reviewers, each of which reviews its area, and then answers */
     private static ScriptedAgents.Step coordinator(int reviewers) {

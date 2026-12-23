@@ -44,8 +44,6 @@ import lombok.Value;
  */
 public class LocalReviewer {
     private static final int SHORT_SHA = 8;
-    /** the follow-up turns after the build, the labelling and the triage, each in a fork of the coordinator */
-    private static final int FOLLOW_UPS = 2;
     private final RunArgs args;
     private final ReviewEndpoint endpoint;
     private final List<PreviousFinding> previousFindings;
@@ -305,6 +303,11 @@ public class LocalReviewer {
         }
         return new ReviewVerdict.Succeeded(new ReviewOutcome(reviewed.getReview(), Optional.of(labels), reviewed.getTriage()));
     }
+    /**
+     * Triages the findings {@link RunArgs#getReviewTriageBatch()} at a time, each batch in a fork of its own: a session
+     * gives one answer, and a fork starts from the coordinator's context without the earlier batches' verdicts. A batch
+     * that fails fails the review, as a single triage turn does.
+     */
     private ReviewVerdict triage(
             ReviewSessions sessions,
             ReviewAnswers answers,
@@ -318,22 +321,25 @@ public class LocalReviewer {
             return new ReviewVerdict.Succeeded(reviewed);
         }
 
-        FindingTriage triage;
+        FindingTriage triage = new FindingTriage();
+        triage.setVerdicts(Lists.newArrayList());
+        triage.setFindings(findings);
         try (ProgressStage stage = ProgressStage.start(args, "triage")) {
-            String forkId = sessions.fork(sessionId);
-            forkIds.add(forkId);
-            log.info("triaging %d static-analysis findings in session %s, a fork of %s", findings.size(), forkId, sessionId);
-            answers.expect(forkId, new TriageAnswerKind(findings));
-            Optional<ReviewVerdict> failed = ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.triagePrompt(args, findings, previousFindings), AnswerTool.TRIAGE);
-            if (failed.isPresent()) {
-                return failed.get();
-            }
-            ForkAnswer<FindingTriage> answer = forkAnswer(sessions, answers, forkId, FindingTriage.class);
+            for (List<StaticFinding> batch : Lists.partition(findings, args.getReviewTriageBatch())) {
+                String forkId = sessions.fork(sessionId);
+                forkIds.add(forkId);
+                log.info("triaging %d of %d static-analysis findings in session %s, a fork of %s", batch.size(), findings.size(), forkId, sessionId);
+                answers.expect(forkId, new TriageAnswerKind(batch));
+                Optional<ReviewVerdict> failed = ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.triagePrompt(args, batch, previousFindings), AnswerTool.TRIAGE);
+                if (failed.isPresent()) {
+                    return failed.get();
+                }
+                ForkAnswer<FindingTriage> answer = forkAnswer(sessions, answers, forkId, FindingTriage.class);
 
-            triage = answer.getParsed();
-            triage.setAnswer(answer.getAnswer());
-            triage.setUsage(answer.getUsage());
-            triage.setFindings(findings);
+                triage.getVerdicts().addAll(answer.getParsed().getVerdicts());
+                triage.getAnswers().add(answer.getAnswer());
+                triage.getUsages().add(answer.getUsage());
+            }
             stage.detail(String.format("%d verdicts on %d findings", triage.getVerdicts().size(), findings.size()));
             stage.succeeded();
         }
@@ -404,12 +410,15 @@ public class LocalReviewer {
     }
     /**
      * The longest a review can legitimately take, for a caller that waits for it: the startup, then the coordinator's
-     * review and each follow-up after the build, every one a {@link ReviewSessions#awaitTurn} bounded on its own by
-     * {@link RunArgs#getReviewTimeout()}. A caller that allowed only one review timeout failed the build while every turn
+     * review, the labelling and one triage turn per batch of findings, every one a {@link ReviewSessions#awaitTurn}
+     * bounded on its own by {@link RunArgs#getReviewTimeout()}. A caller that allowed only one review timeout failed the build while every turn
      * was still inside its own limit, for example a 28-minute review followed by a 6-minute triage.
+     *
+     * @param findings how many static-analysis findings the review is asked to triage
      */
-    public static Duration longestReview(RunArgs args) {
-        return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(1 + FOLLOW_UPS));
+    public static Duration longestReview(RunArgs args, int findings) {
+        int triageTurns = Math.ceilDiv(findings, args.getReviewTriageBatch());
+        return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(2L + triageTurns));
     }
     /**
      * The reviews with bugs submitted after the coordinator's answer, which the answer, the one carrier of the review's

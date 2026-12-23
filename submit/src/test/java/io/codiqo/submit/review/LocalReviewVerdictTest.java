@@ -61,7 +61,7 @@ class LocalReviewVerdictTest {
         }), List.of(), LOGS)) {
             ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx));
 
-            assertEquals("local review did not finish within PT0.04S", failed.getError().getMessage());
+            assertEquals("local review did not finish within PT0.03S", failed.getError().getMessage());
             assertEquals(null, failed.getError().getCause(), "a halt's reason is the root cause's, which the timeout would leave blank");
         } finally {
             release.countDown();

@@ -728,6 +728,15 @@ public class RunArgs {
     private transient int reviewMaxNotChecked = 12;
 
     /**
+     * Local review: the static-analysis findings one triage turn judges; a commit with more is triaged in several turns.
+     * A verdict repeats its finding's tool, rule, file and line and gives a reason, by estimate 100 to 200 tokens, and
+     * one step's output, reasoning included, ends at {@link #reviewOutputLimit}. A commit that brought in generated code
+     * had hundreds of findings, and the one turn asked to judge them all left findings without a verdict until its
+     * answer was refused for good, which excluded the commit. At 50 the verdicts take about a third of that limit.
+     */
+    private transient int reviewTriageBatch = 50;
+
+    /**
      * Local review: the calls an agent may make of its answer tool before its answer counts as refused. Every answer is
      * a tool call whose arguments are checked as it is made, and a refused call tells the agent what to correct within
      * the same turn; without a limit, an agent that keeps sending the same wrong answer would spend its steps on it until

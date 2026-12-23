@@ -418,7 +418,7 @@ class LocalReviewModelsTest {
         FindingTriage triage = new FindingTriage();
         triage.setFindings(List.of());
         triage.setVerdicts(List.of());
-        triage.setUsage(new SessionUsage("ses_4", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 6, 700, 1, 0));
+        triage.setUsages(List.of(new SessionUsage("ses_4", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 6, 700, 1, 0)));
 
         LocalReviewModel model = LocalReviewModels.toModel(review, Optional.of(labels), Optional.of(triage));
 

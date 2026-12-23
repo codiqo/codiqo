@@ -1896,6 +1896,11 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `codemode: false`, as the review's does (checked on 2.1.1 and 2.1.2). The review waits until OpenCode lists the server
   as connected (`OpenCodeClient.awaitMcpConnected`, `GET /api/mcp`) before it starts, so a server OpenCode cannot reach
   costs nothing. The shared `answer-rules` are part of every answered prompt, the labelling and triage turns' included.
+- **The triage judges `RunArgs.reviewTriageBatch` (50) findings per turn, each batch in a fork of its own**, since a
+  session gives one answer and one step's output ends at `reviewOutputLimit`: the one turn asked to judge the hundreds
+  of findings of a commit that brought in generated code left findings without a verdict and excluded the commit.
+  `FindingTriage` collects the batches' verdicts, usages and answers; a batch that fails fails the review, and
+  `LocalReviewer.longestReview` counts one review timeout per batch.
 - **A review lasts until every reviewer has reported, in the foreground or the background.** OpenCode 2.3 runs every
   subagent in the background (its tool has no `background` input any more): the call returns at once and tells the
   model to end its response, and each reviewer's report, put in the coordinator's inbox, wakes it for a new run. Its
