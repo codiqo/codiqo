@@ -37,7 +37,6 @@ import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Sets;
 
-import io.codiqo.api.ClassGraphSpec;
 import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
@@ -146,7 +145,7 @@ public class MavenProjects {
                 });
 
         StopWatch stopWatch = StopWatch.createStarted();
-        ClassGraphSpec graphSpec = ClassGraphWrapper.scan(jars);
+        ClassGraphWrapper graphSpec = ClassGraphWrapper.scan(jars);
         modules.forEach(spec -> {
             if (spec instanceof MavenProjectWrapper wrapper) {
                 wrapper.setScan(graphSpec);
@@ -154,7 +153,7 @@ public class MavenProjects {
         });
 
         stopWatch.stop();
-        log.info(String.format(Locale.ROOT, "configured maven projects in %s, classgraph classes: %d", stopWatch, graphSpec.getAllClasses().size()));
+        log.info(String.format(Locale.ROOT, "configured maven projects in %s, classgraph classes: %d", stopWatch, graphSpec.classCount()));
         return new ModuleSet(modules, excludedDirectories, graphSpec);
     }
     /**
