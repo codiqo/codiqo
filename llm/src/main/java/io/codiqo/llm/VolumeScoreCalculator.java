@@ -39,17 +39,10 @@ public class VolumeScoreCalculator {
 
     private final RunArgs args;
 
-    public PreComputedScores calculate(
-            LlmScoringRequest request,
-            long projectTotalStatements,
-            int projectTotalMethods,
-            int methodCapQuantileProd,
-            int methodCapQuantileTest,
-            int constructorCapQuantileProd,
-            int constructorCapQuantileTest) {
+    public PreComputedScores calculate(LlmScoringRequest request) {
         ChangeSummary changeSummary = request.getChangeSummary();
         double testMult = args.getTestCodeScoreMultiplier();
-        double sizeFactor = Math.cbrt(projectTotalStatements) / args.getSizeFactorDivisor();
+        double sizeFactor = Math.cbrt(request.getProjectTotalStatements()) / args.getSizeFactorDivisor();
         /**
          * saturating base+scale form: bases are the asymptotes and may sit below 1.0, so either
          * operation can be discounted rather than only premium-priced. modify grows with project
@@ -67,10 +60,10 @@ public class VolumeScoreCalculator {
                 request.getMethodScalerTest(),
                 request.getConstructorScalerProd(),
                 request.getConstructorScalerTest(),
-                methodCapQuantileProd,
-                methodCapQuantileTest,
-                constructorCapQuantileProd,
-                constructorCapQuantileTest,
+                request.getMethodCapQuantileProd(),
+                request.getMethodCapQuantileTest(),
+                request.getConstructorCapQuantileProd(),
+                request.getConstructorCapQuantileTest(),
                 addMult,
                 modifyMult,
                 testMult,
@@ -89,7 +82,7 @@ public class VolumeScoreCalculator {
         }
         initialEfforts.addAll(calculateDeletionOnlyFileEfforts(request.getFileChanges(), scoredCodeFiles,
                 request.getMethodScalerProd(), request.getMethodScalerTest(), modifyMult, testMult, args.getDeleteRewardWeight(), degraded,
-                methodCapQuantileProd, methodCapQuantileTest, args.getDeleteRewardMaxQuantileUnits()));
+                request.getMethodCapQuantileProd(), request.getMethodCapQuantileTest(), args.getDeleteRewardMaxQuantileUnits()));
 
         double totalEffortRaw = initialEfforts.stream().mapToDouble(CodeBlockEffort::getEffort).sum();
         double totalBaseline = initialEfforts.stream().mapToDouble(CodeBlockEffort::getBucketBaseline).sum();
@@ -123,12 +116,12 @@ public class VolumeScoreCalculator {
         StaticAnalysisPreComputed sa = calculateStaticAnalysisPenalty(request);
 
         return PreComputedScores.builder()
-                .projectTotalStatements(projectTotalStatements)
-                .projectTotalMethods(projectTotalMethods)
-                .methodCapQuantileProd(methodCapQuantileProd)
-                .methodCapQuantileTest(methodCapQuantileTest)
-                .constructorCapQuantileProd(constructorCapQuantileProd)
-                .constructorCapQuantileTest(constructorCapQuantileTest)
+                .projectTotalStatements(request.getProjectTotalStatements())
+                .projectTotalMethods(request.getProjectTotalMethods())
+                .methodCapQuantileProd(request.getMethodCapQuantileProd())
+                .methodCapQuantileTest(request.getMethodCapQuantileTest())
+                .constructorCapQuantileProd(request.getConstructorCapQuantileProd())
+                .constructorCapQuantileTest(request.getConstructorCapQuantileTest())
                 .sizeFactor(Precision.round(sizeFactor, RunArgs.SCORE_PRECISION))
                 .modifyMult(Precision.round(modifyMult, RunArgs.SCORE_PRECISION))
                 .addMult(Precision.round(addMult, RunArgs.SCORE_PRECISION))

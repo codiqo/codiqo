@@ -8,9 +8,11 @@ import java.util.stream.Collectors;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
+import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.llm.FinalScoreCalculator;
 import io.codiqo.llm.LocalAssessment;
 import io.codiqo.llm.PromptBuilder.PromptContext;
+import io.codiqo.llm.SubmissionToRequestMapper;
 import io.codiqo.llm.VolumeScoreCalculator;
 import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
 import io.codiqo.llm.schema.LlmScoringRequest;
@@ -29,28 +31,44 @@ public class LocalAssessmentScorer {
     /** the model name an analysis scored this way records */
     public static final String MODEL = "local-assessment";
 
+    private final SubmissionToRequestMapper requestMapper;
     private final VolumeScoreCalculator volumeCalculator;
     private final FinalScoreCalculator finalScoreCalculator;
     private final Log log;
 
     public LocalAssessmentScorer(RunArgs args, Log log) {
         this.log = Objects.requireNonNull(log);
+        this.requestMapper = new SubmissionToRequestMapper(args);
         this.volumeCalculator = new VolumeScoreCalculator(args);
         this.finalScoreCalculator = new FinalScoreCalculator(args, log);
     }
     /**
-     * @param reviewBugs the local review's bugs, stored with the submission and therefore left off the response; they
-     *                   decide the architecture quality factor
+     * The size of the project the commit belongs to is read from the submission's project metrics. A submission without
+     * them is scored as one of a project of size zero, with no size cap.
+     *
+     * @param localAssessment the review's judgment, given beside the submission because the server stores it apart: the
+     *                        submission it rebuilds to score a commit again carries no local review
+     * @param reviewBugs      the local review's bugs, stored with the submission and therefore left off the response;
+     *                        they decide the architecture quality factor
+     */
+    public Result score(AnalysisSubmissionModel submission, LlmScoringResponse localAssessment, LlmScoringResponse.Bugs reviewBugs) {
+        return score(requestMapper.apply(submission), localAssessment, reviewBugs);
+    }
+    /**
+     * The entry the server calls until it passes the submission itself. It compiles against the published engine, so
+     * this one can only go once a server without the call is released.
      */
     public Result score(LlmScoringRequest request, PromptContext context, LlmScoringResponse localAssessment, LlmScoringResponse.Bugs reviewBugs) {
-        PreComputedScores preComputedScores = volumeCalculator.calculate(
-                request,
-                context.getProjectTotalStatements(),
-                context.getProjectTotalMethods(),
-                context.getMethodCapQuantileProd(),
-                context.getMethodCapQuantileTest(),
-                context.getConstructorCapQuantileProd(),
-                context.getConstructorCapQuantileTest());
+        request.setProjectTotalStatements(context.getProjectTotalStatements());
+        request.setProjectTotalMethods(context.getProjectTotalMethods());
+        request.setMethodCapQuantileProd(context.getMethodCapQuantileProd());
+        request.setMethodCapQuantileTest(context.getMethodCapQuantileTest());
+        request.setConstructorCapQuantileProd(context.getConstructorCapQuantileProd());
+        request.setConstructorCapQuantileTest(context.getConstructorCapQuantileTest());
+        return score(request, localAssessment, reviewBugs);
+    }
+    private Result score(LlmScoringRequest request, LlmScoringResponse localAssessment, LlmScoringResponse.Bugs reviewBugs) {
+        PreComputedScores preComputedScores = volumeCalculator.calculate(request);
 
         LlmScoringResponse response = new LlmScoringResponse();
         LocalAssessment.overlay(response, localAssessment);

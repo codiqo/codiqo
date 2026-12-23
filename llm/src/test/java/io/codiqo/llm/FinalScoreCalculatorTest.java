@@ -185,8 +185,10 @@ class FinalScoreCalculatorTest {
                 .changeSummary(ChangeSummary.builder().totalFilesChanged(1).build())
                 .codeBlockChanges(List.of())
                 .fileChanges(List.of(pom))
+                .projectTotalStatements(1000)
+                .projectTotalMethods(100)
                 .build();
-        PreComputedScores preComputed = new VolumeScoreCalculator(args).calculate(request, 1000, 100, 0, 0, 0, 0);
+        PreComputedScores preComputed = new VolumeScoreCalculator(args).calculate(request);
 
         LlmScoringResponse.VolumeScore vs = volumeOf(preComputed, request);
 

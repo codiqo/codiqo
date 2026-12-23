@@ -119,8 +119,9 @@ class LlmJsonRoundTripTest {
 
         assertWritten(request, prompt, "$");
         assertNoTupleShapes(prompt, "$");
-        for (String scaler : List.of("methodScalerProd", "methodScalerTest", "constructorScalerProd", "constructorScalerTest")) {
-            assertFalse(prompt.has(scaler), scaler + " must not reach the prompt");
+        for (String input : List.of("methodScalerProd", "methodScalerTest", "constructorScalerProd", "constructorScalerTest", "projectTotalStatements", "projectTotalMethods",
+                "methodCapQuantileProd", "methodCapQuantileTest", "constructorCapQuantileProd", "constructorCapQuantileTest")) {
+            assertFalse(prompt.has(input), input + " must not reach the prompt");
         }
         assertFalse(prompt.get("fileChanges").get(0).has("lineFilter"), "lineFilter must not reach the prompt");
     }

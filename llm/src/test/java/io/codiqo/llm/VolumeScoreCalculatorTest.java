@@ -221,7 +221,7 @@ class VolumeScoreCalculatorTest {
                 .constructorScalerProd(DriverScaler.EMPTY).constructorScalerTest(DriverScaler.EMPTY)
                 .build();
 
-        PreComputedScores scores = new VolumeScoreCalculator(new RunArgs()).calculate(request, 1000, 100, 0, 0, 0, 0);
+        PreComputedScores scores = new VolumeScoreCalculator(new RunArgs()).calculate(sized(request, 0));
 
         assertTrue(scores.getBlockEffortSum() > 0.0,
                 "a modify-only commit under degraded scoring must no longer collapse to zero block effort");
@@ -290,7 +290,7 @@ class VolumeScoreCalculatorTest {
                 .isConfig(false).language("java").linesAdded(30).linesDeleted(10).build();
 
         PreComputedScores scores = new VolumeScoreCalculator(neutralMultiplierArgs())
-                .calculate(degradedDiffOnlyRequest(1, List.of(java)), 1000, 100, 0, 0, 0, 0);
+                .calculate(sized(degradedDiffOnlyRequest(1, List.of(java)), 0));
 
         assertEquals(40.0, scores.getBlockEffortSum(), 0.001,
                 "diff-only degraded source file must earn line-count effort instead of collapsing to zero");
@@ -311,7 +311,7 @@ class VolumeScoreCalculatorTest {
                 .build();
 
         PreComputedScores scores = new VolumeScoreCalculator(neutralMultiplierArgs())
-                .calculate(normal, 1000, 100, 0, 0, 0, 0);
+                .calculate(sized(normal, 0));
 
         assertEquals(0.0, scores.getBlockEffortSum(), 0.001,
                 "the source-file fallback must not change normal (non-degraded) scoring");
@@ -334,7 +334,7 @@ class VolumeScoreCalculatorTest {
                 .build();
 
         PreComputedScores scores = new VolumeScoreCalculator(neutralMultiplierArgs())
-                .calculate(partial, 1000, 100, 0, 0, 0, 0);
+                .calculate(sized(partial, 0));
 
         long fooBlocks = scores.getCodeBlockEfforts().stream().filter(e -> e.getFile().equals("Foo.java")).count();
         long barBlocks = scores.getCodeBlockEfforts().stream().filter(e -> e.getFile().equals("Bar.java")).count();
@@ -351,7 +351,7 @@ class VolumeScoreCalculatorTest {
                 .linesAdded(0).linesDeleted(60).build();
 
         PreComputedScores scores = new VolumeScoreCalculator(neutralMultiplierArgs())
-                .calculate(degradedDiffOnlyRequest(1, List.of(deletion)), 1000, 100, 0, 0, 0, 0);
+                .calculate(sized(degradedDiffOnlyRequest(1, List.of(deletion)), 0));
 
         assertTrue(scores.getBlockEffortSum() > 0.0,
                 "a degraded commit that only deletes lines must earn the fractional deletion reward, not collapse to zero");
@@ -366,7 +366,7 @@ class VolumeScoreCalculatorTest {
                 .isConfig(false).language("java").linesAdded(30).linesDeleted(10).build();
 
         PreComputedScores scores = new VolumeScoreCalculator(neutralMultiplierArgs())
-                .calculate(degradedDiffOnlyRequest(2, List.of(pom, java)), 1000, 100, 0, 0, 0, 0);
+                .calculate(sized(degradedDiffOnlyRequest(2, List.of(pom, java)), 0));
 
         CodeBlockEffort pomEffort = scores.getCodeBlockEfforts().stream()
                 .filter(e -> e.getFile().equals("pom.xml")).findFirst().orElseThrow();
@@ -495,8 +495,7 @@ class VolumeScoreCalculatorTest {
                 .methodScalerProd(scaler).methodScalerTest(scaler)
                 .constructorScalerProd(scaler).constructorScalerTest(scaler)
                 .build();
-        PreComputedScores scores = new VolumeScoreCalculator(args).calculate(request, 1000, 100,
-                /*methodCapQProd*/ 5, 0, 0, 0);
+        PreComputedScores scores = new VolumeScoreCalculator(args).calculate(sized(request, 5));
 
         assertTrue(scores.isGlobalCapApplied(), "the cap would bind on the giant block");
         assertTrue(scores.isGlobalCapDryRun(), "dry-run mirrored onto the score");
@@ -594,8 +593,8 @@ class VolumeScoreCalculatorTest {
         LlmScoringRequest withConfig = codeRequest(scaler, code, /*files*/ 2,
                 FileChange.builder().path("pom.xml").isConfig(true).linesAdded(500).linesDeleted(0).build());
 
-        PreComputedScores a = new VolumeScoreCalculator(args).calculate(withoutConfig, 1000, 100, 5, 0, 0, 0);
-        PreComputedScores b = new VolumeScoreCalculator(args).calculate(withConfig, 1000, 100, 5, 0, 0, 0);
+        PreComputedScores a = new VolumeScoreCalculator(args).calculate(sized(withoutConfig, 5));
+        PreComputedScores b = new VolumeScoreCalculator(args).calculate(sized(withConfig, 5));
 
         assertEquals(a.getTotalBaseline(), b.getTotalBaseline(), 0.001,
                 "a huge config edit must not inflate the global-cap baseline");
@@ -776,8 +775,8 @@ class VolumeScoreCalculatorTest {
         RunArgs off = new RunArgs();
         off.setDeleteRewardWeight(0.0);
         RunArgs on = new RunArgs();
-        PreComputedScores offScores = new VolumeScoreCalculator(off).calculate(request, 1000, 100, 0, 0, 0, 0);
-        PreComputedScores onScores = new VolumeScoreCalculator(on).calculate(request, 1000, 100, 0, 0, 0, 0);
+        PreComputedScores offScores = new VolumeScoreCalculator(off).calculate(sized(request, 0));
+        PreComputedScores onScores = new VolumeScoreCalculator(on).calculate(sized(request, 0));
 
         assertEquals(0.0, offScores.getBaseEffort(), 0.001,
                 "with the reward disabled a deletion-only commit still scores zero base effort");
@@ -795,7 +794,7 @@ class VolumeScoreCalculatorTest {
                 .methodScalerProd(scaler).methodScalerTest(scaler)
                 .constructorScalerProd(scaler).constructorScalerTest(scaler)
                 .build();
-        PreComputedScores pre = new VolumeScoreCalculator(args).calculate(request, 1000, 100, 0, 0, 0, 0);
+        PreComputedScores pre = new VolumeScoreCalculator(args).calculate(sized(request, 0));
 
         PreComputedScores allMovedOut = new VolumeScoreCalculator(args)
                 .recompute(pre, Map.of(), Map.of("Foo.java", 0.0), Map.of(), Map.of());
@@ -843,7 +842,7 @@ class VolumeScoreCalculatorTest {
                 .methodScalerProd(scaler).methodScalerTest(scaler)
                 .constructorScalerProd(scaler).constructorScalerTest(scaler)
                 .build();
-        PreComputedScores scores = new VolumeScoreCalculator(args).calculate(request, 1000, 100, 5, 0, 0, 0);
+        PreComputedScores scores = new VolumeScoreCalculator(args).calculate(sized(request, 5));
 
         assertEquals(50, scores.getLinesNew(), "NEW block bills its full body lines");
         assertEquals(512, scores.getLinesModified(),
@@ -870,7 +869,7 @@ class VolumeScoreCalculatorTest {
                 .codeBlockChanges(List.of())
                 .fileChanges(List.of(config))
                 .build();
-        return new VolumeScoreCalculator(args).calculate(request, 1000, 100, 0, 0, 0, 0);
+        return new VolumeScoreCalculator(args).calculate(sized(request, 0));
     }
     private static LlmScoringRequest codeRequest(DriverScaler scaler, CodeBlockChange block, int filesChanged, FileChange config) {
         return LlmScoringRequest.builder()
@@ -1046,8 +1045,7 @@ class VolumeScoreCalculatorTest {
                 .methodScalerProd(scaler).methodScalerTest(scaler)
                 .constructorScalerProd(scaler).constructorScalerTest(scaler)
                 .build();
-        PreComputedScores scores = new VolumeScoreCalculator(args).calculate(request, 1000, 100,
-                /*methodCapQProd*/ 5, 0, 0, 0);
+        PreComputedScores scores = new VolumeScoreCalculator(args).calculate(sized(request, 5));
 
         assertTrue(scores.isGlobalCapApplied(), "tiny quantile vs giant block must trigger the global cap");
         CodeBlockEffort dominant = scores.getCodeBlockEfforts().stream()
@@ -1248,8 +1246,20 @@ class VolumeScoreCalculatorTest {
                 .methodScalerTest(scaler)
                 .constructorScalerProd(scaler)
                 .constructorScalerTest(scaler)
+                .projectTotalStatements(projectStatements)
+                .projectTotalMethods(100)
+                .methodCapQuantileProd(methodCapQuantileProd)
+                .methodCapQuantileTest(methodCapQuantileTest)
+                .constructorCapQuantileProd(constructorCapQuantileProd)
+                .constructorCapQuantileTest(constructorCapQuantileTest)
                 .build();
-        return new VolumeScoreCalculator(args).calculate(request, projectStatements, 100,
-                methodCapQuantileProd, methodCapQuantileTest, constructorCapQuantileProd, constructorCapQuantileTest);
+        return new VolumeScoreCalculator(args).calculate(request);
+    }
+    /** the request of a project of 1,000 statements and 100 methods, whose 95th-percentile production method is the given size */
+    private static LlmScoringRequest sized(LlmScoringRequest request, int methodCapQuantileProd) {
+        request.setProjectTotalStatements(1000);
+        request.setProjectTotalMethods(100);
+        request.setMethodCapQuantileProd(methodCapQuantileProd);
+        return request;
     }
 }

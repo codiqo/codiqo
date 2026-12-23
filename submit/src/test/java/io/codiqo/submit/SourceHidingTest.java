@@ -16,6 +16,7 @@ import java.util.regex.Matcher;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,9 @@ import io.codiqo.client.model.CompileErrorModel;
 import io.codiqo.client.model.CoverageModel;
 import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.DimensionScoreModel;
+import io.codiqo.client.model.DimensionStatsModel;
+import io.codiqo.client.model.DriverScalerModel;
+import io.codiqo.client.model.DriverScalersModel;
 import io.codiqo.client.model.DuplicationReportModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.FullProjectCoverageModel;
@@ -65,14 +69,13 @@ import io.codiqo.client.model.LocalReviewModel;
 import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.MetricsModel;
 import io.codiqo.client.model.ModuleModel;
+import io.codiqo.client.model.ProjectMetricsModel;
 import io.codiqo.client.model.ProjectModel;
 import io.codiqo.client.model.RiskDimensionsModel;
 import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.lang.config.FileKind;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.MovedLineDetector;
-import io.codiqo.llm.PromptBuilder.PromptContext;
-import io.codiqo.llm.SubmissionToRequestMapper;
 import io.codiqo.llm.client.LocalAssessmentScorer;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import tools.jackson.databind.JsonNode;
@@ -215,6 +218,23 @@ class SourceHidingTest {
 
         assertTrue(CollectionUtils.isNotEmpty(plain.getResponse().getEffortBreakdown().getDiffClassification().getMovedPairs()),
                 "the commit moves a line between files, so the comparison covers moved-line matching");
+        assertTrue(plain.getPreComputedScores().getCodeBlockEfforts().stream().anyMatch(unit -> BooleanUtils.and(new boolean[] { BooleanUtils.negate(unit.isConfig()), unit.getEffort() > 0 })),
+                "a code unit earns effort, so the comparison covers its size");
+        assertEquals(plain.getResponse().getScore(), scored.getResponse().getScore());
+        assertEquals(numbers(plain), numbers(scored));
+    }
+    /** a project whose typical units are tiny, so the commit runs into the size cap */
+    @Test
+    void aCommitOverTheSizeCapScoresAsThePlainOne() throws Exception {
+        AnalysisSubmissionModel plainSubmission = submission();
+        plainSubmission.getProjectMetrics().methodCapQuantileProd(1).methodCapQuantileTest(1);
+        LocalAssessmentScorer.Result plain = score(plainSubmission);
+        AnalysisSubmissionModel hidden = submission();
+        hidden.getProjectMetrics().methodCapQuantileProd(1).methodCapQuantileTest(1);
+        SourceHiding.of(true, Optional.of(KEY)).hide(hidden);
+        LocalAssessmentScorer.Result scored = score(hidden);
+
+        assertTrue(plain.getPreComputedScores().isGlobalCapApplied(), "the cap binds on the plain commit");
         assertEquals(plain.getResponse().getScore(), scored.getResponse().getScore());
         assertEquals(numbers(plain), numbers(scored));
     }
@@ -485,8 +505,7 @@ class SourceHidingTest {
                 bugs.getMajor().add(LlmScoringResponse.Bug.builder().title(bug.getTitle()).file(bug.getFile()).line(bug.getLine()).build());
             }
         }
-        return new LocalAssessmentScorer(args, new QuietLog()).score(new SubmissionToRequestMapper(args).apply(submission),
-                PromptContext.builder().args(args).build(), assessment, bugs);
+        return new LocalAssessmentScorer(args, new QuietLog()).score(submission, assessment, bugs);
     }
     private AnalysisSubmissionModel read(File file) throws Exception {
         if (file.getName().endsWith(".json")) {
@@ -578,7 +597,18 @@ class SourceHidingTest {
         toReturn.setDuplication(new DuplicationReportModel().clones(Lists.newArrayList(List.of(clone))));
         toReturn.setFullProjectCoverage(new FullProjectCoverageModel().linePercentage(61.0).branchPercentage(48.0));
         toReturn.setLocalReview(review);
+        toReturn.setProjectMetrics(projectMetrics());
         return toReturn;
+    }
+    /** the size of the commit's project, without which every code unit scores zero and the comparison would say nothing of them */
+    private static ProjectMetricsModel projectMetrics() {
+        DriverScalerModel scaler = new DriverScalerModel().population(100).lines(stats(8.0)).ncss(stats(6.0)).invocations(stats(4.0));
+        return new ProjectMetricsModel().totalStatements(5_000).totalMethods(100)
+                .methodCapQuantileProd(40).methodCapQuantileTest(30).constructorCapQuantileProd(10).constructorCapQuantileTest(5)
+                .driverScalers(new DriverScalersModel().methodScalerProd(scaler).methodScalerTest(scaler).constructorScalerProd(scaler).constructorScalerTest(scaler));
+    }
+    private static DimensionStatsModel stats(double median) {
+        return new DimensionStatsModel().min(1).p50(median).p75(median * 2).p90(median * 3).p95(median * 4).max(100);
     }
     private static FileChangeModel file(String path, String diff, FileChangeModel.ChangeTypeEnum changeType) {
         FileChangeModel toReturn = new FileChangeModel();
