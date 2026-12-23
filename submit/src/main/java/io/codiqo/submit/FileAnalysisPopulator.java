@@ -30,8 +30,9 @@ import io.codiqo.api.code.UnitKind;
 import io.codiqo.api.coverage.CodeBlockCoverage;
 import io.codiqo.api.coverage.LineCoverage;
 import io.codiqo.api.diff.AffectedSymbolInfo;
-import io.codiqo.api.diff.EffectiveLineParser;
+import io.codiqo.api.diff.DiffLines;
 import io.codiqo.api.diff.FileAnalysis;
+import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.metrics.CodeBlockMetrics;
 import io.codiqo.client.model.CallerModel;
 import io.codiqo.client.model.CodeUnitModel;
@@ -115,7 +116,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
      */
     @VisibleForTesting
     public static void attachCompilerFindings(FileChangeModel file, Collection<CompilerFinding> findings) {
-        Set<Integer> added = EffectiveLineParser.parseAddedLines(file.getDiff());
+        Set<Integer> added = DiffLines.read(file.getDiff(), IneffectiveLineFilter.NONE).getAddedLines();
         for (CompilerFinding finding : findings) {
             if (added.contains(finding.getLine())) {
                 LocationModel location = new LocationModel();

@@ -242,18 +242,6 @@ class FinalScoreCalculatorTest {
 
         assertEquals(100.0 * 0.5 * args.getCategoryMechanicalCoeff(), response.getEffortBreakdown().getVolumeScore().getBlockEffortSum(), 0.01);
     }
-    /** the counts drift from the diff only when the two sides filter lines differently, and then the factor is not to be trusted */
-    @Test
-    void aFileWhoseCountsDoNotMatchItsDiffKeepsItsEffort() {
-        String diff = hunk(10, 10, "-a(1);", "+a(2);");
-        for (LlmScoringRequest request : List.of(requestWithFileChangeAndDiff("Foo.java", 2, 1, diff), requestWithFileChangeAndDiff("Foo.java", 1, 2, diff))) {
-            LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), request);
-
-            assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
-            assertEquals(0, vs.getLinesChangedRaw());
-            assertEquals(0, vs.getLinesChangedAdjusted());
-        }
-    }
     @Test
     void aFileNotEligibleForClassificationIsLeftOut() {
         FileChange foo = fileChange("Foo.java", 1, 1, true);
@@ -278,6 +266,22 @@ class FinalScoreCalculatorTest {
 
         assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
         assertEquals(1, vs.getLinesChangedRaw());
+    }
+    /** the lines that moved out are the deleted entry's, so the added entry is not discounted for them */
+    @Test
+    void aPathThatComesTwiceKeepsAMovedLineToTheEntryThatHasIt() {
+        String moved = "registry.register(handler, priority, fallback);";
+        FileChange deleted = fileChange("Foo.java", 0, 1, true);
+        deleted.setDiff(hunk(10, 10, "-" + moved));
+        FileChange added = fileChange("Foo.java", 1, 0, true);
+        added.setDiff(hunk(10, 10, "+../Bar.java"));
+        FileChange target = fileChange("Bar.java", 1, 0, true);
+        target.setDiff(hunk(10, 10, "+" + moved));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(target, deleted, added));
+
+        assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
+        assertEquals(1, vs.getMovedLinesDiscounted(), "the line is moved where it arrived, and Foo.java's last entry has no moved line");
     }
     @Test
     void anEntryWithoutADiffDoesNotHideTheRespacedLinesOfItsPath() {

@@ -123,11 +123,11 @@ class MovedLineDetectorTest {
         String diff = Joiner.on(StringUtils.LF).join(
                 "--- a/Foo.java",
                 "+++ b/Foo.java",
-                "@@ -5,2 +5,3 @@",
+                "@@ -5,3 +5,2 @@",
                 " context",
                 "-registry.register(handler, priority);",
                 " context2",
-                "@@ -30,1 +27,3 @@",
+                "@@ -30,2 +26,4 @@",
                 " context3",
                 "+registry.register(handler, priority);",
                 "+registry.register(handler, priority);",

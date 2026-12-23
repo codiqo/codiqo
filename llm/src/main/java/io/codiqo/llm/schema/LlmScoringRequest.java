@@ -14,12 +14,18 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
+import io.codiqo.api.diff.DiffLines;
 import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.metrics.DriverScaler;
+import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.ToString;
 
 @Data
 @Builder
@@ -147,6 +153,21 @@ public class LlmScoringRequest {
         @JsonIgnore
         @Builder.Default
         private IneffectiveLineFilter lineFilter = IneffectiveLineFilter.NONE;
+
+        /** the diff as {@code lineFilter} reads it; handed in by whoever read it already, else read when first asked for */
+        @JsonIgnore
+        @Getter(AccessLevel.NONE)
+        @Setter(AccessLevel.NONE)
+        @ToString.Exclude
+        @EqualsAndHashCode.Exclude
+        private DiffLines diffLines;
+
+        public DiffLines diffLines() {
+            if (Objects.isNull(diffLines)) {
+                diffLines = DiffLines.read(diff, lineFilter);
+            }
+            return diffLines;
+        }
     }
 
     public enum FileChangeType {

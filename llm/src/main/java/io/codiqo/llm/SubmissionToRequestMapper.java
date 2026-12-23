@@ -1,6 +1,7 @@
 package io.codiqo.llm;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.IdentityHashMap;
@@ -10,7 +11,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import lombok.AccessLevel;
@@ -18,14 +18,10 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.mutable.MutableInt;
 import org.apache.commons.math3.stat.descriptive.rank.Percentile;
-import org.eclipse.jgit.patch.FormatError;
-import org.eclipse.jgit.patch.Patch;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -33,9 +29,7 @@ import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.SourceLanguage;
-import io.codiqo.api.diff.EffectiveLineParser.LineKind;
-import io.codiqo.api.diff.EffectiveLineParser;
-import io.codiqo.api.diff.IneffectiveLineFilter;
+import io.codiqo.api.diff.DiffLines;
 import io.codiqo.api.diff.NestedBlockRanges;
 import io.codiqo.api.metrics.DriverScaler;
 import io.codiqo.client.model.AnalysisBuildFailureModel;
@@ -284,8 +278,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         boolean isTestCode = fileContext.testFiles().contains(filePath);
         int linesOverlapping = 0;
         int totalCloneLines = Math.max(1, endLine - startLine + 1);
-        Set<Integer> addedLines = fileContext.addedLinesByFile().get(filePath);
-        if (Objects.nonNull(addedLines) && startLine > 0 && endLine >= startLine) {
+        Set<Integer> addedLines = fileContext.addedLinesAt(filePath);
+        if (startLine > 0 && endLine >= startLine) {
             for (int line = startLine; line <= endLine; line++) {
                 if (addedLines.contains(line)) {
                     linesOverlapping++;
@@ -437,8 +431,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         return files.stream().map(file -> mapFileChange(file, fileContext)).collect(Collectors.toList());
     }
     private static FileChange mapFileChange(FileChangeModel file, FileContext fileContext) {
-        IneffectiveLineFilter filter = LanguageCapabilities.filterFor(file);
-        DiffStats stats = fileContext.diffStatsFor(file);
+        DiffLines lines = fileContext.diffLinesFor(file);
         return FileChange.builder()
                 .path(resolveEffectivePath(file))
                 .changeType(mapFileChangeType(file.getChangeType()))
@@ -446,9 +439,10 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .isTest(Boolean.TRUE.equals(file.getIsTest()))
                 .isConfig(LanguageCapabilities.isLineCountScored(file))
                 .language(mapLanguage(file))
-                .linesAdded(stats.effectiveAdded())
-                .linesDeleted(stats.effectiveDeleted())
-                .lineFilter(filter)
+                .linesAdded(lines.getEffectiveAdded().size())
+                .linesDeleted(lines.getEffectiveDeleted().size())
+                .lineFilter(LanguageCapabilities.filterFor(file))
+                .diffLines(lines)
                 .linesJustificationRequired(LanguageCapabilities.requiresDiffClassification(file))
                 .build();
     }
@@ -458,8 +452,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
                 continue;
             }
-            DiffStats stats = fileContext.diffStatsFor(file);
-            if (BooleanUtils.negate(stats.effectiveChanges())) {
+            DiffLines lines = fileContext.diffLinesFor(file);
+            if (BooleanUtils.negate(lines.hasEffectiveChanges())) {
                 continue;
             }
             for (CodeUnitModel codeUnit : scoredCodeUnits(file)) {
@@ -527,17 +521,17 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         List<int[]> nestedRanges = NestedBlockRanges.nestedWithin(rangeStart, rangeEnd,
                 fileContext.blockRangesByFile().getOrDefault(filePath, Collections.emptyList()));
 
+        DiffLines lines = fileContext.diffLinesFor(file);
         int effectiveLinesChanged = Optional.ofNullable(codeUnit.getEffectiveLinesChanged()).orElse(0);
         if (effectiveLinesChanged <= 0) {
-            Set<Integer> effectiveAdded = fileContext.effectiveAddedLinesByFile().get(filePath);
-            if (Objects.nonNull(effectiveAdded) && rangeStart > 0 && rangeEnd >= rangeStart) {
-                effectiveLinesChanged = countEffectiveAddedInRange(effectiveAdded, rangeStart, rangeEnd, nestedRanges);
+            if (rangeStart > 0 && rangeEnd >= rangeStart) {
+                effectiveLinesChanged = countEffectiveAddedInRange(lines.getUnitAddedLines(), rangeStart, rangeEnd, nestedRanges);
             }
         }
 
         int effectiveLinesDeleted = 0;
-        Map<Integer, Integer> deletionAnchors = fileContext.effectiveDeletionAnchorsByFile().get(filePath);
-        if (Objects.nonNull(deletionAnchors) && rangeStart > 0 && rangeEnd >= rangeStart) {
+        Collection<Integer> deletionAnchors = lines.getDeletedAnchors().values();
+        if (rangeStart > 0 && rangeEnd >= rangeStart) {
             effectiveLinesDeleted = countEffectiveDeletionsInRange(deletionAnchors, rangeStart, rangeEnd, nestedRanges);
         }
 
@@ -550,10 +544,10 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
          * scorer takes a moved-out line's calls back from the blocks that recorded its anchor: recorded over the body, a
          * line anchored on a nested unit's annotation was taken back from the unit around it, which was never billed it.
          */
-        if (BooleanUtils.and(new boolean[] { Objects.nonNull(deletionAnchors), LanguageCapabilities.kindScoredByUnits(file).isPresent(),
+        if (BooleanUtils.and(new boolean[] { LanguageCapabilities.kindScoredByUnits(file).isPresent(),
                 BooleanUtils.negate(LanguageCapabilities.filterFor(file).isNone()), startLine > 0, endLine >= startLine })) {
             List<int[]> nestedInLocation = NestedBlockRanges.nestedWithin(startLine, endLine, fileContext.blockRangesByFile().getOrDefault(filePath, Collections.emptyList()));
-            builder.deletedCallAnchors(deletionAnchors.keySet().stream()
+            builder.deletedCallAnchors(deletionAnchors.stream()
                     .filter(anchor -> NestedBlockRanges.billsDeletion(startLine, endLine, nestedInLocation, anchor))
                     .collect(Collectors.toSet()));
         }
@@ -567,7 +561,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     private static void mapChangedLineCoverage(CodeUnitModel codeUnit, String filePath,
             FileContext fileContext, CodeBlockChange.CodeBlockChangeBuilder builder) {
         CoverageModel coverage = codeUnit.getCoverage();
-        Set<Integer> changedLines = fileContext.addedLinesByFile().get(filePath);
+        Set<Integer> changedLines = fileContext.addedLinesAt(filePath);
         boolean hasCoverageLines = Objects.nonNull(coverage) && CollectionUtils.isNotEmpty(coverage.getLines());
         if (BooleanUtils.and(new boolean[] { hasCoverageLines, CollectionUtils.isNotEmpty(changedLines) })) {
             int covered = 0;
@@ -630,15 +624,15 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         Set<String> packagesAffected = Sets.newHashSet();
         for (FileChangeModel file : files) {
             boolean isTest = Boolean.TRUE.equals(file.getIsTest());
-            DiffStats stats = fileContext.diffStatsFor(file);
-            if (BooleanUtils.negate(stats.effectiveChanges())) {
+            DiffLines lines = fileContext.diffLinesFor(file);
+            if (BooleanUtils.negate(lines.hasEffectiveChanges())) {
                 continue;
             }
 
             // files without code units (config, resources) always count their lines
             if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
-                linesAdded += stats.effectiveAdded();
-                linesDeleted += stats.effectiveDeleted();
+                linesAdded += lines.getEffectiveAdded().size();
+                linesDeleted += lines.getEffectiveDeleted().size();
 
                 // line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files
                 boolean lineCountScored = LanguageCapabilities.isLineCountScored(file);
@@ -646,8 +640,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                     filesWithChanges++;
                 }
                 if (isTest) {
-                    testLinesAdded += stats.effectiveAdded();
-                    testLinesDeleted += stats.effectiveDeleted();
+                    testLinesAdded += lines.getEffectiveAdded().size();
+                    testLinesDeleted += lines.getEffectiveDeleted().size();
                     if (lineCountScored) {
                         testFilesWithChanges++;
                     }
@@ -684,12 +678,12 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             }
 
             if (BooleanUtils.or(new boolean[] { fileHasCodeBlockChange, fileHasClassChange })) {
-                linesAdded += stats.effectiveAdded();
-                linesDeleted += stats.effectiveDeleted();
+                linesAdded += lines.getEffectiveAdded().size();
+                linesDeleted += lines.getEffectiveDeleted().size();
                 filesWithChanges++;
                 if (isTest) {
-                    testLinesAdded += stats.effectiveAdded();
-                    testLinesDeleted += stats.effectiveDeleted();
+                    testLinesAdded += lines.getEffectiveAdded().size();
+                    testLinesDeleted += lines.getEffectiveDeleted().size();
                     testFilesWithChanges++;
                 }
             }
@@ -732,10 +726,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     }
     private static FileContext buildFileContext(List<FileChangeModel> files) {
         Set<String> testFiles = Sets.newHashSet();
-        Map<FileChangeModel, DiffStats> diffStatsByFile = new IdentityHashMap<>();
-        Map<String, Set<Integer>> addedByFile = Maps.newHashMap();
-        Map<String, Set<Integer>> effectiveAddedByFile = Maps.newHashMap();
-        Map<String, Map<Integer, Integer>> effectiveDeletionAnchorsByFile = Maps.newHashMap();
+        Map<FileChangeModel, DiffLines> diffLinesByFile = new IdentityHashMap<>();
+        Map<String, DiffLines> diffLinesByPath = Maps.newHashMap();
         Map<String, List<int[]>> blockRangesByFile = Maps.newHashMap();
         for (FileChangeModel file : files) {
             String path = file.getPath();
@@ -748,31 +740,12 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 blockRangesByFile.put(path, blockRanges);
             }
 
-            IneffectiveLineFilter filter = LanguageCapabilities.filterFor(file);
-            // computed outside the diff guard: a file with no diff has to throw rather than read as a clean zero-line change
-            diffStatsByFile.put(file, DiffStats.fromPatch(file.getDiff(), filter));
-
-            if (Objects.nonNull(file.getDiff())) {
-                Predicate<String> addedIneffective = filter.commentFilter();
-                Predicate<String> deletedIneffective = filter.commentOrImportFilter();
-
-                Set<Integer> addedLines = EffectiveLineParser.parseAddedLines(file.getDiff());
-                if (CollectionUtils.isNotEmpty(addedLines)) {
-                    addedByFile.put(path, addedLines);
-                }
-
-                Set<Integer> effectiveAdded = EffectiveLineParser.parseEffectiveAddedLines(file.getDiff(), addedIneffective);
-                if (CollectionUtils.isNotEmpty(effectiveAdded)) {
-                    effectiveAddedByFile.put(path, effectiveAdded);
-                }
-
-                Map<Integer, Integer> deletionAnchors = EffectiveLineParser.parseEffectiveDeletionAnchors(file.getDiff(), deletedIneffective);
-                if (MapUtils.isNotEmpty(deletionAnchors)) {
-                    effectiveDeletionAnchorsByFile.put(path, deletionAnchors);
-                }
-            }
+            /** a file with no diff throws here rather than reading as a clean zero-line change */
+            DiffLines lines = DiffLines.read(file.getDiff(), LanguageCapabilities.filterFor(file));
+            diffLinesByFile.put(file, lines);
+            diffLinesByPath.put(path, lines);
         }
-        return new FileContext(testFiles, diffStatsByFile, addedByFile, effectiveAddedByFile, effectiveDeletionAnchorsByFile, blockRangesByFile);
+        return new FileContext(testFiles, diffLinesByFile, diffLinesByPath, blockRangesByFile);
     }
     /**
      * DELETE units are located in the previous content and carry no metrics, so scoring skips them: a method removed
@@ -807,18 +780,18 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         }
         return count;
     }
-    private static int countEffectiveDeletionsInRange(Map<Integer, Integer> anchors, int startLine, int endLine, List<int[]> nestedRanges) {
+    private static int countEffectiveDeletionsInRange(Collection<Integer> anchors, int startLine, int endLine, List<int[]> nestedRanges) {
         int count = 0;
-        for (Map.Entry<Integer, Integer> entry : anchors.entrySet()) {
-            if (NestedBlockRanges.billsDeletion(startLine, endLine, nestedRanges, entry.getKey())) {
-                count += entry.getValue();
+        for (int anchor : anchors) {
+            if (NestedBlockRanges.billsDeletion(startLine, endLine, nestedRanges, anchor)) {
+                count++;
             }
         }
         return count;
     }
     private static void mapDiagnostics(List<DiagnosticModel> diagnostics, String filePath, FileContext fileContext,
             CodeBlockChange.CodeBlockChangeBuilder builder) {
-        Set<Integer> addedLines = fileContext.addedLinesByFile().get(filePath);
+        Set<Integer> addedLines = fileContext.addedLinesAt(filePath);
         builder.diagnostics(diagnostics.stream()
                 .map(diag -> mapDiagnostic(diag, addedLines))
                 .collect(Collectors.toList()));
@@ -831,7 +804,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             endLine = diag.getLocation().getEndLine();
         }
         boolean introducedInCommit = false;
-        if (Objects.nonNull(addedLines) && startLine > 0) {
+        if (startLine > 0) {
             for (int line = startLine; line <= Math.max(startLine, endLine); line++) {
                 if (addedLines.contains(line)) {
                     introducedInCommit = true;
@@ -958,59 +931,22 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     @Getter
     @Accessors(fluent = true)
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
-    private static final class DiffStats {
-        private final int effectiveAdded;
-        private final int effectiveDeleted;
-
-        private boolean effectiveChanges() {
-            return BooleanUtils.or(new boolean[] { effectiveAdded > 0, effectiveDeleted > 0 });
-        }
-        private static DiffStats fromPatch(String diff, IneffectiveLineFilter filter) {
-            Patch patch = EffectiveLineParser.parsePatch(diff);
-            List<FormatError> errors = patch.getErrors().stream()
-                    .filter(err -> err.getSeverity() == FormatError.Severity.ERROR)
-                    .collect(Collectors.toList());
-            if (CollectionUtils.isNotEmpty(errors)) {
-                throw new IllegalArgumentException("failed to parse diff: " + errors);
-            }
-
-            Predicate<String> ineffective = filter.commentOrImportFilter();
-            MutableInt effectiveAdded = new MutableInt();
-            MutableInt effectiveDeleted = new MutableInt();
-
-            EffectiveLineParser.walk(patch, (kind, _, content) -> {
-                String trimmed = content.trim();
-                if (BooleanUtils.or(new boolean[] { trimmed.isEmpty(), ineffective.test(trimmed) })) {
-                    return;
-                }
-                if (kind == LineKind.ADDED) {
-                    effectiveAdded.increment();
-                } else if (kind == LineKind.DELETED) {
-                    effectiveDeleted.increment();
-                }
-            });
-
-            return new DiffStats(effectiveAdded.intValue(), effectiveDeleted.intValue());
-        }
-    }
-
-    @Getter
-    @Accessors(fluent = true)
-    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     private static final class FileContext {
         private final Set<String> testFiles;
         /**
          * keyed on the model instance, not on its path: a deleted file's path is "/dev/null", so two deletions in
          * one commit would share a key and each would read the other's line counts
          */
-        private final Map<FileChangeModel, DiffStats> diffStatsByFile;
-        private final Map<String, Set<Integer>> addedLinesByFile;
-        private final Map<String, Set<Integer>> effectiveAddedLinesByFile;
-        private final Map<String, Map<Integer, Integer>> effectiveDeletionAnchorsByFile;
+        private final Map<FileChangeModel, DiffLines> diffLinesByFile;
+        private final Map<String, DiffLines> diffLinesByPath;
         private final Map<String, List<int[]>> blockRangesByFile;
 
-        private DiffStats diffStatsFor(FileChangeModel file) {
-            return diffStatsByFile.get(file);
+        private DiffLines diffLinesFor(FileChangeModel file) {
+            return diffLinesByFile.get(file);
+        }
+        /** the file at a path a clone or a diagnostic names, which the commit may not have changed */
+        private Set<Integer> addedLinesAt(String path) {
+            return Optional.ofNullable(diffLinesByPath.get(path)).map(DiffLines::getAddedLines).orElseGet(Set::of);
         }
     }
 }

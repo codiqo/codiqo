@@ -7,9 +7,9 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.google.common.collect.Sets;
 
+import io.codiqo.api.diff.DiffLines;
+import io.codiqo.api.diff.DiffLines.ChangeBlock;
 import io.codiqo.api.diff.IneffectiveLineFilter;
-import io.codiqo.llm.UnifiedDiffLines;
-import io.codiqo.llm.UnifiedDiffLines.ChangeBlock;
 import lombok.experimental.UtilityClass;
 
 /**
@@ -25,7 +25,7 @@ public class ChangedLineClassifier {
         Set<Integer> added = Sets.newHashSet();
         Set<Integer> modified = Sets.newHashSet();
         if (StringUtils.isNotEmpty(diff)) {
-            for (ChangeBlock block : UnifiedDiffLines.parse(diff, filter).getBlocks()) {
+            for (ChangeBlock block : DiffLines.read(diff, filter).getBlocks()) {
                 List<Integer> blockAdded = block.getAddedLines();
                 int modifiedCount = Math.min(block.getDeletedLines().size(), blockAdded.size());
                 for (int i = 0; i < blockAdded.size(); i++) {

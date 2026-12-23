@@ -17,11 +17,12 @@ import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Sets;
 
+import io.codiqo.api.diff.DiffLines;
+import io.codiqo.api.diff.DiffLines.ChangeBlock;
 import io.codiqo.api.diff.Spacing;
 import io.codiqo.lang.config.FileKind;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.MovedLineDetector.MoveCandidate;
-import io.codiqo.llm.UnifiedDiffLines.ChangeBlock;
 import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
 import io.codiqo.llm.schema.LlmScoringResponse.DiffClassification;
@@ -67,9 +68,14 @@ public class DiffClassificationDeriver {
                 .build();
     }
     private FileDiffClassification deriveFile(FileChange fc, ConfirmedMoves confirmed) {
-        UnifiedDiffLines diffLines = UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter());
-        Set<Integer> movedAdded = confirmed.addedFor(fc.getPath());
-        Set<Integer> movedDeleted = confirmed.deletedFor(fc.getPath());
+        DiffLines diffLines = fc.diffLines();
+        /**
+         * Moves are confirmed by path, and git lists a file that became a symbolic link, or stopped being one, as
+         * deleted and added under one path: each entry takes only the moved lines its own diff has, or the added half
+         * would be discounted for the lines the deleted half lost.
+         */
+        Set<Integer> movedAdded = Sets.filter(confirmed.addedFor(fc.getPath()), diffLines.getEffectiveAdded()::containsKey);
+        Set<Integer> movedDeleted = Sets.filter(confirmed.deletedFor(fc.getPath()), diffLines.getEffectiveDeleted()::containsKey);
         RespacedLines cosmetic = respacedLines(fc.getPath(), diffLines, movedDeleted, movedAdded);
 
         List<LinePair> modifyPairs = Lists.newArrayList();
@@ -120,7 +126,7 @@ public class DiffClassificationDeriver {
      * reordering as work. A block with more than {@link #MAX_PAIRING_CELLS} cells to compare pairs only in diff order,
      * line by line, and only when both sides have as many lines, which is what a formatter pass over a whole file is.
      */
-    private static RespacedLines respacedLines(String file, UnifiedDiffLines diffLines, Set<Integer> movedDeleted, Set<Integer> movedAdded) {
+    private static RespacedLines respacedLines(String file, DiffLines diffLines, Set<Integer> movedDeleted, Set<Integer> movedAdded) {
         RespacedLines toReturn = new RespacedLines(Sets.newTreeSet(), Sets.newTreeSet());
         if (FileKinds.of(file).filter(FileKind::isFreeFormWhitespace).isPresent()) {
             for (ChangeBlock block : diffLines.getBlocks()) {
@@ -128,8 +134,8 @@ public class DiffClassificationDeriver {
                 List<Integer> added = block.getAddedLines().stream().filter(not(movedAdded::contains)).toList();
                 /** a block that only adds or only deletes pairs nothing, so its lines are neither read nor tabled */
                 if (BooleanUtils.and(new boolean[] { CollectionUtils.isNotEmpty(deleted), CollectionUtils.isNotEmpty(added) })) {
-                    List<String> deletedReads = deleted.stream().map(diffLines.getCandidateDeletedContent()::get).map(Spacing::withoutSpacing).toList();
-                    List<String> addedReads = added.stream().map(diffLines.getCandidateAddedContent()::get).map(Spacing::withoutSpacing).toList();
+                    List<String> deletedReads = deleted.stream().map(diffLines.getEffectiveDeleted()::get).map(Spacing::withoutSpacing).toList();
+                    List<String> addedReads = added.stream().map(diffLines.getEffectiveAdded()::get).map(Spacing::withoutSpacing).toList();
                     for (Pair<Integer, Integer> pair : pairReads(deletedReads, addedReads)) {
                         toReturn.getDeleted().add(deleted.get(pair.getLeft()));
                         toReturn.getAdded().add(added.get(pair.getRight()));
