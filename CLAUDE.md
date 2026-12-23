@@ -2021,7 +2021,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
 
 ## Hidden-Source Mode — Codiqo Stores No Source Code
 
-**`codiqo.sourceHidden` (Gradle `-Pcodiqo.sourceHidden`) sends Codiqo's API no source code, and the commit scores
+**`codiqo.sourceHidden` (Gradle `-Pcodiqo.sourceHidden=true`) sends Codiqo's API no source code, and the commit scores
 exactly as its plain submission would.** `SourceHiding` is the one transform, applied to every request model as it is sent
 (`AnalysisSubmitter.submit`/`submitUncommitted`/`exclude`, `HotspotSnapshots.submit`, `ProjectHalts.halt`), after the
 local review has read and labelled the plain code. Every one of those methods takes a `SourceHiding` (`NONE` for plain),

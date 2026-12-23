@@ -115,7 +115,7 @@ class GradleSettingsTest {
         assertTrue(Strings.CS.contains(err.getMessage(), "codiqo.sourceHidden=ture"), err.getMessage());
         assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", "yes ")::get, "codiqo.sourceHidden", false));
         assertTrue(GradleSettings.flag(_ -> null, "codiqo.sourceHidden", true), "an unset switch keeps the extension's value");
-        assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", StringUtils.EMPTY)::get, "codiqo.sourceHidden", true), "and so does a blank one");
+        assertTrue(GradleSettings.flag(Map.of("codiqo.ignoreTestFailures", StringUtils.EMPTY)::get, "codiqo.ignoreTestFailures", true), "and so does a blank one");
     }
     /** an unset CI variable passes a blank property, which must neither hide the block's value nor clear the default */
     @Test
@@ -127,6 +127,33 @@ class GradleSettingsTest {
 
         assertEquals("http://127.0.0.1:11434/v1", settings.get("codiqo.review.baseUrl"));
         assertFalse(settings.containsKey("codiqo.review.coordinatorModel"));
+    }
+    /** the login and the index's files are no settings, but an unset CI variable passes them blank just the same */
+    @Test
+    void aBlankTextOfThePluginsOwnLeavesTheExtensionsValue() {
+        assertEquals("env:KEY", GradleSettings.text(Map.of("codiqo.apiKey", StringUtils.EMPTY)::get, "codiqo.apiKey", "env:KEY"));
+        assertEquals("env:KEY", GradleSettings.text(Map.of("codiqo.apiKey", StringUtils.SPACE)::get, "codiqo.apiKey", "env:KEY"));
+        assertEquals("env:KEY", GradleSettings.text(_ -> null, "codiqo.apiKey", "env:KEY"));
+    }
+    /**
+     * Blank, the variable behind one of these was lost: HEAD would be scored for the commit named, a credential sent to
+     * the wrong server, or hidden source code sent in plain or hashed under another key.
+     */
+    @Test
+    void aBlankPropertyThatIsUnsafeToIgnoreFailsTheBuildNamingIt() {
+        for (String blank : List.of(StringUtils.EMPTY, StringUtils.SPACE)) {
+            for (String name : List.of("codiqo.commitId", "codiqo.apiUrl", "codiqo.authUrl", "codiqo.resourceUrl", "codiqo.sourceHashKey")) {
+                GradleException err = assertThrows(GradleException.class, () -> GradleSettings.text(Map.of(name, blank)::get, name, "fallback"));
+                assertTrue(Strings.CS.startsWith(err.getMessage(), name + " is blank"), err.getMessage());
+            }
+            assertThrows(GradleException.class, () -> GradleSettings.flag(Map.of("codiqo.sourceHidden", blank)::get, "codiqo.sourceHidden", true));
+        }
+        assertNull(GradleSettings.text(_ -> null, "codiqo.commitId", null), "a run that names no commit analyses HEAD");
+    }
+    /** trimmed, a hash key would hash a hidden project's names unlike the submissions made before */
+    @Test
+    void aTextOfThePluginsOwnIsKeptAsItWasWritten() {
+        assertEquals("key ", GradleSettings.text(Map.of("codiqo.sourceHashKey", "key ")::get, "codiqo.sourceHashKey", "block"));
     }
     /** written in the block on purpose, an empty filter is a value: it excludes nobody */
     @Test

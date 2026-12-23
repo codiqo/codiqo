@@ -45,8 +45,8 @@ public class CodiqoIndexCommitsTask extends DefaultTask {
                     .args(args)
                     .projectCode(projectCode)
                     .projectName(root.getName())
-                    .server(resolveCredential(ext, log).map(credential -> new HttpCodiqoServer(prop("codiqo.apiUrl", ext.getApiUrl()),
-                            prop("codiqo.resourceUrl", ext.getResourceUrl()), () -> credential, args.getConnectTimeout().toSeconds(),
+                    .server(resolveCredential(ext, log).map(credential -> new HttpCodiqoServer(GradleSettings.text(getProject(), "codiqo.apiUrl", ext.getApiUrl()),
+                            GradleSettings.text(getProject(), "codiqo.resourceUrl", ext.getResourceUrl()), () -> credential, args.getConnectTimeout().toSeconds(),
                             args.getReadTimeout().toSeconds(), projectCode, sourceHiding(root, ext), log)))
                     .outputFile(resolveOutputFile(root, ext).toPath())
                     .metadataFile(resolveMetadataFile(root, ext).toPath())
@@ -58,28 +58,25 @@ public class CodiqoIndexCommitsTask extends DefaultTask {
     /** a configured key, else the stored browser login; never the browser, which an index run has nobody to answer */
     private Optional<CodiqoCredential> resolveCredential(CodiqoExtension ext, Log log) throws IOException {
         return CodiqoCredentials.resolve(
-                prop("codiqo.apiKey", ext.getApiKey()),
-                prop("codiqo.authUrl", ext.getAuthUrl()),
-                prop("codiqo.resourceUrl", ext.getResourceUrl()),
+                GradleSettings.text(getProject(), "codiqo.apiKey", ext.getApiKey()),
+                GradleSettings.text(getProject(), "codiqo.authUrl", ext.getAuthUrl()),
+                GradleSettings.text(getProject(), "codiqo.resourceUrl", ext.getResourceUrl()),
                 false,
                 log);
     }
     private File resolveMetadataFile(Project root, CodiqoExtension ext) {
-        String override = prop("codiqo.indexMetadataFile", ext.getIndexMetadataFile());
+        String override = GradleSettings.text(getProject(), "codiqo.indexMetadataFile", ext.getIndexMetadataFile());
         if (StringUtils.isNotBlank(override)) {
             return new File(override);
         }
         return new File(root.getLayout().getBuildDirectory().getAsFile().get(), "codiqo/index-metadata.properties");
     }
     private File resolveOutputFile(Project root, CodiqoExtension ext) {
-        String override = prop("codiqo.indexOutputFile", ext.getIndexOutputFile());
+        String override = GradleSettings.text(getProject(), "codiqo.indexOutputFile", ext.getIndexOutputFile());
         if (StringUtils.isNotBlank(override)) {
             return new File(override);
         }
         return new File(root.getLayout().getBuildDirectory().getAsFile().get(), INDEX_OUTPUT_RELATIVE_PATH);
-    }
-    private String prop(String name, String fallback) {
-        return Optional.ofNullable(getProject().findProperty(name)).map(Object::toString).orElse(fallback);
     }
     /** read as the analysis reads it ({@link GradleModelCollector}): only a hidden run needs the key */
     private static SourceHiding sourceHiding(Project root, CodiqoExtension ext) {

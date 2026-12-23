@@ -64,9 +64,11 @@ attributed per module, so running an unrelated module's tests yields a correct b
 Every setting the Maven goals take is a project property of the same name here, or the `codiqo { … }`
 property named after it in camel case (`codiqo.review.timeoutMinutes` is `reviewTimeoutMinutes`); a `-P`
 property wins over the block, and a setting left unset keeps its default. A blank `-P` property counts as
-unset, as an unset CI variable passes it; to clear a text setting such as `excludeAuthorEmails`, set it to
-`''` in the block. A value its setting cannot read fails the build naming the setting: before any task runs
-for `codiqoSubmitAnalysis`, and as `codiqoIndexCommits` starts. The ones about Maven's own fork
+unset, as an unset CI variable passes it, except `codiqo.commitId`, `codiqo.apiUrl`,
+`codiqo.authUrl`, `codiqo.resourceUrl`, `codiqo.sourceHidden` and `codiqo.sourceHashKey`, which fail the
+build when they are blank (write `-Pcodiqo.sourceHidden=true`); to clear a text setting such as `excludeAuthorEmails`, set it to `''` in the block. A value its setting cannot
+read fails the build naming the setting: before any task runs for `codiqoSubmitAnalysis`, and as
+`codiqoIndexCommits` starts. The ones about Maven's own fork
 (`codiqo.buildTimeoutMinutes`, `codiqo.mavenHome`, `codiqo.timeMachineEnabled`) are read but change nothing
 on Gradle. Among them: `-Pcodiqo.commitId`,
 `-Pcodiqo.outputDirectory`, `-Pcodiqo.javaHome`, `-Pcodiqo.ignoreCoverage`, `-Pcodiqo.ignoreCpd`,

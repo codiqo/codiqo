@@ -71,13 +71,13 @@ public class GradleModelCollector {
         request.setRootVersion(String.valueOf(root.getVersion()));
         request.setGradleVersion(root.getGradle().getGradleVersion());
 
-        request.setCommitId(stringProp(root, "codiqo.commitId", null));
-        request.setAnalysisMaxHeap(stringProp(root, "codiqo.analysisMaxHeap", ext.getAnalysisMaxHeap()));
+        request.setCommitId(GradleSettings.text(root, "codiqo.commitId", null));
+        request.setAnalysisMaxHeap(GradleSettings.text(root, "codiqo.analysisMaxHeap", ext.getAnalysisMaxHeap()));
 
-        request.setApiUrl(stringProp(root, "codiqo.apiUrl", ext.getApiUrl()));
+        request.setApiUrl(GradleSettings.text(root, "codiqo.apiUrl", ext.getApiUrl()));
         resolveApiKey(root, ext).ifPresent(request::setApiKey);
-        request.setAuthUrl(stringProp(root, "codiqo.authUrl", ext.getAuthUrl()));
-        request.setResourceUrl(stringProp(root, "codiqo.resourceUrl", ext.getResourceUrl()));
+        request.setAuthUrl(GradleSettings.text(root, "codiqo.authUrl", ext.getAuthUrl()));
+        request.setResourceUrl(GradleSettings.text(root, "codiqo.resourceUrl", ext.getResourceUrl()));
 
         request.setSourceHidden(GradleSettings.flag(root, "codiqo.sourceHidden", ext.isSourceHidden()));
         /** only a hidden run reads the key: a plain run must not fail on a key it never uses */
@@ -279,7 +279,7 @@ public class GradleModelCollector {
      * that resolves to nothing is a misconfiguration, never an invitation to continue unauthenticated.
      */
     private static Optional<String> resolveApiKey(Project root, CodiqoExtension ext) {
-        String configured = stringProp(root, "codiqo.apiKey", ext.getApiKey());
+        String configured = GradleSettings.text(root, "codiqo.apiKey", ext.getApiKey());
         if (StringUtils.isBlank(configured)) {
             return Optional.empty();
         }
@@ -291,15 +291,12 @@ public class GradleModelCollector {
      * task reads it too, for the exclusions it stores
      */
     static Optional<String> resolveSourceHashKey(Project root, CodiqoExtension ext) {
-        String configured = stringProp(root, "codiqo.sourceHashKey", ext.getSourceHashKey());
+        String configured = GradleSettings.text(root, "codiqo.sourceHashKey", ext.getSourceHashKey());
         if (StringUtils.isBlank(configured)) {
             return Optional.empty();
         }
         return Optional.of(Env.resolve(configured).orElseThrow(() -> new GradleException(
                 "codiqo.sourceHashKey is set to '" + configured + "' but resolves to nothing — export that variable, or pass the key directly")));
-    }
-    private static String stringProp(Project project, String name, String fallback) {
-        return Optional.ofNullable(project.findProperty(name)).map(Object::toString).orElse(fallback);
     }
     /**
      * The lombok jar the Maven goal attaches to the language server as well, at the version pinned in this plugin's
