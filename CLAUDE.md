@@ -1808,7 +1808,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   turn that lost the answer (`LlmRelay.providerCount`, taken before and after it: a 429, a 5xx, an end point it could
   not reach or an answer cut short after it started, never a request the provider only refused, 400, 413 or 422), the
   commit's otherwise. The coordinator's turn spans the review up to it, and the parallel reviewers run within it and
-  share the relay, so their failures cannot be traced to one call; the labelling and triage turns count only their own. Everything else is Codiqo's: a relay, answer server or
+  share the relay, so their failures cannot be traced to one call, and neither can those of triage batches running at
+  the same time; the labelling turn counts only its own. Everything else is Codiqo's: a relay, answer server or
   OpenCode that would not start, connect or answer, a session that could not be created, a tag vocabulary the server
   cannot give after its retries, a trace that cannot be written after a review that succeeded, and a bug.
 - **Only a review that failed on the commit excludes it** (`LOCAL_REVIEW_FAILURE`, the error as the exclusion's
@@ -1829,7 +1830,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   short rate limit from an exhausted usage quota.
 - **Every review leaves a trace**: `ReviewTrace` writes the coordinator, its
   sub-agents (listed again at the end, since a failed review never listed them) and the labelling and triage forks, each
-  session's messages as OpenCode recorded them, tool calls with input and status, every tool output cut to 4,000
+  session's own messages as OpenCode recorded them (a fork's copy of the coordinator's history is left out), tool calls with input and status, every tool output cut to 4,000
   characters, to `codiqo-review-trace-<sha>.json` in `codiqo.review.traceDirectory` (the build's `target/codiqo`; the
   `review` goal writes beside its report; the GitHub Action puts it with the logs it redacts and uploads). It is written
   after the review, before `OpenCodeServer.close()` deletes the home and its session database, and also while the
@@ -1904,8 +1905,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
 - **The triage judges `RunArgs.reviewTriageBatch` (50) findings per turn, each batch in a fork of its own**, since a
   session gives one answer and one step's output ends at `reviewOutputLimit`: the one turn asked to judge the hundreds
   of findings of a commit that brought in generated code left findings without a verdict and excluded the commit.
-  `FindingTriage` collects the batches' verdicts, usages and answers; a batch that fails fails the review, and
-  `LocalReviewer.longestReview` counts one review timeout per batch.
+  `reviewTriageParallel` (4) batches run at a time, so the follow-ups keep within the 30 minutes the GitHub Action's
+  deadline leaves them. `FindingTriage` collects the batches' verdicts, usages and answers in the findings' order; a
+  batch that fails fails the review, and `LocalReviewer.longestReview` counts one review timeout per round.
 - **A review lasts until every reviewer has reported, in the foreground or the background.** OpenCode 2.3 runs every
   subagent in the background (its tool has no `background` input any more): the call returns at once and tells the
   model to end its response, and each reviewer's report, put in the coordinator's inbox, wakes it for a new run. Its

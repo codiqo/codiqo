@@ -12,9 +12,11 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -414,9 +416,33 @@ class LocalReviewTest {
 
         assertEquals(3, agents.prompts.size(), "the review and two of the three batches");
     }
+    /** the batches of a round are at the model together: each turn here answers only once the other has started */
+    @Test
+    void batchesOfARoundRunAtTheSameTime() throws Exception {
+        CyclicBarrier bothRunning = new CyclicBarrier(2);
+        ScriptedAgents.Step batch = turn -> {
+            try {
+                bothRunning.await(10, TimeUnit.SECONDS);
+            } catch (Exception err) {
+                throw new IOException("the other batch never started", err);
+            }
+            int line = turn.prompt.contains(finding(1).getMessage()) ? 1 : 2;
+            return answered(turn, AnswerTool.TRIAGE, verdicts(line));
+        };
+        RunArgs args = args();
+        args.setReviewTriageBatch(1);
+        args.setReviewTriageParallel(2);
+
+        ReviewVerdict verdict = reviewer(args, new ScriptedAgents(coordinator(1), batch, batch))
+                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
+
+        FindingTriage triage = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTriage().orElseThrow();
+        assertEquals(List.of(1, 2), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList(), "the findings' order, whichever turn ended first");
+    }
     private ReviewVerdict triageInPairs(ScriptedAgents agents, List<StaticFinding> findings) {
         RunArgs args = args();
         args.setReviewTriageBatch(2);
+        args.setReviewTriageParallel(1);
         return reviewer(args, agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> findings));
     }
     private ReviewVerdict review(ScriptedAgents agents) {

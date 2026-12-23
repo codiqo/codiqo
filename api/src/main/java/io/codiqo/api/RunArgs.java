@@ -737,6 +737,13 @@ public class RunArgs {
     private transient int reviewTriageBatch = 50;
 
     /**
+     * Local review: the triage turns that run at the same time. One after another, the batches of a commit with hundreds
+     * of findings can outlast the deadline the GitHub Action gives a commit, which leaves 30 minutes for the turns after
+     * the review and halts the project when it passes. Reviewers call the model in parallel in the same way.
+     */
+    private transient int reviewTriageParallel = 4;
+
+    /**
      * Local review: the calls an agent may make of its answer tool before its answer counts as refused. Every answer is
      * a tool call whose arguments are checked as it is made, and a refused call tells the agent what to correct within
      * the same turn; without a limit, an agent that keeps sending the same wrong answer would spend its steps on it until

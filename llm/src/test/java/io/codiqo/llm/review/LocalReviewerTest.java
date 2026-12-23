@@ -22,7 +22,7 @@ class LocalReviewerTest {
 
         assertEquals(Duration.ofMinutes(1 + 30 * 3), LocalReviewer.longestReview(args, 1));
         assertEquals(Duration.ofMinutes(1 + 30 * 2), LocalReviewer.longestReview(args, 0), "no finding, no triage turn");
-        assertEquals(Duration.ofMinutes(1 + 30 * 4), LocalReviewer.longestReview(args, args.getReviewTriageBatch() + 1), "a second triage turn");
+        assertEquals(Duration.ofMinutes(1 + 30 * 4), LocalReviewer.longestReview(args, args.getReviewTriageBatch() * args.getReviewTriageParallel() + 1), "a second round of triage turns");
     }
     /** the review's progress line counts every severity and adds reasoning to the output tokens, as the usage does */
     @Test

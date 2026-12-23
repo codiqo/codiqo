@@ -31,6 +31,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.codiqo.api.RunArgs;
 import io.codiqo.llm.NoopLog;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -71,6 +72,17 @@ class TurnTest {
     void stop() {
         turnEnds.countDown();
         server.stop(0);
+    }
+    /** OpenCode's fork copies the forked session's messages with their original times, which the trace holds already */
+    @Test
+    void aForksTraceHoldsOnlyWhatTheForkAdded() {
+        JsonNodeFactory json = JsonNodeFactory.instance;
+        JsonNode fork = json.objectNode().set("time", json.objectNode().put("created", 100));
+        JsonNode copied = json.objectNode().put("id", "copied").set("time", json.objectNode().put("created", 99));
+        JsonNode own = json.objectNode().put("id", "own").set("time", json.objectNode().put("created", 100));
+        JsonNode undated = json.objectNode().put("id", "undated");
+
+        assertEquals(List.of(own, undated), OpenCodeSessions.ownMessages(fork, List.of(copied, own, undated)));
     }
     @Test
     void aTurnIsSentOnce() throws Exception {

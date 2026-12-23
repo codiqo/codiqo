@@ -9,6 +9,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -21,6 +26,7 @@ import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Throwables;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
@@ -305,8 +311,10 @@ public class LocalReviewer {
     }
     /**
      * Triages the findings {@link RunArgs#getReviewTriageBatch()} at a time, each batch in a fork of its own: a session
-     * gives one answer, and a fork starts from the coordinator's context without the earlier batches' verdicts. A batch
-     * that fails fails the review, as a single triage turn does.
+     * gives one answer, and a fork starts from the coordinator's context without the other batches' verdicts. The
+     * batches run {@link RunArgs#getReviewTriageParallel()} at a time, so the provider's failures counted during one
+     * batch's turn can be another's: a batch that lost its answer then counts as the provider's failure, which halts the
+     * project instead of excluding the commit for good. A batch that fails fails the review.
      */
     private ReviewVerdict triage(
             ReviewSessions sessions,
@@ -325,25 +333,53 @@ public class LocalReviewer {
         triage.setVerdicts(Lists.newArrayList());
         triage.setFindings(findings);
         try (ProgressStage stage = ProgressStage.start(args, "triage")) {
-            for (List<StaticFinding> batch : Lists.partition(findings, args.getReviewTriageBatch())) {
-                String forkId = sessions.fork(sessionId);
-                forkIds.add(forkId);
-                log.info("triaging %d of %d static-analysis findings in session %s, a fork of %s", batch.size(), findings.size(), forkId, sessionId);
-                answers.expect(forkId, new TriageAnswerKind(batch));
-                Optional<ReviewVerdict> failed = ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.triagePrompt(args, batch, previousFindings), AnswerTool.TRIAGE);
+            for (List<List<StaticFinding>> round : Lists.partition(Lists.partition(findings, args.getReviewTriageBatch()), args.getReviewTriageParallel())) {
+                List<Callable<Optional<ReviewVerdict>>> turns = Lists.newArrayList();
+                List<String> roundIds = Lists.newArrayList();
+                for (List<StaticFinding> batch : round) {
+                    String forkId = sessions.fork(sessionId);
+                    forkIds.add(forkId);
+                    roundIds.add(forkId);
+                    log.info("triaging %d of %d static-analysis findings in session %s, a fork of %s", batch.size(), findings.size(), forkId, sessionId);
+                    answers.expect(forkId, new TriageAnswerKind(batch));
+                    turns.add(() -> ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.triagePrompt(args, batch, previousFindings), AnswerTool.TRIAGE));
+                }
+
+                Optional<ReviewVerdict> failed = together(turns);
                 if (failed.isPresent()) {
                     return failed.get();
                 }
-                ForkAnswer<FindingTriage> answer = forkAnswer(sessions, answers, forkId, FindingTriage.class);
-
-                triage.getVerdicts().addAll(answer.getParsed().getVerdicts());
-                triage.getAnswers().add(answer.getAnswer());
-                triage.getUsages().add(answer.getUsage());
+                for (String forkId : roundIds) {
+                    ForkAnswer<FindingTriage> answer = forkAnswer(sessions, answers, forkId, FindingTriage.class);
+                    triage.getVerdicts().addAll(answer.getParsed().getVerdicts());
+                    triage.getAnswers().add(answer.getAnswer());
+                    triage.getUsages().add(answer.getUsage());
+                }
             }
             stage.detail(String.format("%d verdicts on %d findings", triage.getVerdicts().size(), findings.size()));
             stage.succeeded();
         }
         return new ReviewVerdict.Succeeded(new ReviewOutcome(reviewed.getReview(), reviewed.getLabels(), Optional.of(triage)));
+    }
+    /** runs the turns at the same time and returns the first failure in their order; an interrupt cancels them all */
+    private static Optional<ReviewVerdict> together(List<Callable<Optional<ReviewVerdict>>> turns) throws IOException {
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Optional<ReviewVerdict> toReturn = Optional.empty();
+            for (Future<Optional<ReviewVerdict>> turn : executor.invokeAll(turns)) {
+                Optional<ReviewVerdict> failed = turn.get();
+                toReturn = toReturn.or(() -> failed);
+            }
+            return toReturn;
+        } catch (ExecutionException err) {
+            Throwables.throwIfInstanceOf(err.getCause(), IOException.class);
+            Throwables.throwIfUnchecked(err.getCause());
+            throw new IOException("a triage turn failed", err.getCause());
+        } catch (InterruptedException err) {
+            Thread.currentThread().interrupt();
+            InterruptedIOException toThrow = new InterruptedIOException("interrupted while the findings were triaged");
+            toThrow.initCause(err);
+            throw toThrow;
+        }
     }
     private <T> ForkAnswer<T> forkAnswer(ReviewSessions sessions, ReviewAnswers answers, String forkId, Class<T> type) throws IOException {
         ReviewAnswers.Accepted<T> answer = answers.accepted(forkId, type).orElseThrow();
@@ -410,15 +446,15 @@ public class LocalReviewer {
     }
     /**
      * The longest a review can legitimately take, for a caller that waits for it: the startup, then the coordinator's
-     * review, the labelling and one triage turn per batch of findings, every one a {@link ReviewSessions#awaitTurn}
+     * review, the labelling and one triage turn per round of batches, every one a {@link ReviewSessions#awaitTurn}
      * bounded on its own by {@link RunArgs#getReviewTimeout()}. A caller that allowed only one review timeout failed the build while every turn
      * was still inside its own limit, for example a 28-minute review followed by a 6-minute triage.
      *
      * @param findings how many static-analysis findings the review is asked to triage
      */
     public static Duration longestReview(RunArgs args, int findings) {
-        int triageTurns = Math.ceilDiv(findings, args.getReviewTriageBatch());
-        return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(2L + triageTurns));
+        int triageRounds = Math.ceilDiv(Math.ceilDiv(findings, args.getReviewTriageBatch()), args.getReviewTriageParallel());
+        return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(2L + triageRounds));
     }
     /**
      * The reviews with bugs submitted after the coordinator's answer, which the answer, the one carrier of the review's

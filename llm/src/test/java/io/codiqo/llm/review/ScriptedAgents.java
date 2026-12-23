@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
@@ -19,7 +20,6 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
-import com.google.common.collect.Queues;
 
 import com.networknt.schema.Error;
 import com.networknt.schema.SchemaRegistry;
@@ -44,8 +44,8 @@ class ScriptedAgents implements ReviewAgents {
     private static final int PROMPT_PREVIEW = 80;
     private static final SchemaRegistry SCHEMAS = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
 
-    /** every prompt the review sent, in order */
-    final List<String> prompts = Lists.newArrayList();
+    /** every prompt the review sent, in order; the triage's batches send theirs from threads of their own */
+    final List<String> prompts = Collections.synchronizedList(Lists.newArrayList());
 
     private final Deque<Step> steps;
     /** read by other threads too: a step's late review is submitted from a thread of its own while the coordinator's answer looks at its running sub-agents */
@@ -59,7 +59,7 @@ class ScriptedAgents implements ReviewAgents {
     private volatile boolean reviewersUncountable;
 
     ScriptedAgents(Step... steps) {
-        this.steps = Queues.newArrayDeque(List.of(steps));
+        this.steps = new ConcurrentLinkedDeque<>(List.of(steps));
     }
     @Override
     public String calledName(String toolName) {
