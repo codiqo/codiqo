@@ -113,6 +113,24 @@ class DiffLinesTest {
         assertEquals(List.of(new ChangeBlock(List.of(1), List.of(1))), lines.getBlocks());
     }
     @Test
+    void aBlankContextLineWithoutItsSpaceIsStillALineOfBothFiles() {
+        DiffLines lines = DiffLines.read(Joiner.on(StringUtils.LF).join(
+                "diff --git a/Foo.java b/Foo.java",
+                "--- a/Foo.java",
+                "+++ b/Foo.java",
+                "@@ -1,5 +1,5 @@",
+                " a();",
+                "-b();",
+                "+c();",
+                StringUtils.EMPTY,
+                "-d();",
+                "+e();",
+                " f();",
+                StringUtils.EMPTY), C_STYLE);
+
+        assertEquals(List.of(new ChangeBlock(List.of(2), List.of(2)), new ChangeBlock(List.of(4), List.of(4))), lines.getBlocks());
+    }
+    @Test
     void aDiffWhoseHunkIsCutShortIsRefused() {
         String cut = StringUtils.substringBefore(TWO_HUNK_DIFF, "-import org.springframework") + "diff --git a/B.java b/B.java\n";
 

@@ -82,8 +82,9 @@ public final class DiffLines {
         while (ptr < end) {
             int lineEnd = RawParseUtils.nextLF(buf, ptr);
             /**
-             * Anything else is git's "\ No newline at end of file", which is no line of either file. It can stand
-             * between the deleted and the added half of one block, so it does not end the block either.
+             * A blank context line may come without its leading space (git's diff.suppressBlankEmpty writes it so). Anything
+             * else is git's "\ No newline at end of file", which is no line of either file. It can stand between the
+             * deleted and the added half of one block, so it does not end the block either.
              */
             switch (buf[ptr]) {
                 case ADDED_PREFIX -> {
@@ -108,7 +109,7 @@ public final class DiffLines {
                     }
                     oldLine++;
                 }
-                case CONTEXT_PREFIX -> {
+                case CONTEXT_PREFIX, LF -> {
                     closeRun(runDeleted, runAdded);
                     oldLine++;
                     newLine++;
