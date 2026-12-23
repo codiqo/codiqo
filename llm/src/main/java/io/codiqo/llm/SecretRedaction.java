@@ -1,4 +1,6 @@
-package io.codiqo.submit;
+package io.codiqo.llm;
+
+import static java.util.function.Predicate.not;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -7,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -20,13 +23,15 @@ import com.google.common.collect.Sets;
 
 import lombok.experimental.UtilityClass;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Scrubs the values of the environment's secrets out of every string of a JSON document that leaves the machine, the
- * review's trace: its tool outputs are whatever the agents' commands printed, and those commands ran with the build's
- * environment. The same rules as the GitHub Action's log redaction, which runs only after the submission: the
+ * Scrubs the values of the environment's secrets out of what leaves the machine: the review's trace, a halt's text and
+ * every request a review's agents make of the model. The agents may run any command and read any file, so a tool output
+ * can hold a secret the build's environment holds as well, most often a registry password from
+ * {@code ~/.m2/settings.xml}. A secret that is in no such variable is not recognised. The same rules as the GitHub Action's log redaction, which runs only after the submission: the
  * variables it names and every variable whose name says it holds a secret, raw and Base64-encoded.
  */
 @UtilityClass
@@ -37,6 +42,9 @@ public class SecretRedaction {
 
     /** shorter values are too likely to be ordinary words */
     private static final int MIN_LENGTH = 8;
+    /** a password of letters alone is an ordinary word up to this length, and taken for a generated token from it on */
+    private static final int WORD_LIMIT = 16;
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
     private static final String NAME_SEPARATORS = "," + StringUtils.LF;
     private static final Set<String> ALWAYS = Set.of("CODIQO_API_KEY", "CODIQO_SETTINGS_XML");
     private static final Pattern SECRET_NAME = Pattern.compile("(?i).*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL).*");
@@ -46,6 +54,23 @@ public class SecretRedaction {
         if (CollectionUtils.isNotEmpty(secrets)) {
             redact(document, secrets);
         }
+    }
+    /**
+     * The body of a request to the model without the environment's secrets. A value that reads as an ordinary word stays,
+     * unlike in a trace: a database password such as {@code postgres}, common in a CI job, is also a package, a path and
+     * a dependency name, and masking it would have the agents review code and cite paths that do not exist.
+     *
+     * @param body a JSON document
+     */
+    public byte[] redactModelRequest(byte[] body, Map<String, String> environment) {
+        List<String> secrets = secrets(environment).stream().filter(not(SecretRedaction::isWord)).toList();
+        if (CollectionUtils.isEmpty(secrets)) {
+            return body;
+        }
+
+        JsonNode document = MAPPER.readTree(body);
+        redact(document, secrets);
+        return MAPPER.writeValueAsBytes(document);
     }
     public String redactText(String text, Map<String, String> environment) {
         return scrub(StringUtils.defaultString(text), secrets(environment));
@@ -76,21 +101,29 @@ public class SecretRedaction {
         }
         return toReturn;
     }
+    /** the variables of the environment that hold a secret: those the Action or the caller names, and those named like one */
+    public Set<String> secretNames(Map<String, String> environment) {
+        Set<String> named = Sets.newHashSet(ALWAYS);
+        named.addAll(Splitter.on(CharMatcher.anyOf(NAME_SEPARATORS)).trimResults().omitEmptyStrings().splitToList(environment.getOrDefault(REDACT_NAMES_VARIABLE, StringUtils.EMPTY)));
+
+        return environment.keySet().stream()
+                .filter(name -> BooleanUtils.or(new boolean[] { named.contains(name), SECRET_NAME.matcher(name).matches() }))
+                .collect(Collectors.toSet());
+    }
+    private boolean isWord(String secret) {
+        return BooleanUtils.and(new boolean[] { StringUtils.isAlpha(secret), StringUtils.length(secret) < WORD_LIMIT });
+    }
     /** longest first, so a secret that contains another is not left partly in place */
     private List<String> secrets(Map<String, String> environment) {
-        Set<String> names = Sets.newHashSet(ALWAYS);
-        names.addAll(Splitter.on(CharMatcher.anyOf(NAME_SEPARATORS)).trimResults().omitEmptyStrings().splitToList(environment.getOrDefault(REDACT_NAMES_VARIABLE, StringUtils.EMPTY)));
-
         Set<String> toReturn = Sets.newHashSet();
-        environment.forEach((name, value) -> {
-            if (BooleanUtils.or(new boolean[] { names.contains(name), SECRET_NAME.matcher(name).matches() })) {
-                for (String variant : List.of(value, Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)))) {
-                    if (StringUtils.length(variant) >= MIN_LENGTH) {
-                        toReturn.add(variant);
-                    }
+        for (String name : secretNames(environment)) {
+            String value = environment.get(name);
+            for (String variant : List.of(value, Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)))) {
+                if (StringUtils.length(variant) >= MIN_LENGTH) {
+                    toReturn.add(variant);
                 }
             }
-        });
+        }
         List<String> sorted = Lists.newArrayList(toReturn);
         sorted.sort(Comparator.comparingInt(String::length).reversed());
         return sorted;

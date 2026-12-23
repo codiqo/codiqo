@@ -25,8 +25,11 @@ import org.slf4j.event.Level;
 import org.zeroturnaround.process.Processes;
 import org.zeroturnaround.process.SystemProcess;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
+import io.codiqo.llm.SecretRedaction;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import lombok.Getter;
@@ -165,7 +168,7 @@ public final class OpenCodeServer implements Closeable {
          * skills under {@code ~/.claude}, which the agents' permissions already hide.
          */
         Map<String, String> env = builder.environment();
-        env.keySet().removeIf(name -> Strings.CS.startsWith(name, OPENCODE_ENV_PREFIX));
+        closeEnvironment(env);
         env.put("OPENCODE_DISABLE_PROJECT_CONFIG", Boolean.TRUE.toString());
         env.put("OPENCODE_DISABLE_CLAUDE_CODE", Boolean.TRUE.toString());
         env.put("OPENCODE_SERVER_PASSWORD", password);
@@ -173,6 +176,17 @@ public final class OpenCodeServer implements Closeable {
             env.put("XDG_" + xdg + "_HOME", new File(home, xdg.toLowerCase(Locale.ROOT)).getAbsolutePath());
         }
         return builder.start();
+    }
+    /**
+     * Takes out of the environment OpenCode starts with, which every command its agents run inherits, OpenCode's own
+     * settings and the variables that hold a secret. The review calls the model through the relay and needs none of them,
+     * while its agents may run any command, {@code env} and {@code curl} included. The files a command can read are not
+     * covered: a password in {@code ~/.m2/settings.xml} stays readable, and only the relay keeps it from the model.
+     */
+    @VisibleForTesting
+    public static void closeEnvironment(Map<String, String> env) {
+        env.keySet().removeAll(SecretRedaction.secretNames(env));
+        env.keySet().removeIf(name -> Strings.CS.startsWith(name, OPENCODE_ENV_PREFIX));
     }
     /**
      * Readiness is OpenCode's own health route, the one its client waits on: {@code GET /api/info} answers 503

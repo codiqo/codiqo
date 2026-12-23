@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -134,6 +135,28 @@ class LlmRelayTest {
         ObjectNode expected = (ObjectNode) mapper.readTree(sent);
         expected.put("temperature", args.getReviewTemperature()).put("top_p", args.getReviewTopP());
         assertEquals(expected, mapper.readTree(upstreamBody.get()));
+    }
+    /** a tool output that printed a registry password goes to the model without it, wherever in the request it stands */
+    @Test
+    void aChatCompletionLeavesWithoutTheBuildsSecrets() throws Exception {
+        firstChunkRead.countDown();
+        String password = "s3cr3t-registry-pass";
+        ObjectNode chat = JSON.objectNode().put("model", "m");
+        chat.putArray("messages").addObject().put("role", "tool").put("tool_call_id", "c1").put("content", "<password>" + password + "</password>");
+
+        try (LlmRelay redacting = LlmRelay.start(relayArgs(), endpoint(RunArgs.loopbackUrl(upstream.getAddress().getPort()).encodedPath("/v1").build().toString(),
+                header -> header.accept(HttpHeaderNames.AUTHORIZATION.toString(), CREDENTIAL)), Map.of("REGISTRY_PASSWORD", password), new NoopLog())) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(redacting.getUrl() + "/chat/completions"))
+                    .header(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(redacting.getSecret()))
+                    .POST(HttpRequest.BodyPublishers.ofString(chat.toString()))
+                    .build();
+
+            assertEquals(HttpResponseStatus.OK.code(), http.send(request, HttpResponse.BodyHandlers.ofString()).statusCode());
+        }
+
+        JsonNode message = JsonMapper.builder().build().readTree(upstreamBody.get()).path("messages").path(0);
+        assertEquals("<password>***</password>", message.path("content").asString());
+        assertEquals("c1", message.path("tool_call_id").asString());
     }
     /** it could not leave with the review's sampling, so the turn fails rather than going on with the provider's */
     @Test

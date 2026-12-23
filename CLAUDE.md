@@ -1842,6 +1842,11 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   build's environment, and the Action redacts its logs only after the submission, so `SecretRedaction` scrubs every
   string of the trace first (the Action's rules: the variables it names, variables named like secrets, raw and
   Base64). The server keeps it 90 days and shows it only to those who may act on the commit.
+- **The build's secrets reach neither the agents' environment nor the model**, by the same rules (`SecretRedaction`):
+  `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold one, and `LlmRelay` takes their
+  values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry passwords. A value
+  that reads as an ordinary word (`postgres`) stays in a chat completion, where masking it would falsify the code under
+  review. Not covered: a secret that is in no such variable, and what an agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),

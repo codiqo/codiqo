@@ -17,6 +17,7 @@ import io.codiqo.client.ApiException;
 import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.client.model.MissingAnalysesModel;
 import io.codiqo.client.model.ProjectHaltRequestModel;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.llm.review.ReviewTrace;
 import io.codiqo.util.DownloadFailedException;
 import io.codiqo.util.Interrupts;

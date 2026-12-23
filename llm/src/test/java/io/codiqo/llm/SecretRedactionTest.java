@@ -1,10 +1,11 @@
-package io.codiqo.submit;
+package io.codiqo.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,23 @@ class SecretRedactionTest {
         SecretRedaction.redact(document, Map.of("DB_PASSWORD", secret));
 
         assertEquals(MAPPER.createObjectNode().put("out", "echo ***").put("auth", "Basic ***"), document);
+    }
+    /** masking a password that is also a word of the code would have the agents review code that does not exist */
+    @Test
+    void aModelRequestLosesTheSecretsButKeepsOrdinaryWords() {
+        ObjectNode request = MAPPER.createObjectNode().put("content", "db/postgres/Dao.java uses " + TOKEN + " and correcthorsebatterystaple");
+        Map<String, String> environment = Map.of("POSTGRES_PASSWORD", "postgres", "GITHUB_TOKEN", TOKEN, "DB_PASSWORD", "correcthorsebatterystaple");
+
+        byte[] redacted = SecretRedaction.redactModelRequest(MAPPER.writeValueAsBytes(request), environment);
+
+        assertEquals(MAPPER.createObjectNode().put("content", "db/postgres/Dao.java uses *** and ***"), MAPPER.readTree(redacted));
+    }
+    @Test
+    void namesTheVariablesThatHoldASecret() {
+        Map<String, String> environment = Map.of("HOME", "/home/runner", "some_api_key", "k", "CODIQO_SETTINGS_XML", "x", "REGISTRY_LOGIN", "y",
+                SecretRedaction.REDACT_NAMES_VARIABLE, "REGISTRY_LOGIN,ABSENT");
+
+        assertEquals(Set.of("some_api_key", "CODIQO_SETTINGS_XML", "REGISTRY_LOGIN"), SecretRedaction.secretNames(environment));
     }
     @Test
     void leavesOrdinaryVariablesShortValuesAndOtherTypesAlone() {
