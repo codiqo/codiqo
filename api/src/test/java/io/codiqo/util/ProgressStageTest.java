@@ -60,6 +60,15 @@ class ProgressStageTest {
         assertEquals(List.of("ABORT", "local review failed: the LLM provider answered 429 132 times", "review trace /tmp/codiqo-review-trace-abc.json"),
                 List.of(lines.get(0)).subList(1, 4));
     }
+    /** the GitHub Action reads these fields by position */
+    @Test
+    void modelCallsAreOneLineOfCounts() throws IOException {
+        RunArgs args = argsWritingTo(tempDir.resolve("progress.tsv"));
+
+        ProgressStage.modelCalls(args, 2, 37, 1, 1766500000000L);
+
+        assertEquals(List.of("MODEL", "2", "37", "1", "1766500000000"), List.of(read(args).get(0)).subList(1, 6));
+    }
     @Test
     void writesNothingWithoutAProgressFile() {
         try (ProgressStage stage = ProgressStage.start(new RunArgs(), "index")) {

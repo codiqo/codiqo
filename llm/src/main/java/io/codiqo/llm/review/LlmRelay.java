@@ -152,6 +152,7 @@ public final class LlmRelay implements AutoCloseable {
      * recorded to say which.
      */
     private final AtomicReference<String> lastRateLimitText = new AtomicReference<>();
+    private final ModelActivity activity;
     private final Log log;
 
     private LlmRelay(LoopbackServer loopback, RunArgs args, ReviewEndpoint upstream, Map<String, String> environment, Log log) {
@@ -172,6 +173,7 @@ public final class LlmRelay implements AutoCloseable {
         this.temperature = args.getReviewTemperature();
         this.topP = args.getReviewTopP();
         this.environment = Objects.requireNonNull(environment);
+        this.activity = new ModelActivity(args);
         this.log = Objects.requireNonNull(log);
     }
     public String getUrl() {
@@ -229,7 +231,9 @@ public final class LlmRelay implements AutoCloseable {
             if (loopback.isAuthorized(exchange)) {
                 String path = Strings.CS.removeStart(exchange.getRequestURI().getRawPath(), API_PREFIX);
                 if (FORWARDED_CALLS.contains(exchange.getRequestMethod() + StringUtils.SPACE + path)) {
-                    forward(exchange, path);
+                    try (ModelActivity.Call call = activity.start()) {
+                        forward(exchange, path, call);
+                    }
                 } else {
                     log.warn("llm relay: refused %s %s, which is not a call the agents make", exchange.getRequestMethod(), exchange.getRequestURI().getRawPath());
                     respond(exchange, HttpResponseStatus.NOT_FOUND.code(), error("not relayed", "invalid_request_error"));
@@ -239,7 +243,7 @@ public final class LlmRelay implements AutoCloseable {
             }
         }
     }
-    private void forward(HttpExchange exchange, String path) throws IOException {
+    private void forward(HttpExchange exchange, String path, ModelActivity.Call call) throws IOException {
         URI target = upstream.newBuilder().addPathSegments(Strings.CS.removeStart(path, "/")).encodedQuery(exchange.getRequestURI().getRawQuery()).build().uri();
         byte[] body = exchange.getRequestBody().readAllBytes();
         if (CHAT_COMPLETIONS.equals(path)) {
@@ -346,9 +350,13 @@ public final class LlmRelay implements AutoCloseable {
             out.write(readAhead);
             byte[] buffer = IOUtils.byteArray();
             for (int read = upstreamRead(in, buffer, out, exchange, path, streamed); read >= 0; read = upstreamRead(in, buffer, out, exchange, path, streamed)) {
+                call.received();
                 out.write(buffer, 0, read);
                 out.flush();
             }
+        }
+        if (HttpStatusClass.valueOf(response.statusCode()) == HttpStatusClass.SUCCESS) {
+            call.answered();
         }
     }
     /**

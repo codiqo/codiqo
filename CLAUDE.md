@@ -1537,6 +1537,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   does not model as OpenCode sent it; its error bodies are the SDK's `ErrorObject`. A chat completion it cannot read is
   refused with 400, since it would leave without that sampling. Write OpenAI JSON with the SDK's
   models, never by hand.
+- The relay writes the model's calls to the build progress file (`ModelActivity`, `ProgressStage.modelCalls`:
+  `epochMillis MODEL open answered failed lastDataEpochMillis`), which the GitHub Action shows in its status line. The
+  Action reads the fields by position: add new ones at the end.
 - The relay retries no call to the model: OpenCode retries a failed call itself (ten times, 2 s doubling to 10 s, or the
   answer's `retry-after-ms` up to 15 minutes), and the relay steers that instead of stacking its own retries on it. A
   429 goes back with the current rate-limit round's wait (60 s doubling to 10 minutes, `reviewRelayRateLimit*`), every
