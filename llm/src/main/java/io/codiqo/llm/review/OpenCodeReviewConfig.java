@@ -30,7 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>
  * Both agents run with the permissions of OpenCode's built-in {@code explore} agent ({@link #EXPLORE_ALLOWED}), less
- * the git writes and builds that would change the analysis clone ({@link #DENIED_SHELL}).
+ * web search, which a headless review cannot use, and the git writes and builds that would change the analysis clone
+ * ({@link #DENIED_SHELL}).
  */
 @UtilityClass
 public class OpenCodeReviewConfig {
