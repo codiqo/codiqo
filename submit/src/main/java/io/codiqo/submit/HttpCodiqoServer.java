@@ -127,6 +127,10 @@ public final class HttpCodiqoServer implements CodiqoServer {
         return ProjectHalts.halt(log, client, apiUrl, projectCode, commitSha, reason, detail, hiding.isHidden());
     }
     @Override
+    public boolean hidesSource() {
+        return hiding.isHidden();
+    }
+    @Override
     public ReviewTags projectTags() throws Exception {
         return ProjectTags.fetch(apiUrl, credential(), connectTimeoutSeconds, readTimeoutSeconds, projectCode, log);
     }

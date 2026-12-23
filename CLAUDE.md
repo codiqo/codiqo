@@ -1911,10 +1911,11 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `codemode: false`, as the review's does (checked on 2.1.1 and 2.1.2). The review waits until OpenCode lists the server
   as connected (`OpenCodeClient.awaitMcpConnected`, `GET /api/mcp`) before it starts, so a server OpenCode cannot reach
   costs nothing. The shared `answer-rules` are part of every answered prompt, the labelling and triage turns' included.
-- **The build's failed tests are explained in one fork after the triage** (`LocalReviewer.explainFailures`,
-  `TestFailuresAnswerKind`): `TestRuns` keeps the first `MAX_FAILED_TESTS` (30) failed tests with their output cut in the
-  middle to 2,000 characters, `CommitRun` hands them to `LocalReviewRun.attachTo` with the test run, and the turn gives
-  each a cause (`commit`, `other`, `unclear`) and a reason. No failed test, no turn. The result is part of the digest,
+- **The build's failed tests are explained in one fork beside the first triage round** (`LocalReviewer.triage`,
+  `TestFailuresAnswerKind`): `TestRuns` keeps the first `MAX_FAILED_TESTS` (30) failed tests with their output cut to
+  2,000 characters, its start and its last `Caused by:` lines kept, `CommitRun` hands them to `LocalReviewRun.attachTo` with the test run, and the turn gives
+  each a cause (`commit`, `other`, `unclear`) and a reason. No failed test, no turn, and none for a project that hides its source, which
+  sends no digest. It runs beside the batches because the GitHub Action's deadline leaves the follow-ups 30 minutes. The result is part of the digest,
   after the run's counts, and never a bug: a test an intended change left behind fails as well as one that caught a
   defect. The turn runs after the review, not as a tool the reviewers can ask, since the review usually ends before the
   tests do. Reviewers are told the tests are the build's, so `notChecked` never says they were not run. The review of

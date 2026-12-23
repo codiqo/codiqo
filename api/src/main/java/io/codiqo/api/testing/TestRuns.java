@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
@@ -22,11 +23,13 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.filefilter.FileFilterUtils;
 import org.apache.commons.io.filefilter.IOFileFilter;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.time.DateUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 
+import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.logging.Log;
@@ -41,7 +44,7 @@ public class TestRuns {
      * and answered on its own, so the hundreds a broken fixture fails, which share one cause, must not all be listed.
      */
     public static final int MAX_FAILED_TESTS = 30;
-    /** the characters kept of a failure's output, its middle cut: the exception comes first and its root cause last */
+    /** the characters kept of a failure's output: its start, where the exception is, and its last causes (see {@link #shortened}) */
     public static final int MAX_FAILURE_OUTPUT = 2_000;
 
     private static final String TEST_SUITE = "testsuite";
@@ -50,6 +53,15 @@ public class TestRuns {
     /** what a test that failed holds; a rerun surefire made of it, or a flaky test's failed first run, is another element */
     private static final Set<String> FAILED = Set.of("failure", "error");
     private static final String OUTPUT_CUT = "\n[...]\n";
+    private static final String CAUSED_BY = "Caused by:";
+    /** the frames kept below a cause's own line, the innermost, which say where it was thrown */
+    private static final int CAUSE_FRAMES = 3;
+    private static final int MAX_CAUSE_LINE = 300;
+    /**
+     * A report's text arrives as either event: surefire writes a stack trace as CDATA, which Woodstox, on the class path
+     * of the Maven plugin, reports as an event of its own, for which {@code isCharacters()} is false.
+     */
+    private static final Set<Integer> TEXT = Set.of(XMLStreamConstants.CHARACTERS, XMLStreamConstants.CDATA);
     private static final IOFileFilter JUNIT_REPORTS = FileFilterUtils.and(
             FileFilterUtils.prefixFileFilter("TEST-"),
             FileFilterUtils.suffixFileFilter(FilenameUtils.EXTENSION_SEPARATOR_STR + "xml"));
@@ -121,6 +133,8 @@ public class TestRuns {
             int suiteDepth = 0;
             String testCase = null;
             String failure = null;
+            /** a test's second failure, one of its clean-up, is left out */
+            boolean failed = false;
             StringBuilder output = new StringBuilder();
             while (xml.hasNext()) {
                 int event = xml.next();
@@ -134,13 +148,14 @@ public class TestRuns {
                         suiteDepth++;
                     } else if (TEST_CASE.equals(element)) {
                         testCase = xml.getAttributeValue(null, "classname") + "#" + xml.getAttributeValue(null, "name");
+                        failed = false;
                     } else if (SKIPPED.equals(element)) {
                         totals.skipped(testCase);
-                    } else if (FAILED.contains(element)) {
+                    } else if (BooleanUtils.and(new boolean[] { FAILED.contains(element), BooleanUtils.negate(failed) })) {
                         failure = StringUtils.defaultString(xml.getAttributeValue(null, "message"));
                         output.setLength(0);
                     }
-                } else if (BooleanUtils.and(new boolean[] { xml.isCharacters(), Objects.nonNull(failure) })) {
+                } else if (BooleanUtils.and(new boolean[] { TEXT.contains(event), Objects.nonNull(failure) })) {
                     output.append(xml.getText());
                 } else if (event == XMLStreamConstants.END_ELEMENT) {
                     String element = xml.getLocalName();
@@ -148,9 +163,10 @@ public class TestRuns {
                         suiteDepth--;
                     } else if (TEST_CASE.equals(element)) {
                         testCase = null;
-                    } else if (FAILED.contains(element)) {
+                    } else if (BooleanUtils.and(new boolean[] { FAILED.contains(element), Objects.nonNull(failure) })) {
                         totals.failed(testCase, StringUtils.defaultIfBlank(output.toString(), failure).strip());
                         failure = null;
+                        failed = true;
                     }
                 }
             }
@@ -160,6 +176,35 @@ public class TestRuns {
             log.warn("test report %s left out of the test run: %s", report, err.getMessage());
             return Optional.empty();
         }
+    }
+    /**
+     * A failure's output within {@link #MAX_FAILURE_OUTPUT}: its start, and below it the causes the cut would lose, the
+     * last of them first in line for the room, since a wrapped exception's root cause is the one that explains it. A
+     * cut through the middle alone kept the root cause's last frames, the runner's, and lost the line that names it.
+     */
+    private static String shortened(String output) {
+        if (output.length() <= MAX_FAILURE_OUTPUT) {
+            return output;
+        }
+
+        int room = MAX_FAILURE_OUTPUT / 2;
+        List<String> lines = Splitter.on(CharUtils.LF).splitToList(output.substring(room));
+        String causes = StringUtils.EMPTY;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            if (lines.get(i).strip().startsWith(CAUSED_BY)) {
+                String cause = lines.subList(i, Math.min(lines.size(), i + 1 + CAUSE_FRAMES)).stream()
+                        .map(line -> StringUtils.abbreviate(line, MAX_CAUSE_LINE))
+                        .collect(Collectors.joining(StringUtils.LF));
+                if (OUTPUT_CUT.length() + cause.length() + causes.length() > room) {
+                    break;
+                }
+                causes = OUTPUT_CUT + cause + causes;
+            }
+        }
+        if (causes.isEmpty()) {
+            return StringUtils.abbreviateMiddle(output, OUTPUT_CUT, MAX_FAILURE_OUTPUT);
+        }
+        return output.substring(0, MAX_FAILURE_OUTPUT - causes.length()) + causes;
     }
     /** reports are build output the analysed project controls, so they get no DTD and no external entities */
     private static XMLInputFactory factory() {
@@ -191,15 +236,12 @@ public class TestRuns {
             skipped += other.skipped;
             seconds += other.seconds;
             other.skippedTests.forEach(this::skipped);
-            other.failedTests.forEach(test -> failed(test.getName(), test.getOutput()));
+            other.failedTests.stream().limit(MAX_FAILED_TESTS - failedTests.size()).forEach(failedTests::add);
         }
-        /** a test's second failure, one of its clean-up, is left out; surefire names a failed class set-up with no method */
+        /** surefire names a failed class set-up with no method */
         private void failed(String testCase, String output) {
             if (StringUtils.isNotEmpty(testCase) && failedTests.size() < MAX_FAILED_TESTS) {
-                String name = Strings.CS.removeEnd(testCase, "#");
-                if (failedTests.isEmpty() || BooleanUtils.negate(name.equals(failedTests.getLast().getName()))) {
-                    failedTests.add(new FailedTest(name, StringUtils.abbreviateMiddle(output, OUTPUT_CUT, MAX_FAILURE_OUTPUT)));
-                }
+                failedTests.add(new FailedTest(Strings.CS.removeEnd(testCase, "#"), shortened(output)));
             }
         }
         private void skipped(String testCase) {

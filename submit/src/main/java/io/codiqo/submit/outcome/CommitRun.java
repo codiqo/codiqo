@@ -411,7 +411,11 @@ public final class CommitRun {
         if (review.isEmpty()) {
             return submit(ctx);
         }
-        ReviewVerdict verdict = review.get().attachTo(ctx, tests);
+        /**
+         * What the review says of the tests travels only in its digest, which a project that hides its source does not
+         * send, so there the failed tests would cost a model turn, and a failure of it the commit's score, for nothing.
+         */
+        ReviewVerdict verdict = review.get().attachTo(ctx, tests.filter(run -> BooleanUtils.negate(server.hidesSource())));
         if (verdict instanceof ReviewVerdict.Failed failed) {
             return failedReview(failed, ctx);
         }

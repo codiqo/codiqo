@@ -67,6 +67,36 @@ class TestRunsTest {
                 new FailedTest("a.ATest#twice", "first"),
                 new FailedTest("a.ATest", "set-up")), TestRuns.read(List.of(reports.toFile()), new NoopLog()).getFailedTests());
     }
+    /** a parameterised test's cases can share a name, and so can the tests two modules report */
+    @Test
+    void failedTestsOfOneNameAreEachNamed() throws IOException {
+        Path reports = Files.createDirectories(tempDir.resolve("reports"));
+        Files.writeString(reports.resolve("TEST-a.ATest.xml"), """
+                <testsuite name="a.ATest" tests="2" failures="2" errors="0" skipped="0" time="1">
+                  <testcase classname="a.ATest" name="same"><failure message="1"/></testcase>
+                  <testcase classname="a.ATest" name="same"><failure message="2"/></testcase>
+                </testsuite>""", StandardCharsets.UTF_8);
+        Path other = Files.createDirectories(tempDir.resolve("other"));
+        Files.writeString(other.resolve("TEST-a.ATest.xml"),
+                "<testsuite tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"1\"><testcase classname=\"a.ATest\" name=\"same\"><failure message=\"3\"/></testcase></testsuite>",
+                StandardCharsets.UTF_8);
+
+        assertEquals(List.of("1", "2", "3"),
+                TestRuns.read(List.of(reports.toFile(), other.toFile()), new NoopLog()).getFailedTests().stream().map(FailedTest::getOutput).toList());
+    }
+    /** the root cause's own line outlives the cut, however many of the runner's frames follow it */
+    @Test
+    void aCutStackTraceKeepsItsRootCause() throws IOException {
+        Path reports = Files.createDirectories(tempDir.resolve("reports"));
+        String frames = "\n at x".repeat(TestRuns.MAX_FAILURE_OUTPUT);
+        Files.writeString(reports.resolve("TEST-a.ATest.xml"), "<testsuite tests=\"1\" failures=\"0\" errors=\"1\" skipped=\"0\" time=\"1\"><testcase classname=\"a.ATest\" name=\"t\"><error>"
+                + "E: first" + frames + "\nCaused by: middle" + frames + "\nCaused by: root\n at thrower" + frames + "</error></testcase></testsuite>", StandardCharsets.UTF_8);
+
+        String output = TestRuns.read(List.of(reports.toFile()), new NoopLog()).getFailedTests().getFirst().getOutput();
+        assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
+        assertTrue(output.startsWith("E: first") && output.contains("\nCaused by: middle\n"), output);
+        assertTrue(output.endsWith("\nCaused by: root\n at thrower\n at x\n at x"), output);
+    }
     /** a stack trace is cut in its middle, since its root cause is at its end */
     @Test
     void boundsTheFailedTestsAndTheirOutput() throws IOException {

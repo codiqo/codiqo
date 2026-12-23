@@ -55,6 +55,8 @@ public interface CodiqoServer {
      * @param detail what an administrator reads behind it, the failure's stack trace for one
      */
     boolean halt(String commitSha, String reason, String detail);
+    /** whether the project hides its source, whose submissions carry none of the text a review writes */
+    boolean hidesSource();
     ReviewTags projectTags() throws Exception;
     /** best-effort: none when they cannot be fetched, or when the project hides its source ({@link PreviousFindings}) */
     List<PreviousFinding> previousFindings(String commitSha);

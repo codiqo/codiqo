@@ -479,6 +479,30 @@ class LocalReviewTest {
         assertEquals(3, sessionsTraced().size(), "the coordinator, its reviewer and the fork");
         agents.assertEveryStepRan();
     }
+    /** the turns that follow the review share its caller's deadline, so the failed tests' turn waits for no triage batch */
+    @Test
+    void theFailedTestsAreExplainedBesideTheTriage() throws Exception {
+        CyclicBarrier bothRunning = new CyclicBarrier(2);
+        ScriptedAgents.Step followUp = turn -> {
+            try {
+                bothRunning.await(10, TimeUnit.SECONDS);
+            } catch (Exception err) {
+                throw new IOException("the other turn never started", err);
+            }
+            if (turn.prompt.contains("a.StoreTest")) {
+                return answered(turn, AnswerTool.TESTS, "{\"failures\":[{\"id\":\"T1\",\"cause\":\"other\",\"reason\":\"no database\"}]}");
+            }
+            return answered(turn, AnswerTool.TRIAGE, verdicts(1));
+        };
+
+        ReviewVerdict verdict = reviewer(args(), new ScriptedAgents(coordinator(1), followUp, followUp)).reviewThenFollowUp(repository, "HEAD", Optional.empty(),
+                Optional.of(() -> List.of(finding(1))), Optional.of(() -> List.of(new FailedTest("a.StoreTest", "Connection refused"))));
+
+        LocalReviewer.ReviewOutcome outcome = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome();
+        assertEquals(1, outcome.getTriage().orElseThrow().getVerdicts().size());
+        assertEquals(1, outcome.getTestFailures().orElseThrow().getFailures().size());
+        assertEquals(4, sessionsTraced().size(), "the coordinator, its reviewer and both forks");
+    }
     @Test
     void aRunWithoutFailedTestsAsksNothing() throws Exception {
         ScriptedAgents agents = new ScriptedAgents(coordinator(1));

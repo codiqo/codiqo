@@ -424,6 +424,19 @@ class CommitRunTest {
         String reasoning = submission().getLocalReview().getReasoning();
         assertTrue(reasoning.endsWith("**Tests run by the build**: 18 run, 1 failed, 2 skipped"), reasoning);
     }
+    /** the digest never leaves a project that hides its source, so nothing about its tests is asked of the review */
+    @Test
+    void aHiddenSourceProjectsTestRunStaysOutOfTheReview() throws Exception {
+        server.hidesSource = true;
+        TestRun tests = TestRun.builder().tests(20).failures(1).errors(0).skipped(2).testTime(Duration.ofSeconds(3)).build();
+        build.test = () -> BuildVerdict.tested(tests, Optional.of(Duration.ofMinutes(2)));
+
+        CommitOutcome outcome = run(args(commit("src/main/java/a/A.java", "class A { int a; }")), reviewed(succeeded())).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        assertFalse(submission().getLocalReview().getReasoning().contains("Tests run by the build"));
+        assertEquals(20, submission().getTestRun().getTests(), "the counts are still submitted");
+    }
     /**
      * The test run prints Error Prone's warnings again only for the modules it recompiles, so the analysis reads the
      * findings of both runs, the compile run's first and each finding once.
