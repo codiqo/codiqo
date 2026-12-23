@@ -258,7 +258,7 @@ public final class GradleCommitBuild implements CommitBuild {
              * The merged file carries the OLDEST contributing part's timestamp, not the merge's own. A part left
              * behind by a PREVIOUS checkout is stale and only its age can say so, while a part whose Test task was
              * up-to-date this build is still valid. A fresh timestamp would hand
-             * JavaLanguageSpec.captureJacocoCoverage a file that always looks newer than the sources, permanently
+             * JvmCoverage.capture a file that always looks newer than the sources, permanently
              * disarming its staleness guard and letting one commit be scored with another commit's coverage.
              */
             if (BooleanUtils.negate(merged.setLastModified(oldestPart))) {

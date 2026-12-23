@@ -57,6 +57,7 @@ import io.codiqo.api.LanguageSupport;
 import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.SourceDates;
 import io.codiqo.api.SourceLanguage;
 import io.codiqo.api.code.CodeBlockInfo;
 import io.codiqo.api.code.DeclaredType;
@@ -208,6 +209,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                 }
             }
 
+            SourceDates sourceDates = new SourceDates();
             StopWatch stopWatch = StopWatch.createStarted();
             Files.walkFileTree(projectRoot.toPath(), new SimpleFileVisitor<>() {
                 /**
@@ -281,18 +283,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                             modules.owner(file).ifPresent(prj -> {
                                 FileTime fileTime = attrs.lastModifiedTime();
                                 if (Objects.nonNull(fileTime)) {
-                                    Date date = Date.from(fileTime.toInstant());
-                                    Optional<Date> opt = prj.latestModified();
-                                    if (opt.isEmpty() || opt.get().before(date)) {
-                                        prj.setLatestModified(date);
-                                    }
-
-                                    if (BooleanUtils.negate(prj.isTestResource(file))) {
-                                        Optional<Date> srcOpt = prj.latestSourceModified();
-                                        if (srcOpt.isEmpty() || srcOpt.get().before(date)) {
-                                            prj.setLatestSourceModified(date);
-                                        }
-                                    }
+                                    sourceDates.add(prj, prj.isTestResource(file), Date.from(fileTime.toInstant()));
                                 }
                             });
                             totalFiles.add(path);
@@ -395,6 +386,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                     .parsedFiles(Set.copyOf(parsedFiles))
                     .types(Lists.newArrayList(types))
                     .references(Lists.newArrayList(references))
+                    .sourceDates(sourceDates)
                     .totalFiles(totalFiles)
                     .skippedFiles(skippedFiles)
                     .ignoredFiles(ignoredFiles)

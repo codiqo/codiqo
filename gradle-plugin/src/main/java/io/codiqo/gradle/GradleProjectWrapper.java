@@ -2,7 +2,6 @@ package io.codiqo.gradle;
 
 import java.io.File;
 import java.util.Collection;
-import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,12 +29,6 @@ public class GradleProjectWrapper implements JvmProjectSpec {
 
     @Getter(AccessLevel.NONE)
     private Optional<String> parent = Optional.empty();
-
-    @Getter(AccessLevel.NONE)
-    private Optional<Date> latestModified = Optional.empty();
-
-    @Getter(AccessLevel.NONE)
-    private Optional<Date> latestSourceModified = Optional.empty();
 
     private String description;
     private String version;
@@ -66,22 +59,6 @@ public class GradleProjectWrapper implements JvmProjectSpec {
     @Override
     public boolean isTestResource(File destination) {
         return declaredTestSourceRoots.stream().anyMatch(dir -> PathContainment.isUnder(dir, destination));
-    }
-    @Override
-    public void setLatestModified(Date date) {
-        this.latestModified = Optional.of(date);
-    }
-    @Override
-    public Optional<Date> latestModified() {
-        return latestModified;
-    }
-    @Override
-    public void setLatestSourceModified(Date date) {
-        this.latestSourceModified = Optional.of(date);
-    }
-    @Override
-    public Optional<Date> latestSourceModified() {
-        return latestSourceModified;
     }
     @Override
     public Optional<String> parent() {

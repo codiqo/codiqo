@@ -399,7 +399,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
 
         /**
          * the JUnit XML is the analysis's only evidence that this task forked and ran something — it is what
-         * JavaLanguageSpec.expectsCoverage reads to tell a module whose tests produced no coverage from a module that
+         * JvmCoverage.expectsCoverage reads to tell a module whose tests produced no coverage from a module that
          * legitimately has none. A project that turned the report off would make every module look test-less.
          */
         test.getReports().getJunitXml().getRequired().set(true);
