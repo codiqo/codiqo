@@ -11,7 +11,6 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.llm.FinalScoreCalculator;
 import io.codiqo.llm.LocalAssessment;
-import io.codiqo.llm.PromptBuilder.PromptContext;
 import io.codiqo.llm.SubmissionToRequestMapper;
 import io.codiqo.llm.VolumeScoreCalculator;
 import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
@@ -22,7 +21,7 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 import com.google.common.annotations.VisibleForTesting;
 
 /**
- * Scores a commit from its local assessment alone, with no model call and no prompt built: the labels, dimensions
+ * Scores a commit from its local assessment alone, with no model call: the labels, dimensions
  * and findings are the local review's, and the volume, diff classification, quality multiplier, bonus and risk follow
  * from them by rules ({@link FinalScoreCalculator#applyRules}). The review's own tokens were spent, and recorded,
  * through the LLM proxy.
@@ -52,29 +51,14 @@ public class LocalAssessmentScorer {
      *                        they decide the architecture quality factor
      */
     public Result score(AnalysisSubmissionModel submission, LlmScoringResponse localAssessment, LlmScoringResponse.Bugs reviewBugs) {
-        return score(requestMapper.apply(submission), localAssessment, reviewBugs);
-    }
-    /**
-     * The entry the server calls until it passes the submission itself. It compiles against the published engine, so
-     * this one can only go once a server without the call is released.
-     */
-    public Result score(LlmScoringRequest request, PromptContext context, LlmScoringResponse localAssessment, LlmScoringResponse.Bugs reviewBugs) {
-        request.setProjectTotalStatements(context.getProjectTotalStatements());
-        request.setProjectTotalMethods(context.getProjectTotalMethods());
-        request.setMethodCapQuantileProd(context.getMethodCapQuantileProd());
-        request.setMethodCapQuantileTest(context.getMethodCapQuantileTest());
-        request.setConstructorCapQuantileProd(context.getConstructorCapQuantileProd());
-        request.setConstructorCapQuantileTest(context.getConstructorCapQuantileTest());
-        return score(request, localAssessment, reviewBugs);
-    }
-    private Result score(LlmScoringRequest request, LlmScoringResponse localAssessment, LlmScoringResponse.Bugs reviewBugs) {
+        LlmScoringRequest request = requestMapper.apply(submission);
         PreComputedScores preComputedScores = volumeCalculator.calculate(request);
 
         LlmScoringResponse response = new LlmScoringResponse();
         LocalAssessment.overlay(response, localAssessment);
         finalScoreCalculator.applyRules(response, preComputedScores, request, reviewBugs);
         removeTestCodeEstimates(response, request);
-        log.info(String.format(Locale.ROOT, "scored from the local assessment by rules: %.2f, no prompt sent", response.getScore()));
+        log.info(String.format(Locale.ROOT, "scored from the local assessment by rules: %.2f", response.getScore()));
 
         return new Result(response, preComputedScores);
     }

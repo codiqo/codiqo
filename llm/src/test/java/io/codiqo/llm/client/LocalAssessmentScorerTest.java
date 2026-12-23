@@ -15,15 +15,17 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CodeUnitModel;
 import io.codiqo.client.model.CommitModel;
 import io.codiqo.client.model.FileChangeModel;
+import io.codiqo.client.model.LocationModel;
+import io.codiqo.client.model.MetricsModel;
 import io.codiqo.client.model.ProjectMetricsModel;
 import io.codiqo.client.model.ProjectModel;
+import io.codiqo.client.model.ProjectQualityModel;
+import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.llm.NoopLog;
-import io.codiqo.llm.PromptBuilder.PromptContext;
-import io.codiqo.llm.SubmissionToRequestMapper;
 import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
-import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringResponse;
 
 class LocalAssessmentScorerTest {
@@ -32,7 +34,7 @@ class LocalAssessmentScorerTest {
 
     @Test
     void scoresTheLocalAssessmentByRules() {
-        LocalAssessmentScorer.Result result = scorer.score(request(85.0), PromptContext.builder().args(args).build(), assessment(4), LlmScoringResponse.Bugs.builder().build());
+        LocalAssessmentScorer.Result result = scorer.score(covered(85.0), assessment(4), LlmScoringResponse.Bugs.builder().build());
 
         LlmScoringResponse response = result.getResponse();
         assertEquals("moves the retry policy into the client", response.getSummary());
@@ -48,7 +50,7 @@ class LocalAssessmentScorerTest {
         LlmScoringResponse.Bugs bugs = LlmScoringResponse.Bugs.builder()
                 .blocking(Lists.newArrayList(List.of(LlmScoringResponse.Bug.builder().title("lost update").build())))
                 .build();
-        LocalAssessmentScorer.Result result = scorer.score(request(85.0), PromptContext.builder().args(args).build(), assessment(6), bugs);
+        LocalAssessmentScorer.Result result = scorer.score(covered(85.0), assessment(6), bugs);
 
         assertEquals(0.4 * 5.5 / 6, result.getResponse().getArchitectureEffortBonus().getQualityFactor(), 1e-3);
     }
@@ -63,8 +65,8 @@ class LocalAssessmentScorerTest {
         assessment.setRequiresSeniorReview(5);
         assessment.setSeniorReviewReasons(List.of("changes the retry contract"));
 
-        LlmScoringResponse clean = scorer.score(request(85.0), PromptContext.builder().args(args).build(), assessment(4), LlmScoringResponse.Bugs.builder().build()).getResponse();
-        LlmScoringResponse response = scorer.score(request(85.0), PromptContext.builder().args(args).build(), assessment, LlmScoringResponse.Bugs.builder().build()).getResponse();
+        LlmScoringResponse clean = scorer.score(covered(85.0), assessment(4), LlmScoringResponse.Bugs.builder().build()).getResponse();
+        LlmScoringResponse response = scorer.score(covered(85.0), assessment, LlmScoringResponse.Bugs.builder().build()).getResponse();
 
         assertEquals(args.getArchitectureSolidPenalty(), response.getQualityMultiplier().getArchitectureAnalysis().getPenaltyImpact(), 1e-9);
         assertEquals(clean.getQualityMultiplier().getFinalMultiplier() + args.getArchitectureSolidPenalty(), response.getQualityMultiplier().getFinalMultiplier(), 1e-9);
@@ -94,16 +96,6 @@ class LocalAssessmentScorerTest {
         assertFalse(result.getPreComputedScores().isGlobalCapApplied());
         assertTrue(result.getPreComputedScores().getBaseEffort() > 0, "the build descriptor is scored by its lines, which need no project size");
     }
-    /** the server still calls the entry that takes the request and the project's figures apart */
-    @Test
-    void bothEntriesScoreASubmissionAlike() {
-        AnalysisSubmissionModel submission = submission().projectMetrics(new ProjectMetricsModel().totalStatements(8_000).totalMethods(900).methodCapQuantileProd(31));
-        LocalAssessmentScorer.Result expected = scorer.score(new SubmissionToRequestMapper(args).apply(submission),
-                PromptContext.builder().args(args).projectTotalStatements(8_000).projectTotalMethods(900).methodCapQuantileProd(31).build(),
-                assessment(4), LlmScoringResponse.Bugs.builder().build());
-
-        assertEquals(expected, scorer.score(submission, assessment(4), LlmScoringResponse.Bugs.builder().build()));
-    }
     private static AnalysisSubmissionModel submission() {
         FileChangeModel pom = new FileChangeModel().path("pom.xml").changeType(FileChangeModel.ChangeTypeEnum.MODIFY).diff("""
                 diff --git a/pom.xml b/pom.xml
@@ -121,16 +113,27 @@ class LocalAssessmentScorerTest {
                         .timestamp(OffsetDateTime.parse("2026-10-01T10:00:00Z")))
                 .files(Lists.newArrayList(List.of(pom)));
     }
-    private static LlmScoringRequest request(double coverage) {
-        return LlmScoringRequest.builder()
-                .changeSummary(LlmScoringRequest.ChangeSummary.builder().build())
-                .codeBlockChanges(Lists.newArrayList(List.of(LlmScoringRequest.CodeBlockChange.builder()
+    /** a commit with a changed method, since one that changes only build files gets no architecture bonus */
+    private static AnalysisSubmissionModel covered(double coverage) {
+        FileChangeModel service = new FileChangeModel().path("src/main/java/io/example/Service.java").changeType(FileChangeModel.ChangeTypeEnum.MODIFY)
+                .diff("""
+                        diff --git a/src/main/java/io/example/Service.java b/src/main/java/io/example/Service.java
+                        --- a/src/main/java/io/example/Service.java
+                        +++ b/src/main/java/io/example/Service.java
+                        @@ -4,3 +4,3 @@
+                             void handle() {
+                        -        send();
+                        +        retry(this::send);
+                             }
+                        """)
+                .codeUnits(Lists.newArrayList(List.of(new CodeUnitModel()
                         .signature("io/example/Service.handle()V")
-                        .file("io/example/Service.java")
-                        .operation(LlmScoringRequest.Operation.MODIFY)
-                        .build())))
-                .coverage(LlmScoringRequest.CoverageInfo.builder().changedLineCoverage(coverage).build())
-                .build();
+                        .kind(SymbolKindModel.METHOD)
+                        .operation(CodeUnitModel.OperationEnum.MODIFY)
+                        .location(new LocationModel().startLine(4).endLine(6))
+                        .metrics(new MetricsModel().cyclomaticComplexity(1).cognitiveComplexity(0).codeLines(3).nonCommentCodeLines(3).nonCommentCodeStatements(2)
+                                .directInvocationCount(2).parameterCount(0).fanOut(0).npath(1L).commentLines(0)))));
+        return submission().files(Lists.newArrayList(List.of(service))).projectQuality(new ProjectQualityModel().changedLineCoverage(coverage));
     }
     private static LlmScoringResponse assessment(int architectureImpact) {
         return LlmScoringResponse.builder()

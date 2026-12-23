@@ -302,15 +302,14 @@ public class LlmScoringResponse {
         private String file;
         private String signature;
         private CodeBlockCategory category;
-        /** the local review's one-sentence reason for a label above MECHANICAL; the scoring prompt gives none */
+        /** the local review's one-sentence reason for a label above MECHANICAL */
         private String reason;
-        /** whose judgment the label is, set when a local assessment is put over the response; never asked of a model */
+        /** whose judgment the label is, set when a local assessment is put on the response; never asked of a model */
         private CodeBlockCategorySource source;
     }
 
     public enum CodeBlockCategorySource {
-        LOCAL_REVIEW,
-        PROMPT
+        LOCAL_REVIEW
     }
 
     @Data
