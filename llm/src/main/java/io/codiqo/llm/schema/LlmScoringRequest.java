@@ -62,6 +62,23 @@ public class LlmScoringRequest {
     @JsonIgnore
     @Builder.Default
     private DriverScaler constructorScalerTest = DriverScaler.EMPTY;
+    /**
+     * The project's own size: its totals, and the 95th-percentile unit of each kind, which the global cap and the
+     * deletion ceiling are measured in. Zero where the submission carries no project metrics, and a cap whose
+     * percentiles are all zero does not apply.
+     */
+    @JsonIgnore
+    private long projectTotalStatements;
+    @JsonIgnore
+    private int projectTotalMethods;
+    @JsonIgnore
+    private int methodCapQuantileProd;
+    @JsonIgnore
+    private int methodCapQuantileTest;
+    @JsonIgnore
+    private int constructorCapQuantileProd;
+    @JsonIgnore
+    private int constructorCapQuantileTest;
 
     /**
      * Present when this is a diff-only degraded analysis of a build-breaking commit — no

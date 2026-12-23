@@ -73,6 +73,12 @@ The agents' review of one commit, run next to its analysis on the developer's si
 score.
 _Avoid_: LLM review, server review
 
+**Local assessment**:
+The judgment a local review gives of a commit, from which its score is computed: the units' labels, the task types,
+the quality dimensions, the architecture findings, the blast radius and the triage of the tools' findings. The bugs
+the review found are kept beside it.
+_Avoid_: prompt response, model answer
+
 **Review verdict**:
 How a local review ended: succeeded, failed on the commit, failed on the model provider, failed on Codiqo's side, or
 stopped. Only a review that failed on the commit excludes it; a provider or Codiqo failure halts the project.

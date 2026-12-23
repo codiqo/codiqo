@@ -57,6 +57,7 @@ import io.codiqo.client.model.JavaInfoModel;
 import io.codiqo.client.model.LineCoverageModel;
 import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.MetricsModel;
+import io.codiqo.client.model.ProjectMetricsModel;
 import io.codiqo.client.model.ProjectQualityModel;
 import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.lang.config.FileKind;
@@ -98,6 +99,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         List<FileChangeModel> files = trackedFiles(submission.getFiles());
         FileContext fileContext = buildFileContext(files);
         DriverScalers scalers = extractScalers(submission);
+        ProjectMetricsModel projectMetrics = Optional.ofNullable(submission.getProjectMetrics()).orElseGet(ProjectMetricsModel::new);
         List<String> branches = submission.getCommit().getBranches();
         List<CodeBlockChange> codeBlockChanges = mapCodeBlockChanges(files, fileContext);
 
@@ -135,6 +137,12 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .methodScalerTest(scalers.methodTest())
                 .constructorScalerProd(scalers.ctorProd())
                 .constructorScalerTest(scalers.ctorTest())
+                .projectTotalStatements(Optional.ofNullable(projectMetrics.getTotalStatements()).orElse(0))
+                .projectTotalMethods(Optional.ofNullable(projectMetrics.getTotalMethods()).orElse(0))
+                .methodCapQuantileProd(Optional.ofNullable(projectMetrics.getMethodCapQuantileProd()).orElse(0))
+                .methodCapQuantileTest(Optional.ofNullable(projectMetrics.getMethodCapQuantileTest()).orElse(0))
+                .constructorCapQuantileProd(Optional.ofNullable(projectMetrics.getConstructorCapQuantileProd()).orElse(0))
+                .constructorCapQuantileTest(Optional.ofNullable(projectMetrics.getConstructorCapQuantileTest()).orElse(0))
                 .build();
     }
     /**

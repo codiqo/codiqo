@@ -1,9 +1,12 @@
 package io.codiqo.llm.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -11,8 +14,15 @@ import org.junit.jupiter.api.Test;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CommitModel;
+import io.codiqo.client.model.FileChangeModel;
+import io.codiqo.client.model.ProjectMetricsModel;
+import io.codiqo.client.model.ProjectModel;
 import io.codiqo.llm.NoopLog;
 import io.codiqo.llm.PromptBuilder.PromptContext;
+import io.codiqo.llm.SubmissionToRequestMapper;
+import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
 import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringResponse;
 
@@ -60,6 +70,56 @@ class LocalAssessmentScorerTest {
         assertEquals(clean.getQualityMultiplier().getFinalMultiplier() + args.getArchitectureSolidPenalty(), response.getQualityMultiplier().getFinalMultiplier(), 1e-9);
         assertEquals(LlmScoringResponse.ModuleType.CORE_LIBRARY, response.getBlastRadiusAnalysis().getModuleType());
         assertEquals(5, response.getRequiresSeniorReview());
+    }
+    @Test
+    void aSubmissionIsScoredWithTheSizeOfItsProject() {
+        AnalysisSubmissionModel submission = submission().projectMetrics(new ProjectMetricsModel().totalStatements(8_000).totalMethods(900)
+                .methodCapQuantileProd(31).methodCapQuantileTest(15).constructorCapQuantileProd(7).constructorCapQuantileTest(3));
+        PreComputedScores scores = scorer.score(submission, assessment(4), LlmScoringResponse.Bugs.builder().build()).getPreComputedScores();
+
+        assertEquals(8_000, scores.getProjectTotalStatements());
+        assertEquals(900, scores.getProjectTotalMethods());
+        assertEquals(31, scores.getMethodCapQuantileProd());
+        assertEquals(15, scores.getMethodCapQuantileTest());
+        assertEquals(7, scores.getConstructorCapQuantileProd());
+        assertEquals(3, scores.getConstructorCapQuantileTest());
+        assertTrue(scores.getSizeFactor() > 0);
+    }
+    @Test
+    void aSubmissionWithoutProjectMetricsIsScoredAsOneOfAProjectOfSizeZero() {
+        LocalAssessmentScorer.Result result = scorer.score(submission(), assessment(4), LlmScoringResponse.Bugs.builder().build());
+
+        assertEquals(0, result.getPreComputedScores().getProjectTotalStatements());
+        assertEquals(0.0, result.getPreComputedScores().getSizeFactor());
+        assertFalse(result.getPreComputedScores().isGlobalCapApplied());
+        assertTrue(result.getPreComputedScores().getBaseEffort() > 0, "the build descriptor is scored by its lines, which need no project size");
+    }
+    /** the server still calls the entry that takes the request and the project's figures apart */
+    @Test
+    void bothEntriesScoreASubmissionAlike() {
+        AnalysisSubmissionModel submission = submission().projectMetrics(new ProjectMetricsModel().totalStatements(8_000).totalMethods(900).methodCapQuantileProd(31));
+        LocalAssessmentScorer.Result expected = scorer.score(new SubmissionToRequestMapper(args).apply(submission),
+                PromptContext.builder().args(args).projectTotalStatements(8_000).projectTotalMethods(900).methodCapQuantileProd(31).build(),
+                assessment(4), LlmScoringResponse.Bugs.builder().build());
+
+        assertEquals(expected, scorer.score(submission, assessment(4), LlmScoringResponse.Bugs.builder().build()));
+    }
+    private static AnalysisSubmissionModel submission() {
+        FileChangeModel pom = new FileChangeModel().path("pom.xml").changeType(FileChangeModel.ChangeTypeEnum.MODIFY).diff("""
+                diff --git a/pom.xml b/pom.xml
+                --- a/pom.xml
+                +++ b/pom.xml
+                @@ -1,3 +1,3 @@
+                 <project>
+                -    <version>1.2.0</version>
+                +    <version>1.3.0</version>
+                 </project>
+                """);
+        return new AnalysisSubmissionModel()
+                .project(new ProjectModel().code("org.example:service").name("service"))
+                .commit(new CommitModel().sha("0123456789abcdef0123456789abcdef01234567").message("bump the version").author("Jane")
+                        .timestamp(OffsetDateTime.parse("2026-10-01T10:00:00Z")))
+                .files(Lists.newArrayList(List.of(pom)));
     }
     private static LlmScoringRequest request(double coverage) {
         return LlmScoringRequest.builder()
