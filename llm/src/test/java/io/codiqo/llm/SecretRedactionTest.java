@@ -120,15 +120,17 @@ class SecretRedactionTest {
                     <server><configuration><httpHeaders>
                       <property><name>Authorization</name><value>Bearer tok-four</value></property>
                       <property><value>job-five</value><name>Job-Token</name></property>
+                      <property><name>X-JFrog-Art-Api</name><value>art-seven</value></property>
+                      <property><name>X-Auth</name><value>Bearer ${CI_AUTH}</value></property>
                       <property><name>Accept</name><value>application/json</value></property>
                     </httpHeaders></configuration></server>
                   </servers>
-                  <profiles><profile><properties><gpg.passphrase>six-six</gpg.passphrase><gpg.passphraseServerId>gpg.passphrase</gpg.passphraseServerId></properties></profile></profiles>
+                  <profiles><profile><properties><gpg.passphrase>six-six</gpg.passphrase><vault.secretId>vault-eight</vault.secretId><bad.token>&#9999999;</bad.token><gpg.passphraseServerId>gpg.passphrase</gpg.passphraseServerId></properties></profile></profiles>
                 </settings>
                 """, Map.of("NU", "robot1"));
 
-        assertEquals(Set.of("", "p&#64;ss-one", "p@ss-one", "<![CDATA[two</three]]>", "two</three", "Ab1${x}Cd2", "Bearer tok-four", "tok-four", "job-five", "six-six"), settings.getValues());
-        assertEquals(Set.of("NEXUS_PASS"), settings.getVariables());
+        assertEquals(Set.of("", "p&#64;ss-one", "p@ss-one", "<![CDATA[two</three]]>", "two</three", "Ab1${x}Cd2", "Bearer tok-four", "tok-four", "job-five", "six-six", "art-seven", "vault-eight", "&#9999999;"), settings.getValues());
+        assertEquals(Set.of("NEXUS_PASS", "x", "CI_AUTH"), settings.getVariables());
         assertEquals(Set.of("robot1"), settings.getUsernames());
     }
     /** a file in the place of a credential, named by the home directory, does not take the agents' home away */

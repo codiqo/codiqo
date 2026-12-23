@@ -27,11 +27,14 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     /** an element that holds text alone; possessive, since a long text would otherwise overflow the matcher's stack */
     private static final Pattern LEAF = Pattern.compile("<([\\w.:-]+)(?:\\s[^>]*)?>((?:<!\\[CDATA\\[.*?]]>|[^<]++)*+)</\\1\\s*>", Pattern.DOTALL);
     private static final Pattern PROPERTY = Pattern.compile("<property>(.*?)</property>", Pattern.DOTALL);
-    private static final Pattern CREDENTIAL_HEADER = Pattern.compile("(?i)(?:proxy-)?authorization|cookie");
-    /** elements named like a secret that hold a server's id or a file: {@code gpg.passphraseServerId}, {@code privateKey} */
-    private static final Pattern POINTER = Pattern.compile("(?i).*(?:Id|Name|Dir|Path|File|privateKey)$");
-    private static final Pattern REFERENCE = Pattern.compile("\\$\\{[^}]+}");
-    private static final Pattern VARIABLE = Pattern.compile("\\$\\{env\\.([^}]+)}");
+    /** headers whose names do not say secret or token: {@code Authorization}, {@code X-Auth}, {@code X-JFrog-Art-Api} */
+    private static final Pattern CREDENTIAL_HEADER = Pattern.compile("(?i).*(?:auth|cookie|api).*");
+    /** elements named like a secret that hold a server's id or a file: {@code gpg.passphraseServerId}, a server's {@code privateKey} */
+    private static final Pattern POINTER = Pattern.compile("(?i).*(?:ServerId|Name|Dir|Path|File)|privateKey");
+    /** a value taken from elsewhere as a whole, a header's scheme aside, holds no credential itself */
+    private static final Pattern REFERENCE = Pattern.compile("(?:\\S+\\s+)?\\$\\{[^}]+}");
+    /** Maven resolves an environment variable without the prefix as well */
+    private static final Pattern VARIABLE = Pattern.compile("\\$\\{(?:env\\.)?([^}]+)}");
 
     private MavenSettingsSecrets(Set<String> values, Set<String> variables, Set<String> usernames) {
         super(values, variables, usernames);
@@ -59,7 +62,7 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
             }
         }
         PROPERTY.matcher(text).results().map(found -> leaves(found.group(1))).forEach(property -> {
-            if (property.stream().anyMatch(leaf -> BooleanUtils.and(new boolean[] { "name".equals(leaf.getKey()), isCredential(decoded(leaf.getValue())) }))) {
+            if (property.stream().anyMatch(leaf -> BooleanUtils.and(new boolean[] { "name".equals(leaf.getKey()), isCredentialHeader(decoded(leaf.getValue())) }))) {
                 property.stream().filter(leaf -> "value".equals(leaf.getKey())).map(Pair::getValue).forEach(toReturn::add);
             }
         });
@@ -76,17 +79,26 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
         }
     }
     private static boolean isCredential(String name) {
-        return BooleanUtils.or(new boolean[] {
-                CREDENTIAL_HEADER.matcher(name).matches(),
-                BooleanUtils.and(new boolean[] { SecretRedaction.isSecretName(name), BooleanUtils.negate(POINTER.matcher(name).matches()) }) });
+        return BooleanUtils.and(new boolean[] { SecretRedaction.isSecretName(name), BooleanUtils.negate(POINTER.matcher(name).matches()) });
+    }
+    private static boolean isCredentialHeader(String name) {
+        return BooleanUtils.or(new boolean[] { CREDENTIAL_HEADER.matcher(name).matches(), SecretRedaction.isSecretName(name) });
     }
     private static List<Pair<String, String>> leaves(String text) {
         return LEAF.matcher(text).results().map(found -> Pair.of(found.group(1), found.group(2).strip())).toList();
     }
+    /**
+     * A reference to a character that does not exist leaves the text as the file spells it: Maven refuses such settings, so
+     * they are found only beside a Gradle build, and failing over them would lose the halt that is being scrubbed.
+     */
     private static String decoded(String written) {
         if (CDATA.matcher(written).find()) {
             return CDATA.matcher(written).replaceAll("$1").strip();
         }
-        return StringEscapeUtils.unescapeXml(written);
+        try {
+            return StringEscapeUtils.unescapeXml(written);
+        } catch (IllegalArgumentException err) {
+            return written;
+        }
     }
 }
