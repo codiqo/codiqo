@@ -1908,8 +1908,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
 - **The triage judges `RunArgs.reviewTriageBatch` (50) findings per turn, each batch in a fork of its own**, since a
   session gives one answer and one step's output ends at `reviewOutputLimit`: the one turn asked to judge the hundreds
   of findings of a commit that brought in generated code left findings without a verdict and excluded the commit.
-  `reviewTriageParallel` (4) batches run at a time, so the follow-ups keep within the 30 minutes the GitHub Action's
-  deadline leaves them. `FindingTriage` collects the batches' verdicts, usages and answers in the findings' order; a
+  `reviewTriageParallel` (4) batches run at a time, which shortens the follow-ups, since the GitHub Action's deadline
+  leaves them 30 minutes; nothing caps the rounds. Batches that failed differently settle as the provider's failure when
+  one failed on the provider, as reviewers do. `FindingTriage` collects the batches' verdicts, usages and answers in the findings' order; a
   batch that fails fails the review, and `LocalReviewer.longestReview` counts one review timeout per round.
 - **A review lasts until every reviewer has reported, in the foreground or the background.** OpenCode 2.3 runs every
   subagent in the background (its tool has no `background` input any more): the call returns at once and tells the

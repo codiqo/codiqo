@@ -23,8 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Every session a review ran, written as the agents recorded it before closing them deletes the record (OpenCode's home,
  * and with it the session database): the coordinator, its reviewer sub-agents and the forks that labelled and triaged,
- * each with its messages in order, every tool call's input, status and output included. It is for reading what the
- * agents did: the submission sends it to the server, which shows it on the commit page; nothing judges by it.
+ * each with its own messages in order, every tool call's input, status and output included; the history a fork copied
+ * from the coordinator is left out. It is for reading what the agents did: the submission sends it to the server, which shows it on the commit page; nothing judges by it.
  */
 @UtilityClass
 public class ReviewTrace {

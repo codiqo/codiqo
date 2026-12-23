@@ -439,6 +439,33 @@ class LocalReviewTest {
         FindingTriage triage = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTriage().orElseThrow();
         assertEquals(List.of(1, 2), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList(), "the findings' order, whichever turn ended first");
     }
+    /** an exclusion would leave the commit unscored over a round the provider broke, whichever batch comes first */
+    @Test
+    void aRoundTheProviderBrokeIsTheProvidersFailure() {
+        ReviewVerdict verdict = triageTogether(
+                _ -> TurnEnd.Ending.STOPPED_ON_ITS_OWN,
+                _ -> new TurnEnd.Failed("provider.transport", "connection reset", false));
+
+        assertInstanceOf(ReviewVerdict.ProviderFailure.class, verdict);
+    }
+    /** a turn that broke on Codiqo's side halts the project, where the other batch's verdict would exclude the commit */
+    @Test
+    void aBatchThatThrowsOutranksOneTheCommitFailed() {
+        ReviewVerdict verdict = triageTogether(
+                _ -> TurnEnd.Ending.STOPPED_ON_ITS_OWN,
+                _ -> {
+                    throw new IOException("opencode is gone");
+                });
+
+        assertEquals("opencode is gone", assertInstanceOf(ReviewVerdict.CodiqoFailure.class, verdict).getError().getMessage());
+    }
+    private ReviewVerdict triageTogether(ScriptedAgents.Step first, ScriptedAgents.Step second) {
+        RunArgs args = args();
+        args.setReviewTriageBatch(1);
+        args.setReviewTriageParallel(2);
+        return reviewer(args, new ScriptedAgents(coordinator(1), first, second))
+                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
+    }
     private ReviewVerdict triageInPairs(ScriptedAgents agents, List<StaticFinding> findings) {
         RunArgs args = args();
         args.setReviewTriageBatch(2);

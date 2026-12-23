@@ -13,7 +13,7 @@ import lombok.NoArgsConstructor;
 public class FindingTriage {
     /** null when the answer has no such field, which {@link TriageAnswerKind} refuses instead of judging no finding */
     private List<FindingVerdict> verdicts;
-    /** what each triage turn used, in the order the turns ran, each a session of its own */
+    /** what each triage turn used, in the order of the findings, each a session of its own */
     private List<SessionUsage> usages = Lists.newArrayList();
     /** each triage turn's answer as it was submitted, in the same order */
     private List<String> answers = Lists.newArrayList();

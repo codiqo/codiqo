@@ -361,25 +361,37 @@ public class LocalReviewer {
         }
         return new ReviewVerdict.Succeeded(new ReviewOutcome(reviewed.getReview(), reviewed.getLabels(), Optional.of(triage)));
     }
-    /** runs the turns at the same time and returns the first failure in their order; an interrupt cancels them all */
+    /**
+     * Runs the turns at the same time, waits for all of them and settles them together ({@link ReviewSettlement#together}).
+     * A turn that threw failed on Codiqo's side, which halts the project and so outranks another turn's exclusion of the
+     * commit: its error is thrown, with the other turns' errors attached. An interrupt cancels every turn.
+     */
     private static Optional<ReviewVerdict> together(List<Callable<Optional<ReviewVerdict>>> turns) throws IOException {
+        List<ReviewVerdict> failures = Lists.newArrayList();
+        List<Throwable> thrown = Lists.newArrayList();
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            Optional<ReviewVerdict> toReturn = Optional.empty();
             for (Future<Optional<ReviewVerdict>> turn : executor.invokeAll(turns)) {
-                Optional<ReviewVerdict> failed = turn.get();
-                toReturn = toReturn.or(() -> failed);
+                try {
+                    turn.get().ifPresent(failures::add);
+                } catch (ExecutionException err) {
+                    thrown.add(err.getCause());
+                }
             }
-            return toReturn;
-        } catch (ExecutionException err) {
-            Throwables.throwIfInstanceOf(err.getCause(), IOException.class);
-            Throwables.throwIfUnchecked(err.getCause());
-            throw new IOException("a triage turn failed", err.getCause());
         } catch (InterruptedException err) {
             Thread.currentThread().interrupt();
             InterruptedIOException toThrow = new InterruptedIOException("interrupted while the findings were triaged");
             toThrow.initCause(err);
             throw toThrow;
         }
+
+        if (CollectionUtils.isNotEmpty(thrown)) {
+            Throwable first = thrown.iterator().next();
+            thrown.stream().skip(1).forEach(first::addSuppressed);
+            Throwables.throwIfInstanceOf(first, IOException.class);
+            Throwables.throwIfUnchecked(first);
+            throw new IOException("a triage turn failed", first);
+        }
+        return ReviewSettlement.together(failures);
     }
     private <T> ForkAnswer<T> forkAnswer(ReviewSessions sessions, ReviewAnswers answers, String forkId, Class<T> type) throws IOException {
         ReviewAnswers.Accepted<T> answer = answers.accepted(forkId, type).orElseThrow();
