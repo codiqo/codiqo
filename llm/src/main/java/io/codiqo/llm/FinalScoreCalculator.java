@@ -28,6 +28,7 @@ import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CallShape;
+import io.codiqo.api.diff.DiffLines;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.metrics.DriverScore;
 import io.codiqo.lang.config.FileKind;
@@ -296,7 +297,7 @@ public class FinalScoreCalculator {
         return toReturn;
     }
     private DiffAdjustment computeDiffAdjustment(LlmScoringResponse response, DiffClassification classification, PreComputedScores preComputed, LlmScoringRequest request) {
-        PerFileResult perFile = computePerFileFactors(classification, request);
+        PerFileResult perFile = computePerFileFactors(classification);
         Map<Pair<String, String>, Double> perBlockCoeff = buildPerBlockCoeff(response, preComputed);
         Map<Pair<String, String>, Double> perBlockMovedFactor = buildPerBlockMovedFactor(classification, preComputed, request);
 
@@ -341,7 +342,7 @@ public class FinalScoreCalculator {
                 continue;
             }
 
-            UnifiedDiffLines diffLines = UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter());
+            DiffLines diffLines = fc.diffLines();
             /**
              * The file's kind as the request names it: the kind of its language, which SubmissionToRequestMapper.mapLanguage
              * sets for every file whose path names a kind's language, else the one its path names, for a request built
@@ -357,8 +358,8 @@ public class FinalScoreCalculator {
 
             int[] movedInvocations = new int[blocks.size()];
             for (Integer line : CollectionUtils.emptyIfNull(entry.getMovedDeleted())) {
-                Integer anchor = diffLines.getCandidateDeletedAnchor().get(line);
-                String content = diffLines.getCandidateDeletedContent().get(line);
+                Integer anchor = diffLines.getDeletedAnchors().get(line);
+                String content = diffLines.getEffectiveDeleted().get(line);
                 /**
                  * Taken back from exactly the blocks that were billed the line's calls (deletedCallAnchors, recorded by
                  * the rule the client billed them with), so a line anchored on an annotation or between two adjacent
@@ -373,7 +374,7 @@ public class FinalScoreCalculator {
                 }
             }
             for (Integer line : CollectionUtils.emptyIfNull(entry.getMovedAdded())) {
-                String content = diffLines.getCandidateAddedContent().get(line);
+                String content = diffLines.getEffectiveAdded().get(line);
                 if (Objects.nonNull(content)) {
                     int idx = innermostBlockForLine(blocks, line, 0);
                     if (idx >= 0) {
@@ -503,14 +504,9 @@ public class FinalScoreCalculator {
             default -> throw new IllegalArgumentException("Unknown code block category: " + category);
         };
     }
-    private PerFileResult computePerFileFactors(DiffClassification classification, LlmScoringRequest request) {
+    private PerFileResult computePerFileFactors(DiffClassification classification) {
         if (classification.getPerFile().isEmpty()) {
             return PerFileResult.empty();
-        }
-
-        Map<String, FileChange> fileChangesByPath = Maps.newHashMapWithExpectedSize(request.getFileChanges().size());
-        for (FileChange fc : request.getFileChanges()) {
-            fileChangesByPath.put(fc.getPath(), fc);
         }
 
         populatePerFileScalars(classification);
@@ -522,8 +518,14 @@ public class FinalScoreCalculator {
         int totalMovedLines = 0;
         int totalRawLines = 0;
         double totalAdjustedLines = 0.0;
-        for (FileDiffClassification entry : classification.getPerFile()) {
-            FileChange fc = fileChangesByPath.get(entry.getFile());
+        /**
+         * Git lists a file that became a symbolic link, or stopped being one, as deleted and added under one path. The
+         * factors are kept by path, so only the path's last entry counts: adding up both would report raw lines the
+         * path's factor was not computed from.
+         */
+        Map<String, FileDiffClassification> lastEntryByPath = Maps.newLinkedHashMap();
+        classification.getPerFile().forEach(entry -> lastEntryByPath.put(entry.getFile(), entry));
+        for (FileDiffClassification entry : lastEntryByPath.values()) {
             int cosmeticAddedSize = sizeOfInts(entry.getCosmeticAdded());
             int cosmeticDeletedSize = sizeOfInts(entry.getCosmeticDeleted());
             int inPlacePairs = sizeOfPairs(entry.getInPlaceModifyPairs());
@@ -537,28 +539,7 @@ public class FinalScoreCalculator {
             int addedTotal = cosmeticAddedSize + inPlacePairs + trueModifyPairs + pureAddSize + inPlaceCollapsedAddedSize + movedAddedSize;
             int deletedTotal = cosmeticDeletedSize + inPlacePairs + trueModifyPairs + pureDeleteSize + movedDeletedSize;
 
-            /**
-             * The entries are derived on the server from the diff (DiffClassificationDeriver), so their totals match
-             * the effective line targets by construction. A mismatch means candidate filtering drifted from
-             * DiffStats.categorize; the file's factor cannot be trusted then, so the file is skipped and keeps its
-             * unadjusted effort.
-             */
-            if (addedTotal != fc.getLinesAdded()) {
-                log.warn("diffClassification.skipReason=addedTotalMismatch file='%s' addedTotal=%d linesAdded=%d",
-                        entry.getFile(),
-                        addedTotal,
-                        fc.getLinesAdded());
-                continue;
-            }
-            if (deletedTotal != fc.getLinesDeleted()) {
-                log.warn("diffClassification.skipReason=deletedTotalMismatch file='%s' deletedTotal=%d linesDeleted=%d",
-                        entry.getFile(),
-                        deletedTotal,
-                        fc.getLinesDeleted());
-                continue;
-            }
-
-            int rawLines = fc.getLinesAdded() + fc.getLinesDeleted();
+            int rawLines = addedTotal + deletedTotal;
             if (rawLines == 0) {
                 continue;
             }
@@ -726,7 +707,7 @@ public class FinalScoreCalculator {
         for (FileChange fc : CollectionUtils.emptyIfNull(request.getFileChanges())) {
             FileDiffClassification classification = classificationByFile.get(fc.getPath());
             if (Objects.nonNull(classification) && CollectionUtils.isNotEmpty(classification.getCosmeticDeleted()) && StringUtils.isNotBlank(fc.getDiff())) {
-                toReturn.put(fc.getPath(), UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter()).getCandidateDeletedAnchor());
+                toReturn.put(fc.getPath(), fc.diffLines().getDeletedAnchors());
             }
         }
         return toReturn;

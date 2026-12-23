@@ -7,18 +7,15 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
-import com.google.common.collect.Sets;
 
 import io.codiqo.api.diff.CallShape;
-import io.codiqo.api.diff.EffectiveLineParser;
+import io.codiqo.api.diff.DiffLines;
 import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.diff.NestedBlockRanges;
 import io.codiqo.client.model.CodeUnitModel;
@@ -42,34 +39,11 @@ public class EffectiveChangePopulator implements SubmissionPopulator {
             }
             IneffectiveLineFilter filter = LanguageCapabilities.filterFor(file);
             CallShape calls = LanguageCapabilities.kindScoredByUnits(file).map(FileKind::getCalls).orElse(CallShape.NONE);
-            Predicate<String> addedIneffective = filter.commentFilter();
-            Predicate<String> deletedIneffective = filter.commentOrImportFilter();
-            boolean trackDeleted = BooleanUtils.negate(filter.isNone());
-
-            Set<Integer> allAddedLines = Sets.newHashSet();
-            Set<Integer> effectiveAddedLines = Sets.newHashSet();
-            Map<Integer, List<String>> effectiveDeletedContents = Maps.newHashMap();
-            /**
-             * one pass over the diff populates all three line sets — raw added lines (new-method detection),
-             * effective added lines (changed-line counting), and effective deleted line contents (deleted-
-             * invocation counting) — instead of parsing the patch two or three times.
-             */
-            EffectiveLineParser.walk(diff, (kind, newLine, content) -> {
-                if (kind == EffectiveLineParser.LineKind.ADDED) {
-                    allAddedLines.add(newLine);
-                    String trimmed = content.trim();
-                    if (EffectiveLineParser.isEffective(trimmed, addedIneffective)) {
-                        effectiveAddedLines.add(newLine);
-                    }
-                } else if (kind == EffectiveLineParser.LineKind.DELETED) {
-                    if (trackDeleted) {
-                        String trimmed = content.trim();
-                        if (EffectiveLineParser.isEffective(trimmed, deletedIneffective)) {
-                            effectiveDeletedContents.computeIfAbsent(newLine, _ -> Lists.newArrayList()).add(trimmed);
-                        }
-                    }
-                }
-            });
+            DiffLines lines = DiffLines.read(diff, filter);
+            Set<Integer> allAddedLines = lines.getAddedLines();
+            Set<Integer> effectiveAddedLines = lines.getUnitAddedLines();
+            /** a file whose kind names no comment and no import bills no deleted call */
+            Map<Integer, List<String>> effectiveDeletedContents = filter.isNone() ? Map.of() : lines.effectiveDeletedByAnchor();
 
             List<int[]> blockRanges = collectBlockRanges(file.getCodeUnits());
 

@@ -14,6 +14,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Multiset;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.diff.DiffLines;
 import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
 import lombok.Value;
@@ -30,7 +31,7 @@ import lombok.Value;
  * while symmetric metrics fall below the threshold on short lines. Over-matching is bounded by a
  * size-ratio guard and a minimum-token filter; the LLM confirmation is the semantic backstop.
  * <p>
- * Matching is greedy 1:1 in (file, line) order over {@link UnifiedDiffLines} candidate lines, so
+ * Matching is greedy 1:1 in (file, line) order over {@link DiffLines} effective lines, so
  * results are deterministic for a given request and threshold and can be recomputed at every
  * consumption point (prompt build, validation, derivation) instead of being threaded as state.
  */
@@ -59,9 +60,9 @@ public class MovedLineDetector {
             List<LineEntry> added = Lists.newArrayList();
             for (FileChange fc : request.getFileChanges()) {
                 if (fc.isLinesJustificationRequired() && StringUtils.isNotBlank(fc.getDiff())) {
-                    UnifiedDiffLines diffLines = UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter());
-                    collectEntries(fc.getPath(), diffLines.getCandidateDeletedContent(), deleted);
-                    collectEntries(fc.getPath(), diffLines.getCandidateAddedContent(), added);
+                    DiffLines diffLines = fc.diffLines();
+                    collectEntries(fc.getPath(), diffLines.getEffectiveDeleted(), deleted);
+                    collectEntries(fc.getPath(), diffLines.getEffectiveAdded(), added);
                 }
             }
 

@@ -13,7 +13,8 @@ import org.apache.commons.lang3.BooleanUtils;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
-import io.codiqo.api.diff.EffectiveLineParser;
+import io.codiqo.api.diff.DiffLines;
+import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.CodeUnitModel;
@@ -38,7 +39,7 @@ public class StaticFindings {
                     .filter(tool -> StaticAnalysisLists.of(tool).isPresent())
                     .collect(Collectors.toSet());
             if (BooleanUtils.and(new boolean[] { Objects.nonNull(file.getDiff()), CollectionUtils.isNotEmpty(tools) })) {
-                Set<Integer> added = EffectiveLineParser.parseAddedLines(file.getDiff());
+                Set<Integer> added = DiffLines.read(file.getDiff(), IneffectiveLineFilter.NONE).getAddedLines();
                 for (CodeUnitModel unit : CollectionUtils.emptyIfNull(file.getCodeUnits())) {
                     for (DiagnosticModel diagnostic : CollectionUtils.emptyIfNull(unit.getDiagnostics())) {
                         if (BooleanUtils.and(new boolean[] { Optional.ofNullable(diagnostic.getTool()).map(DiagnosticModel.ToolEnum::getValue).filter(tools::contains).isPresent(), Objects.nonNull(diagnostic.getLocation()) })) {

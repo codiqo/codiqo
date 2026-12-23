@@ -242,18 +242,6 @@ class FinalScoreCalculatorTest {
 
         assertEquals(100.0 * 0.5 * args.getCategoryMechanicalCoeff(), response.getEffortBreakdown().getVolumeScore().getBlockEffortSum(), 0.01);
     }
-    /** the counts drift from the diff only when the two sides filter lines differently, and then the factor is not to be trusted */
-    @Test
-    void aFileWhoseCountsDoNotMatchItsDiffKeepsItsEffort() {
-        String diff = hunk(10, 10, "-a(1);", "+a(2);");
-        for (LlmScoringRequest request : List.of(requestWithFileChangeAndDiff("Foo.java", 2, 1, diff), requestWithFileChangeAndDiff("Foo.java", 1, 2, diff))) {
-            LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), request);
-
-            assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
-            assertEquals(0, vs.getLinesChangedRaw());
-            assertEquals(0, vs.getLinesChangedAdjusted());
-        }
-    }
     @Test
     void aFileNotEligibleForClassificationIsLeftOut() {
         FileChange foo = fileChange("Foo.java", 1, 1, true);
