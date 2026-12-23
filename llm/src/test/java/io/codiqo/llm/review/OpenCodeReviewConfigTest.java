@@ -182,6 +182,15 @@ class OpenCodeReviewConfigTest {
         assertTrue(coordinator.contains("\"qualityDimensions\"") && coordinator.contains("\"taskTypes\""), coordinator);
         assertTrue(reviewer.indexOf("ALSO ASSESS") < reviewer.indexOf("ANSWER RULES"), "the answer rules close the prompt");
     }
+    /** a required field the prompt's list leaves out costs a refused call, see requiredFields in OpenCodeReviewConfig */
+    @Test
+    void theCoordinatorIsToldEveryFieldItsAnswerNeeds() throws Exception {
+        String coordinator = OpenCodeReviewConfig.build(new RunArgs(), endpoint(RunArgs.DEFAULT_LLM_PROXY_URL, null), ANSWERS, StringUtils.EMPTY, NAMING_RULES, ReviewTags.NONE, false)
+                .path("agents").path(OpenCodeReviewConfig.COORDINATOR).path("system").asString();
+
+        assertTrue(coordinator.contains("at its top level: tasks, blocking, major, minor, summary, tags, taskTypes, taskComplexity, taskComplexityRationale, "
+                + "qualityDimensions, qualityMultiplier, blastRadiusAnalysis, requiresSeniorReview, seniorReviewReasons."), coordinator);
+    }
     /** the coordinator reuses the project's tags; with none known it is given no list at all, not an empty one */
     @Test
     void theCoordinatorIsGivenTheProjectsTags() throws Exception {

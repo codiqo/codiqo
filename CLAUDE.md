@@ -1851,8 +1851,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold or contain one, and `LlmRelay`
   takes their values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry
   passwords. A word in one case (`postgres`) or a path of this machine stays in a chat completion, where masking it
-  would falsify the code under review. Not covered: a secret in any other file, one a caller names in the Action's
-  `redact-env-names` until the Action passes that list to the submit step too, a proxy variable's credentials that no
+  would falsify the code under review. Not covered: a secret in any other file, a proxy variable's credentials that no
   other variable holds, a password under eight characters that does not mix both cases and digits, and what an agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
@@ -1887,6 +1886,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `hasBreakingChanges` and `breakingChangeType` beside it (`CoordinatorAnswerKind`'s `FlatBlastRadius`, read through
   its assessment mix-in). Asked for the nested `signatureChanges` object, GLM-5.3 wrote it as the list in 2 of
   about 100 reviews and failed them. `LlmScoringResponse` keeps the nested object everywhere else, the server included.
+- **The coordinator's prompt ends its answer's description with every field the schema requires**, read from the schema
+  (`requiredFields`). Described only in parts, the first call often came without `blastRadiusAnalysis`, was refused and
+  had to be repeated.
 - **The coordinator's `qualityDimensions` is an object keyed by dimension name**, and `assess-coordinator` shows one
   entry of it. Asked "for each of architectureImpact, …: {score, rationale, qualityGateMet}" without the wrapper,
   GLM-5.3 wrote a list in 2 of 48 reviews (once of single-key objects, once of nameless score objects whose dimension

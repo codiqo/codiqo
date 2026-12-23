@@ -20,6 +20,7 @@ import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.util.RequestAuthorizer;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import lombok.experimental.UtilityClass;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -258,6 +259,14 @@ public class OpenCodeReviewConfig {
             boolean navigation) {
         Context ctx = answering(answer, args);
         ctx.setVariable("navigation", navigation);
+        /**
+         * The coordinator's prompt describes its answer in parts, the bug lists first and the assessment's fields in a
+         * long list after them, and the coordinator left one of those fields, nearly always blastRadiusAnalysis, out of
+         * its first call often enough that the refusal and the repeated answer were routine. The prompt therefore ends
+         * that description with the whole list, read from the schema the call is checked against: a list written by hand
+         * would miss a field the schema comes to require.
+         */
+        ctx.setVariable("requiredFields", answer.inputSchema().path("required").valueStream().map(JsonNode::asString).toList());
         ctx.setVariable("callersTool", OpenCodeAnswerServer.calledName(NavigationTool.CALLERS.getToolName()));
         ctx.setVariable("referencesTool", OpenCodeAnswerServer.calledName(NavigationTool.REFERENCES.getToolName()));
         ctx.setVariable("implementationsTool", OpenCodeAnswerServer.calledName(NavigationTool.IMPLEMENTATIONS.getToolName()));
