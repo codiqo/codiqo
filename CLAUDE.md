@@ -1850,7 +1850,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   passwords. A word in one case (`postgres`) or a path of this machine stays in a chat completion, where masking it
   would falsify the code under review. Not covered: a secret in any other file, one a caller names in the Action's
   `redact-env-names` until the Action passes that list to the submit step too, a proxy variable's credentials that no
-  other variable holds, and what an agent's command does with a file it reads.
+  other variable holds, a password under eight characters that does not mix both cases and digits, and what an agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),
@@ -1910,7 +1910,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   of findings of a commit that brought in generated code left findings without a verdict and excluded the commit.
   `reviewTriageParallel` (4) batches run at a time, which shortens the follow-ups, since the GitHub Action's deadline
   leaves them 30 minutes; nothing caps the rounds. Batches that failed differently settle as the provider's failure when
-  one failed on the provider, as reviewers do. `FindingTriage` collects the batches' verdicts, usages and answers in the findings' order; a
+  one failed on the provider, as reviewers do. `FindingTriage` collects the batches' verdicts, usages and answers in the order of the batches; a
   batch that fails fails the review, and `LocalReviewer.longestReview` counts one review timeout per round.
 - **A review lasts until every reviewer has reported, in the foreground or the background.** OpenCode 2.3 runs every
   subagent in the background (its tool has no `background` input any more): the call returns at once and tells the

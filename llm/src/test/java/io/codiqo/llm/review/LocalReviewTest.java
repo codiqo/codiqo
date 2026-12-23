@@ -382,7 +382,7 @@ class LocalReviewTest {
     }
     /**
      * More findings than one triage turn takes are judged in several, each in a fork of its own that is asked about its
-     * batch alone, and the review ends with every verdict and every fork's usage, in the findings' order.
+     * batch alone, and the review ends with every verdict and every fork's usage, in the order of the batches.
      */
     @Test
     void manyFindingsAreTriagedInBatches() throws Exception {
@@ -437,7 +437,7 @@ class LocalReviewTest {
                 .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
 
         FindingTriage triage = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTriage().orElseThrow();
-        assertEquals(List.of(1, 2), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList(), "the findings' order, whichever turn ended first");
+        assertEquals(List.of(1, 2), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList(), "the order of the batches, whichever turn ended first");
     }
     /** an exclusion would leave the commit unscored over a round the provider broke, whichever batch comes first */
     @Test

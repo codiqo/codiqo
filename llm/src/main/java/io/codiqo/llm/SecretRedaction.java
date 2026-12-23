@@ -55,6 +55,8 @@ public class SecretRedaction {
 
     /** shorter values are too likely to be ordinary words */
     private static final int MIN_LENGTH = 8;
+    /** a generated password can be shorter: six or seven characters that mix both cases and digits are no ordinary word */
+    private static final Pattern SHORT_TOKEN = Pattern.compile("(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])\\S{6,}");
     /** a password of letters in one case is an ordinary word up to this length, and taken for a generated token from it on */
     private static final int WORD_LIMIT = 16;
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -209,7 +211,7 @@ public class SecretRedaction {
         return values.stream()
                 .filter(StringUtils::isNotEmpty)
                 .flatMap(value -> written(value, users))
-                .filter(written -> written.length() >= MIN_LENGTH)
+                .filter(written -> BooleanUtils.or(new boolean[] { written.length() >= MIN_LENGTH, SHORT_TOKEN.matcher(written).matches() }))
                 .distinct()
                 .sorted(Comparator.comparingInt(String::length).reversed())
                 .toList();

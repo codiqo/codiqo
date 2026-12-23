@@ -8,15 +8,18 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.text.StringEscapeUtils;
 
 import com.google.common.collect.Sets;
 
+import io.netty.handler.codec.http.QueryStringDecoder;
+
 /**
  * The credentials a Maven {@code settings.xml} holds: every element named like a secret (a server's {@code password} and
- * {@code passphrase}, a profile's {@code gpg.passphrase}) and every HTTP header that carries one, where a GitLab registry's
+ * {@code passphrase}, a profile's {@code gpg.passphrase}), the password in a mirror's or a repository's URL and every HTTP header that carries one, where a GitLab registry's
  * token is. A comment holds none, so an example password in one masks nothing. The text is matched, never parsed as XML:
  * Maven's own reader is lenient and accepts a byte order mark, an HTML entity and an undeclared namespace prefix, each of
  * which ends a standard parser before it reaches the servers, and their passwords would then reach the model.
@@ -26,6 +29,8 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     private static final Pattern CDATA = Pattern.compile("<!\\[CDATA\\[(.*?)]]>", Pattern.DOTALL);
     /** an element that holds text alone; possessive, since a long text would otherwise overflow the matcher's stack */
     private static final Pattern LEAF = Pattern.compile("<([\\w.:-]+)(?:\\s[^>]*)?>((?:<!\\[CDATA\\[.*?]]>|[^<]++)*+)</\\1\\s*>", Pattern.DOTALL);
+    /** the user and the password a URL carries, both percent-encoded there */
+    private static final Pattern URL_CREDENTIALS = Pattern.compile("://([^\\s/:@<]*):([^\\s/@<]+)@");
     private static final Pattern PROPERTY = Pattern.compile("<property>(.*?)</property>", Pattern.DOTALL);
     /** headers whose names do not say secret or token: {@code Authorization}, {@code X-Auth}, {@code X-JFrog-Art-Api} */
     private static final Pattern CREDENTIAL_HEADER = Pattern.compile("(?i).*(?:auth|cookie|api).*");
@@ -56,7 +61,7 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
         String text = COMMENT.matcher(settings).replaceAll(StringUtils.EMPTY);
         for (Pair<String, String> leaf : leaves(text)) {
             if ("username".equals(leaf.getKey())) {
-                toReturn.getUsernames().add(VARIABLE.matcher(decoded(leaf.getValue())).replaceAll(found -> Matcher.quoteReplacement(environment.getOrDefault(found.group(1), found.group()))));
+                toReturn.getUsernames().add(resolved(decoded(leaf.getValue()), environment));
             } else if (isCredential(leaf.getKey())) {
                 toReturn.add(leaf.getValue());
             }
@@ -65,6 +70,11 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
             if (property.stream().anyMatch(leaf -> BooleanUtils.and(new boolean[] { "name".equals(leaf.getKey()), isCredentialHeader(decoded(leaf.getValue())) }))) {
                 property.stream().filter(leaf -> "value".equals(leaf.getKey())).map(Pair::getValue).forEach(toReturn::add);
             }
+        });
+        URL_CREDENTIALS.matcher(text).results().forEach(found -> {
+            toReturn.getUsernames().add(resolved(percentDecoded(decoded(found.group(1))), environment));
+            toReturn.add(found.group(2));
+            toReturn.add(percentDecoded(decoded(found.group(2))));
         });
         return toReturn;
     }
@@ -78,6 +88,9 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
             getValues().add(StringUtils.substringAfterLast(value, StringUtils.SPACE));
         }
     }
+    private static String resolved(String username, Map<String, String> environment) {
+        return VARIABLE.matcher(username).replaceAll(found -> Matcher.quoteReplacement(environment.getOrDefault(found.group(1), found.group())));
+    }
     private static boolean isCredential(String name) {
         return BooleanUtils.and(new boolean[] { SecretRedaction.isSecretName(name), BooleanUtils.negate(POINTER.matcher(name).matches()) });
     }
@@ -86,6 +99,14 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     }
     private static List<Pair<String, String>> leaves(String text) {
         return LEAF.matcher(text).results().map(found -> Pair.of(found.group(1), found.group(2).strip())).toList();
+    }
+    /** a percent sign that encodes nothing leaves the text as it is: a password is often pasted into a URL unencoded */
+    private static String percentDecoded(String written) {
+        try {
+            return QueryStringDecoder.decodeComponent(Strings.CS.replace(written, "+", "%2B"));
+        } catch (IllegalArgumentException err) {
+            return written;
+        }
     }
     /**
      * A reference to a character that does not exist leaves the text as the file spells it: Maven refuses such settings, so

@@ -133,6 +133,30 @@ class SecretRedactionTest {
         assertEquals(Set.of("NEXUS_PASS", "x", "CI_AUTH"), settings.getVariables());
         assertEquals(Set.of("robot1"), settings.getUsernames());
     }
+    /** a mirror's URL can carry its password, which no element's name gives away */
+    @Test
+    void thePasswordInAUrlOfTheMavenSettingsIsRead() {
+        MavenSettingsSecrets settings = MavenSettingsSecrets.read("""
+                <settings><mirrors>
+                  <mirror><url>https://mirror-user:url%40pass+1@repo.example.com/maven</url></mirror>
+                  <mirror><url>https://bot:50%off@repo.example.com/maven</url></mirror>
+                  <mirror><url>https://bot:${env.MIRROR_PW}@repo.example.com:8443/maven</url></mirror>
+                  <mirror><url>https://repo.example.com:8443/@scope/maven</url></mirror>
+                </mirrors></settings>
+                """, Map.of());
+
+        assertEquals(Set.of("", "url%40pass+1", "url@pass+1", "50%off"), settings.getValues());
+        assertEquals(Set.of("MIRROR_PW"), settings.getVariables());
+        assertEquals(Set.of("mirror-user", "bot"), settings.getUsernames());
+    }
+    /** a short password that mixes both cases and digits is masked, and a variable that contains it does not reach the agents */
+    @Test
+    void aShortMixedPasswordIsASecret() {
+        Map<String, String> environment = Map.of("NEXUS_PASSWORD", "A1b2C3d", "CI_REPOSITORY_URL", "https://ci:A1b2C3d@repo.example.com/x.git", "DB_PASSWORD", "test12");
+
+        assertEquals("<password>***</password> test12", modelReads("<password>A1b2C3d</password> test12", environment));
+        assertEquals(Set.of("NEXUS_PASSWORD", "CI_REPOSITORY_URL", "DB_PASSWORD"), SecretRedaction.secretBearing(environment));
+    }
     /** a file in the place of a credential, named by the home directory, does not take the agents' home away */
     @Test
     void theHomeDirectoryIsNeverASecret() {
