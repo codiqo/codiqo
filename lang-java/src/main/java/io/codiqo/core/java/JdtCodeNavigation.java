@@ -293,6 +293,9 @@ public class JdtCodeNavigation implements CodeNavigation {
     }
     private static String undeclared(String name, NamedDeclarations found) {
         List<String> types = found.getTypes();
+        if (CollectionUtils.isNotEmpty(found.getMissing())) {
+            return "It may be declared in " + named(found.getMissing()) + ", which the classpath of the file's module does not have: grep the repository for it instead";
+        }
         if (types.isEmpty()) {
             return "Looked for by its name, no type on the classpath of the file's module has it either; a member is found as `Type.member`";
         }

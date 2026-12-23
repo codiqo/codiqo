@@ -42,7 +42,8 @@ public enum NavigationTool {
     DEFINITION("find_definition", "Shows where the symbol named `symbol` on line `line` of `path` is declared, with the code around the declaration."
             + " For a library's class it shows that class's code at the version the build uses (decompiled when the library has no source"
             + " jar), so there is no need to look for jars. A symbol `path` does not have is looked for by its name on the classpath of that file's"
-            + " module, its libraries and test code included: a type as `Type` or by its full name, a member, inherited or not, as `Type.member`,"
+            + " module, its libraries and test code included: a type as `Type` or by its full name, a member as `Type.member`,"
+            + " inherited when the type itself declares none of that name,"
             + " such as the class a library's class extends or another of its methods; `path` is then any source file of the module that uses it.", CodeNavigation::definitions, "declarations", "the compiler's model has no declaration for it");
 
     /** how many places one answer lists: a widely used method has hundreds of callers, and OpenCode cuts a tool's output at 51,200 bytes */
@@ -79,7 +80,7 @@ public enum NavigationTool {
 
         List<String> toReturn = Lists.newArrayList();
         if (answer.isByName()) {
-            toReturn.add(path + " does not have `" + symbol + "`, so it was looked for by its name on the classpath of that file's module: " + places.size() + StringUtils.SPACE + found + ".");
+            toReturn.add("`" + symbol + "` was not found as written at line " + line + " of " + path + ", so it was looked for by its name on the classpath of that file's module: " + places.size() + StringUtils.SPACE + found + ".");
             return listed(toReturn, places);
         }
         if (answer.getLine() != line) {

@@ -13,7 +13,7 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
  * the agent is told where it was found: it then sees which occurrence the answer is for.
  *
  * <p>
- * An answer found {@link #byName} has no such line: the file does not hold the symbol, and its places are the
+ * An answer found {@link #byName} has no such line: the symbol was not found in the file as it was asked, and its places are the
  * declarations of that name on the classpath of the file's module.
  */
 public final class CodeAnswer extends ImmutablePair<Integer, List<CodeReference>> {
@@ -29,7 +29,7 @@ public final class CodeAnswer extends ImmutablePair<Integer, List<CodeReference>
     public List<CodeReference> getPlaces() {
         return getRight();
     }
-    /** whether the places were found by the symbol's name alone, the file asked about not holding it */
+    /** whether the places were found by the symbol's name alone, not from a line of the file asked about */
     public boolean isByName() {
         return getLine() == NO_LINE;
     }

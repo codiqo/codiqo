@@ -16,6 +16,8 @@ public class NamedDeclarations {
     private List<String> types = Lists.newArrayList();
     /** whether the types are too many to show */
     private boolean ambiguous;
+    /** the types that are not on the classpath, an import of the file or a supertype, so the name can be declared there */
+    private List<String> missing = Lists.newArrayList();
     /** empty when the types do not have the member, or are too many to show */
     private List<Declaration> declarations = Lists.newArrayList();
 

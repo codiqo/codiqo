@@ -11,12 +11,14 @@ import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.jdt.core.Flags;
 import org.eclipse.jdt.core.ICompilationUnit;
 import org.eclipse.jdt.core.IField;
+import org.eclipse.jdt.core.IImportDeclaration;
 import org.eclipse.jdt.core.IJavaElement;
 import org.eclipse.jdt.core.IJavaProject;
 import org.eclipse.jdt.core.IMember;
 import org.eclipse.jdt.core.IMethod;
 import org.eclipse.jdt.core.ISourceRange;
 import org.eclipse.jdt.core.IType;
+import org.eclipse.jdt.core.ITypeHierarchy;
 import org.eclipse.jdt.core.JavaModelException;
 import org.eclipse.jdt.core.search.IJavaSearchConstants;
 import org.eclipse.jdt.core.search.SearchEngine;
@@ -45,7 +47,8 @@ public class DeclarationsByName implements IDelegateCommandHandler {
 
     /**
      * The arguments are the file's URI and the name. Answers {@code types}, the full names of the types the name or its
-     * qualifier stands for, {@code ambiguous}, whether those are too many to show, and {@code declarations}, each with its {@code uri}, its {@code line} counted from 0 or
+     * qualifier stands for, {@code ambiguous}, whether those are too many to show, {@code
+     * missing}, the types that are not on the classpath and so could not be looked at, and {@code declarations}, each with its {@code uri}, its {@code line} counted from 0 or
      * {@link #NO_SOURCE}, and the {@code member}'s name, left out for a type; null for a file no project holds.
      */
     @Override
@@ -56,16 +59,17 @@ public class DeclarationsByName implements IDelegateCommandHandler {
             return null;
         }
 
-        List<IType> types = types(file, name, monitor);
+        Set<String> missing = new TreeSet<>();
+        List<IType> types = types(file, name, missing, monitor);
         List<IMember> declared = new ArrayList<>();
         int memberAt = name.lastIndexOf('.');
         if (!types.isEmpty()) {
             declared.addAll(types);
         } else if (memberAt > 0) {
-            types = types(file, name.substring(0, memberAt), monitor);
+            types = types(file, name.substring(0, memberAt), missing, monitor);
             if (types.size() <= MAX_TYPES) {
                 for (IType type : types) {
-                    declared.addAll(members(type, name.substring(memberAt + 1), monitor));
+                    declared.addAll(members(type, name.substring(memberAt + 1), missing, monitor));
                 }
             }
         }
@@ -78,14 +82,15 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         for (IMember member : declared) {
             declarations.add(declaration(member));
         }
-        return Map.of("types", types.stream().map(type -> type.getFullyQualifiedName('.')).toList(), "ambiguous", ambiguous, "declarations", declarations);
+        return Map.of("types", types.stream().map(type -> type.getFullyQualifiedName('.')).toList(), "ambiguous", ambiguous, "missing", missing, "declarations", declarations);
     }
     /**
      * The types the name stands for: the one of exactly that full name, else the one the file's imports and package give
      * it, else every type on the project's classpath whose full name ends with it. Each full name is one type, the first
-     * on the classpath, which is the one the compiler reads.
+     * on the classpath, which is the one the compiler reads. A type the file imports from a library that is not there is
+     * {@code missing}: another type of its simple name would be shown as code the file does not call.
      */
-    private static List<IType> types(ICompilationUnit file, String name, IProgressMonitor monitor) throws JavaModelException {
+    private static List<IType> types(ICompilationUnit file, String name, Set<String> missing, IProgressMonitor monitor) throws JavaModelException {
         IJavaProject project = file.getJavaProject();
         if (name.indexOf('.') > 0) {
             IType exact = project.findType(name, monitor);
@@ -110,6 +115,15 @@ public class DeclarationsByName implements IDelegateCommandHandler {
             return toReturn;
         }
 
+        String outermost = name.indexOf('.') < 0 ? name : name.substring(0, name.indexOf('.'));
+        for (IImportDeclaration imported : file.getImports()) {
+            if (!imported.isOnDemand() && !Flags.isStatic(imported.getFlags()) && imported.getElementName().endsWith("." + outermost)
+                    && Objects.isNull(project.findType(imported.getElementName(), monitor))) {
+                missing.add(imported.getElementName());
+                return toReturn;
+            }
+        }
+
         Set<String> fullNames = new TreeSet<>();
         TypeNameMatchRequestor matches = new TypeNameMatchRequestor() {
             @Override
@@ -131,17 +145,58 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         }
         return toReturn;
     }
-    /** the type's fields, methods and constructors of the name, else those of the nearest type it inherits any from */
-    private static List<IMember> members(IType type, String name, IProgressMonitor monitor) throws JavaModelException {
+    /**
+     * The type's fields, methods and constructors of the name, else those of the nearest type it inherits any from: its
+     * superclasses first, since a library class usually extends a base and names the interface that base implements as
+     * well, whose declaration has no code. A supertype that is not on the classpath is added to {@code missing}: the
+     * member can be declared there.
+     */
+    private static List<IMember> members(IType type, String name, Set<String> missing, IProgressMonitor monitor) throws JavaModelException {
         List<IMember> toReturn = declared(type, name);
         if (toReturn.isEmpty()) {
-            for (IType inherited : type.newSupertypeHierarchy(monitor).getAllSupertypes(type)) {
+            ITypeHierarchy hierarchy = type.newSupertypeHierarchy(monitor);
+            List<IType> inherited = new ArrayList<>(List.of(hierarchy.getAllSuperclasses(type)));
+            inherited.addAll(List.of(hierarchy.getAllSuperInterfaces(type)));
+            for (IType declaring : inherited) {
                 if (toReturn.isEmpty()) {
-                    toReturn = declared(inherited, name);
+                    for (IMember member : declared(declaring, name)) {
+                        if (!Flags.isPrivate(member.getFlags()) && !(member instanceof IMethod method && method.isConstructor())) {
+                            toReturn.add(member);
+                        }
+                    }
+                }
+            }
+            if (toReturn.isEmpty()) {
+                missing.addAll(missingSupertypes(type, hierarchy));
+                for (IType declaring : inherited) {
+                    missing.addAll(missingSupertypes(declaring, hierarchy));
                 }
             }
         }
         return toReturn;
+    }
+    /** the supertypes the type names that its hierarchy leaves out without a word, since they resolve to nothing */
+    private static Set<String> missingSupertypes(IType type, ITypeHierarchy hierarchy) throws JavaModelException {
+        Set<String> toReturn = new TreeSet<>();
+        if (!type.isInterface() && Objects.nonNull(type.getSuperclassName()) && Objects.isNull(hierarchy.getSuperclass(type))) {
+            toReturn.add(withoutArguments(type.getSuperclassName()));
+        }
+
+        Set<String> resolved = new TreeSet<>();
+        for (IType found : hierarchy.getSuperInterfaces(type)) {
+            resolved.add(found.getElementName());
+        }
+        for (String written : type.getSuperInterfaceNames()) {
+            String name = withoutArguments(written);
+            if (!resolved.contains(name.substring(Math.max(name.lastIndexOf('.'), name.lastIndexOf('$')) + 1))) {
+                toReturn.add(name);
+            }
+        }
+        return toReturn;
+    }
+    private static String withoutArguments(String type) {
+        int arguments = type.indexOf('<');
+        return arguments < 0 ? type : type.substring(0, arguments);
     }
     private static List<IMember> declared(IType type, String name) throws JavaModelException {
         List<IMember> toReturn = new ArrayList<>();
@@ -153,6 +208,14 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         for (IMethod method : type.getMethods()) {
             if (name.equals(method.getElementName()) && !Flags.isSynthetic(method.getFlags())) {
                 toReturn.add(method);
+            }
+        }
+        /** a source record's components are neither its fields nor its methods to the Java model, only a class file's are */
+        if (toReturn.isEmpty() && type.isRecord()) {
+            for (IField component : type.getRecordComponents()) {
+                if (name.equals(component.getElementName())) {
+                    toReturn.add(component);
+                }
             }
         }
         return toReturn;

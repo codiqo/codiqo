@@ -301,6 +301,24 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    private static final String PRICE = """
+            package com.example;
+
+            public record Price(int cents, String label) {
+            }
+            """;
+    /** a class whose import and superclass come from a library the classpath does not have */
+    private static final String ADRIFT = """
+            package com.example;
+
+            import org.gone.StringUtils;
+
+            public class Adrift extends org.gone.Parent {
+                public int length() {
+                    return StringUtils.length("a");
+                }
+            }
+            """;
     /** one use of each of the library's declarations, a line each */
     private static final String SAFE = """
             package com.example;
@@ -460,6 +478,8 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Refill.java"), REFILL);
         Files.writeString(pkg.resolve("Receipt.java"), RECEIPT);
         Files.writeString(pkg.resolve("Account.java"), ACCOUNT);
+        Files.writeString(pkg.resolve("Price.java"), PRICE);
+        Files.writeString(pkg.resolve("Adrift.java"), ADRIFT);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -874,6 +894,26 @@ class JdtCodeNavigationTest {
     @Test
     void anInheritedMemberIsFoundInTheTypeThatDeclaresIt() throws Exception {
         assertEquals(List.of(SOURCES + "Account.java:11"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Joint.direct").getPlaces()));
+    }
+    /** HashSet names Set as well as extending AbstractSet, and only the class it inherits from has the method's code */
+    @Test
+    void aMemberInheritedFromBothIsFoundInTheSuperclass() throws Exception {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Orders.java", 4, "java.util.HashSet.containsAll").getPlaces();
+        assertEquals(1, found.size(), found.toString());
+        assertTrue(found.getFirst().getPlace().startsWith("java.util.AbstractCollection "), found.getFirst().getPlace());
+    }
+    @Test
+    void aRecordsComponentIsFoundInItsHeader() throws Exception {
+        assertEquals(List.of(SOURCES + "Price.java:3"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Price.cents").getPlaces()));
+    }
+    /** commons-lang3's StringUtils is on the classpath, but it is not the one the file imports */
+    @Test
+    void aNameFromALibraryTheClasspathLacksIsRefused() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "StringUtils.length"));
+        assertTrue(err.getMessage().contains("It may be declared in `org.gone.StringUtils`, which the classpath"), err.getMessage());
+
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Adrift.close"));
+        assertTrue(err.getMessage().contains("It may be declared in `org.gone.Parent`, which the classpath"), err.getMessage());
     }
     @Test
     void aMemberTheNamedTypeDoesNotHaveIsRefused() {
