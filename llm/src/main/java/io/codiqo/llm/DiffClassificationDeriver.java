@@ -69,8 +69,13 @@ public class DiffClassificationDeriver {
     }
     private FileDiffClassification deriveFile(FileChange fc, ConfirmedMoves confirmed) {
         DiffLines diffLines = fc.diffLines();
-        Set<Integer> movedAdded = confirmed.addedFor(fc.getPath());
-        Set<Integer> movedDeleted = confirmed.deletedFor(fc.getPath());
+        /**
+         * Moves are confirmed by path, and git lists a file that became a symbolic link, or stopped being one, as
+         * deleted and added under one path: each entry takes only the moved lines its own diff has, or the added half
+         * would be discounted for the lines the deleted half lost.
+         */
+        Set<Integer> movedAdded = Sets.filter(confirmed.addedFor(fc.getPath()), diffLines.getEffectiveAdded()::containsKey);
+        Set<Integer> movedDeleted = Sets.filter(confirmed.deletedFor(fc.getPath()), diffLines.getEffectiveDeleted()::containsKey);
         RespacedLines cosmetic = respacedLines(fc.getPath(), diffLines, movedDeleted, movedAdded);
 
         List<LinePair> modifyPairs = Lists.newArrayList();

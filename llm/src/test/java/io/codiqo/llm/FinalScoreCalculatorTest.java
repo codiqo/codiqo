@@ -267,6 +267,22 @@ class FinalScoreCalculatorTest {
         assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
         assertEquals(1, vs.getLinesChangedRaw());
     }
+    /** the lines that moved out are the deleted entry's, so the added entry is not discounted for them */
+    @Test
+    void aPathThatComesTwiceKeepsAMovedLineToTheEntryThatHasIt() {
+        String moved = "registry.register(handler, priority, fallback);";
+        FileChange deleted = fileChange("Foo.java", 0, 1, true);
+        deleted.setDiff(hunk(10, 10, "-" + moved));
+        FileChange added = fileChange("Foo.java", 1, 0, true);
+        added.setDiff(hunk(10, 10, "+../Bar.java"));
+        FileChange target = fileChange("Bar.java", 1, 0, true);
+        target.setDiff(hunk(10, 10, "+" + moved));
+
+        LlmScoringResponse.VolumeScore vs = volumeOf(scoresWithFileEffort("Foo.java", 100.0), requestWithFileChanges(target, deleted, added));
+
+        assertEquals(100.0, vs.getBlockEffortSum(), 0.01);
+        assertEquals(1, vs.getMovedLinesDiscounted(), "the line is moved where it arrived, and Foo.java's last entry has no moved line");
+    }
     @Test
     void anEntryWithoutADiffDoesNotHideTheRespacedLinesOfItsPath() {
         FileChange respaced = fileChange("Foo.java", 1, 1, true);
