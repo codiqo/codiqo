@@ -15,7 +15,6 @@ import org.apache.commons.lang3.tuple.Pair;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 
-import io.codiqo.llm.client.LlmJson;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.llm.schema.LlmScoringResponse.CodeBlockCategorySource;
 import io.codiqo.llm.schema.LlmScoringResponse.CodeBlockCategoryView;
@@ -81,10 +80,6 @@ public class LocalAssessment {
             target.setRequiresSeniorReview(local.getRequiresSeniorReview());
             target.setSeniorReviewReasons(Lists.newArrayList(CollectionUtils.emptyIfNull(local.getSeniorReviewReasons())));
         }
-    }
-    /** A copy to score separately, for comparing the two scores without either computation touching the other. */
-    public LlmScoringResponse copy(LlmScoringResponse response) {
-        return LlmJson.responseMapper().convertValue(response, LlmScoringResponse.class);
     }
     /**
      * The review's labels, and the response's for the units the review left unlabelled, each marked with its source: a

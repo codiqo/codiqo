@@ -2,7 +2,6 @@ package io.codiqo.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,6 +10,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.llm.schema.LlmScoringResponse.CodeBlockCategory;
 import io.codiqo.llm.schema.LlmScoringResponse.CodeBlockCategorySource;
@@ -85,19 +85,17 @@ class LocalAssessmentTest {
     @Test
     void aReviewWithoutLabelsIsScoredWithThePromptsLabels() {
         RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
 
         LlmScoringResponse prompt = prompt();
         prompt.setBlockCategories(List.of(block(CodeBlockCategory.SUBSTANTIVE)));
         LlmScoringResponse unlabelled = review();
         unlabelled.setBlockCategories(List.of());
-        LlmScoringResponse local = LocalAssessment.copy(prompt);
+        LlmScoringResponse local = prompt();
+        local.setBlockCategories(prompt.getBlockCategories());
         LocalAssessment.overlay(local, unlabelled);
-        calculator.apply(prompt, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), null);
-        calculator.apply(local, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), null);
 
         assertEquals(CodeBlockCategorySource.PROMPT, local.getBlockCategories().getFirst().getSource());
-        assertEquals(Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent())), local.getScore(), 0.001);
+        assertEquals(Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent())), scoreOf(args, local), 0.001);
     }
     /**
      * A unit the prompt labelled twice is scored with its last label, and so must the review-less copy be: the overlay
@@ -106,19 +104,17 @@ class LocalAssessmentTest {
     @Test
     void aRepeatedPromptLabelKeepsItsLastCategoryAsTheScoringDoes() {
         RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
 
         LlmScoringResponse prompt = prompt();
         prompt.setBlockCategories(List.of(block(CodeBlockCategory.MECHANICAL), block(CodeBlockCategory.INTRICATE)));
         LlmScoringResponse unlabelled = review();
         unlabelled.setBlockCategories(List.of());
-        LlmScoringResponse local = LocalAssessment.copy(prompt);
+        LlmScoringResponse local = prompt();
+        local.setBlockCategories(prompt.getBlockCategories());
         LocalAssessment.overlay(local, unlabelled);
-        calculator.apply(prompt, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), null);
-        calculator.apply(local, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), null);
 
         assertEquals(List.of(block(CodeBlockCategory.INTRICATE).toBuilder().source(CodeBlockCategorySource.PROMPT).build()), local.getBlockCategories());
-        assertEquals(prompt.getScore(), local.getScore(), 0.001);
+        assertEquals(scoreOf(args, prompt), scoreOf(args, local), 0.001);
     }
     /** the triage's static-analysis review replaces the prompt's; without one the prompt's stays */
     @Test
@@ -191,33 +187,27 @@ class LocalAssessmentTest {
         assertEquals(5, prompt.getRequiresSeniorReview());
         assertEquals(List.of("changes the retry contract"), prompt.getSeniorReviewReasons());
     }
-    /** the comparison scores a copy, so neither computation may leak into the other */
-    @Test
-    void theCopyIsIndependentOfTheOriginal() {
-        LlmScoringResponse prompt = prompt();
-        LlmScoringResponse copy = LocalAssessment.copy(prompt);
-        LocalAssessment.overlay(copy, review());
-
-        assertNotSame(prompt, copy);
-        assertEquals("prompt summary", prompt.getSummary());
-        assertEquals(List.of(block(CodeBlockCategory.MECHANICAL)), prompt.getBlockCategories());
-    }
     /** the labels drive the score: the same block scores higher once the review calls it SUBSTANTIVE */
     @Test
     void theReviewsLabelsAreWhatTheScoreIsComputedFrom() {
         RunArgs args = new RunArgs();
-        FinalScoreCalculator calculator = new FinalScoreCalculator(args, NoopLog.INSTANCE);
 
         LlmScoringResponse prompt = prompt();
-        LlmScoringResponse local = LocalAssessment.copy(prompt);
+        LlmScoringResponse local = prompt();
+        local.setBlockCategories(prompt.getBlockCategories());
         LocalAssessment.overlay(local, review());
-        calculator.apply(prompt, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), null);
-        calculator.apply(local, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), null);
 
         double expected = Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent()));
-        assertEquals(expected, local.getScore(), 0.001);
-        assertTrue(local.getScore() > prompt.getScore(), local.getScore() + " vs " + prompt.getScore());
+        assertEquals(expected, scoreOf(args, local), 0.001);
+        assertTrue(scoreOf(args, local) > scoreOf(args, prompt), scoreOf(args, local) + " vs " + scoreOf(args, prompt));
         assertNull(prompt.getQualityDimensions().getPerformance(), "untouched dimensions stay untouched");
+    }
+    /** the score the labels alone give, with none of the dimensions, whose gates and bonus would move it */
+    private static double scoreOf(RunArgs args, LlmScoringResponse labelled) {
+        LlmScoringResponse toReturn = new LlmScoringResponse();
+        toReturn.setBlockCategories(labelled.getBlockCategories());
+        new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(toReturn, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), LlmScoringRequest.builder().build(), LlmScoringResponse.Bugs.builder().build());
+        return toReturn.getScore();
     }
     private static LlmScoringResponse prompt() {
         LlmScoringResponse toReturn = new LlmScoringResponse();

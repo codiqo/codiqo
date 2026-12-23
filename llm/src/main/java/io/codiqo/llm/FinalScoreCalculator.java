@@ -1,7 +1,6 @@
 package io.codiqo.llm;
 
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
@@ -10,10 +9,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.Range;
 import org.apache.commons.lang3.StringUtils;
@@ -21,7 +20,6 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.math3.util.Precision;
-import org.slf4j.event.Level;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
@@ -56,7 +54,6 @@ import lombok.Value;
 
 public class FinalScoreCalculator {
     private static final Range<Double> QUALITY_FACTOR = Range.of(0.0, 1.0);
-    private static final String COMMIT_SCOPE = "(commit)";
     private static final double DEGRADED_QUALITY_MULTIPLIER_MAX = 1.0;
     private static final double LOW_CATEGORY_COVERAGE_RATIO = 0.5;
     private static final EnumSet<LlmScoringResponse.ModuleType> SHARED_MODULE_TYPES =
@@ -78,35 +75,98 @@ public class FinalScoreCalculator {
         this.qualityRules = new QualityRules(args);
     }
 
-    public void apply(LlmScoringResponse response, PreComputedScores preComputed) {
-        apply(response, preComputed, null);
-    }
-    public void apply(LlmScoringResponse response, PreComputedScores preComputed, LlmScoringRequest request) {
-        List<MoveCandidate> candidates = Collections.emptyList();
-        if (Objects.nonNull(request)) {
-            candidates = movedLineDetector.detect(request);
-        }
-        apply(response, preComputed, request, candidates);
-    }
     /**
-     * Scores a response that no scoring prompt produced: the judgment (labels, dimensions, findings) came from the
-     * local assessment, and everything the prompt used to compute follows from rules. A move candidate is confirmed
-     * when it is a relocation by {@link #relocations} (the prompt's cited cosmetic and collapsed lines were 0.2% of changed
-     * lines and are dropped; the deriver still sets aside a free-form file's spacing-only lines as cosmetic); the quality
-     * multiplier and the bonus inputs come from {@link QualityRules}, given the
-     * local review's bugs.
+     * Scores a response whose judgment (labels, dimensions, findings) came from the local review; everything else follows
+     * from rules. A move candidate is confirmed when it is a relocation by {@link #relocations}, every changed line is
+     * classified by {@link DiffClassificationDeriver}, and the quality multiplier and the bonus inputs come from
+     * {@link QualityRules}, given the local review's bugs.
      */
     public void applyRules(LlmScoringResponse response, PreComputedScores preComputed, LlmScoringRequest request, LlmScoringResponse.Bugs reviewBugs) {
         List<MoveCandidate> candidates = movedLineDetector.detect(request);
         Set<String> testFiles = CollectionUtils.emptyIfNull(request.getFileChanges()).stream().filter(FileChange::isTest).map(FileChange::getPath).collect(Collectors.toSet());
+        Set<String> relocations = relocations(candidates, testFiles);
+        DiffClassification classification = DiffClassificationDeriver.derive(request, candidates.stream().filter(candidate -> relocations.contains(candidate.getId())).toList());
+
         EffortBreakdown breakdown = Optional.ofNullable(response.getEffortBreakdown()).orElseGet(() -> EffortBreakdown.builder().build());
-        breakdown.setDiffClassification(DiffClassification.builder()
-                .confirmedMoveIds(candidates.stream().map(MoveCandidate::getId).filter(relocations(candidates, testFiles)::contains).collect(Collectors.toList()))
-                .build());
+        breakdown.setDiffClassification(classification);
         response.setEffortBreakdown(breakdown);
 
         qualityRules.apply(response, preComputed, request, reviewBugs);
-        apply(response, preComputed, request, candidates);
+
+        DiffAdjustment adjustment = computeDiffAdjustment(response, classification, preComputed, request);
+        PreComputedScores effective = adjustment.getScores();
+        /** a path can come twice, git reports a file that changed its type as deleted and added, and its last entry counts */
+        Map<String, FileDiffClassification> classificationByFile = classification.getPerFile().stream()
+                .collect(Collectors.toMap(FileDiffClassification::getFile, Function.identity(), (_, last) -> last));
+        Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors = cosmeticDeletedAnchors(request, classificationByFile);
+
+        double baseEffort = effective.getBaseEffort();
+        breakdown.setBaseEffortScore(Precision.round(baseEffort, RunArgs.SCORE_PRECISION));
+        breakdown.setVolumeScore(toVolumeScore(effective, adjustment));
+        breakdown.setFileEfforts(
+                effective.getFileEfforts().stream()
+                        .map(fe -> toFileEffortView(fe, classificationByFile, cosmeticDeletedAnchors))
+                        .collect(Collectors.toList()));
+
+        /**
+         * A commit that failed the build has no coverage, duplication or static analysis to earn a bonus with, so its
+         * multiplier is capped at 1.0. {@link QualityRules} grants it none on those three, but the architecture and
+         * gate penalties are bounded by caps an organization configures, and a cap entered with the wrong sign turns
+         * its penalty into a bonus. Without this limit such a commit would score above its base effort.
+         */
+        double qualityMultiplierMax = args.getQualityMultiplierMax();
+        if (Objects.nonNull(request.getBuildFailure())) {
+            qualityMultiplierMax = Math.min(qualityMultiplierMax, DEGRADED_QUALITY_MULTIPLIER_MAX);
+        }
+
+        QualityMultiplier qualityMultiplier = response.getQualityMultiplier();
+        double clampedQualityMultiplier = Math.max(
+                args.getQualityMultiplierMin(),
+                Math.min(qualityMultiplierMax, qualityMultiplier.getFinalMultiplier()));
+        qualityMultiplier.setFinalMultiplier(clampedQualityMultiplier);
+
+        /**
+         * The architecture bonus rewards effort on actual code. A commit that touches only build or config
+         * descriptors (for example pom.xml or .proto) produces no code blocks and must not earn it, whatever the
+         * review judged; otherwise a mechanical pom-only version bump would collect a bonus. The check is
+         * language-agnostic because every structured language contributes codeBlockChanges.
+         */
+        ArchitectureEffortBonus bonus = response.getArchitectureEffortBonus();
+        int architectureImpactScore = 0;
+        double qualityFactor = 1.0;
+        if (CollectionUtils.isNotEmpty(request.getCodeBlockChanges())) {
+            architectureImpactScore = RunArgs.SCORE_SCALE.fit(bonus.getArchitectureImpactScore());
+            qualityFactor = QUALITY_FACTOR.fit(bonus.getQualityFactor());
+        }
+
+        double architectureBonus = architectureImpactScore * baseEffort * args.getArchitectureBonusFactor() * qualityFactor;
+        architectureBonus = Precision.round(architectureBonus, RunArgs.SCORE_PRECISION);
+        String bonusCalculation = String.format(Locale.ROOT,
+                "Impact Score (%d/10) × Base Effort (%.2f) × Bonus Factor (%.3f) × Quality Factor (%.2f) = +%.2f",
+                architectureImpactScore,
+                baseEffort,
+                args.getArchitectureBonusFactor(),
+                qualityFactor,
+                architectureBonus);
+
+        bonus.setArchitectureImpactScore(architectureImpactScore);
+        bonus.setQualityFactor(qualityFactor);
+        bonus.setBaseEffort(Precision.round(baseEffort, RunArgs.SCORE_PRECISION));
+        bonus.setBonusCalculation(bonusCalculation);
+        bonus.setBonusPoints(architectureBonus);
+
+        double finalScore = baseEffort * clampedQualityMultiplier + architectureBonus;
+        finalScore = Math.round(finalScore);
+        String scoreCalculation = String.format(Locale.ROOT, "%.2f × %.2f + %.2f = %.2f ≈ %.0f",
+                baseEffort,
+                clampedQualityMultiplier,
+                architectureBonus,
+                baseEffort * clampedQualityMultiplier + architectureBonus,
+                finalScore);
+        response.setScore(finalScore);
+        response.setScoreCalculation(scoreCalculation);
+        response.setChangeClassification(classifyChange(finalScore));
+        applyRiskFormula(response);
     }
     /**
      * The ids of the candidates that relocate a body rather than match one line: a candidate between two production
@@ -154,109 +214,6 @@ public class FinalScoreCalculator {
             }
         }
         return false;
-    }
-    private void apply(LlmScoringResponse response, PreComputedScores preComputed, LlmScoringRequest request, List<MoveCandidate> candidates) {
-        dropMovedPairsWhenDetectionDisabled(response);
-        if (Objects.nonNull(request)) {
-            new DiffClassificationDeriver(log).derive(response, request, candidates);
-        }
-        DiffAdjustment adjustment = computeDiffAdjustment(response, preComputed, request);
-        PreComputedScores effective = adjustment.getScores();
-        Map<String, FileDiffClassification> classificationByFile = buildClassificationByFile(response);
-        Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors = cosmeticDeletedAnchors(request, classificationByFile);
-
-        double baseEffort = effective.getBaseEffort();
-        EffortBreakdown breakdown = response.getEffortBreakdown();
-        if (Objects.nonNull(breakdown)) {
-            breakdown.setBaseEffortScore(Precision.round(baseEffort, RunArgs.SCORE_PRECISION));
-            breakdown.setVolumeScore(toVolumeScore(effective, adjustment));
-            breakdown.setFileEfforts(
-                    effective.getFileEfforts().stream()
-                            .map(fe -> toFileEffortView(fe, classificationByFile, cosmeticDeletedAnchors))
-                            .collect(Collectors.toList()));
-        }
-
-        QualityMultiplier qualityMultiplier = response.getQualityMultiplier();
-        double rawQualityMultiplier = 1.0;
-        if (Objects.nonNull(qualityMultiplier)) {
-            rawQualityMultiplier = qualityMultiplier.getFinalMultiplier();
-        }
-
-        /**
-         * A commit that failed the build is scored as a diff-only degraded analysis, which carries no coverage,
-         * static-analysis or duplication data, so any quality bonus the LLM grants cannot be verified, and the
-         * commit broke the build besides. The multiplier is therefore capped at 1.0; lifting the cap would let a
-         * build-breaking commit score above its base effort on unverifiable quality claims.
-         */
-        double qualityMultiplierMax = args.getQualityMultiplierMax();
-        if (Objects.nonNull(request) && Objects.nonNull(request.getBuildFailure())) {
-            qualityMultiplierMax = Math.min(qualityMultiplierMax, DEGRADED_QUALITY_MULTIPLIER_MAX);
-        }
-
-        double clampedQualityMultiplier = Math.max(
-                args.getQualityMultiplierMin(),
-                Math.min(qualityMultiplierMax, rawQualityMultiplier));
-        if (Objects.isNull(qualityMultiplier)) {
-            response.setQualityMultiplier(QualityMultiplier.builder().finalMultiplier(clampedQualityMultiplier).build());
-        } else {
-            qualityMultiplier.setFinalMultiplier(clampedQualityMultiplier);
-        }
-
-        /**
-         * The architecture bonus rewards effort on actual code. A commit that touches only build or config
-         * descriptors (for example pom.xml or .proto) produces no code blocks and must not earn it, whatever the
-         * LLM returned; otherwise a mechanical pom-only version bump would collect a bonus. The check is
-         * language-agnostic because every structured language contributes codeBlockChanges. A null request comes
-         * only from the two-argument overload, which keeps the bonus ungated.
-         */
-        boolean hasCodeChanges = Objects.isNull(request) || CollectionUtils.isNotEmpty(request.getCodeBlockChanges());
-
-        ArchitectureEffortBonus bonus = response.getArchitectureEffortBonus();
-        int architectureImpactScore = 0;
-        double qualityFactor = 1.0;
-        if (hasCodeChanges && Objects.nonNull(bonus)) {
-            architectureImpactScore = RunArgs.SCORE_SCALE.fit(bonus.getArchitectureImpactScore());
-            qualityFactor = QUALITY_FACTOR.fit(bonus.getQualityFactor());
-        }
-
-        double architectureBonus = architectureImpactScore * baseEffort * args.getArchitectureBonusFactor() * qualityFactor;
-        architectureBonus = Precision.round(architectureBonus, RunArgs.SCORE_PRECISION);
-        String bonusCalculation = String.format(Locale.ROOT,
-                "Impact Score (%d/10) × Base Effort (%.2f) × Bonus Factor (%.3f) × Quality Factor (%.2f) = +%.2f",
-                architectureImpactScore,
-                baseEffort,
-                args.getArchitectureBonusFactor(),
-                qualityFactor,
-                architectureBonus);
-
-        if (Objects.isNull(bonus)) {
-            response.setArchitectureEffortBonus(ArchitectureEffortBonus.builder()
-                    .architectureImpactScore(architectureImpactScore)
-                    .qualityFactor(qualityFactor)
-                    .baseEffort(Precision.round(baseEffort, RunArgs.SCORE_PRECISION))
-                    .bonusCalculation(bonusCalculation)
-                    .bonusPoints(architectureBonus)
-                    .build());
-        } else {
-            bonus.setArchitectureImpactScore(architectureImpactScore);
-            bonus.setQualityFactor(qualityFactor);
-            bonus.setBaseEffort(Precision.round(baseEffort, RunArgs.SCORE_PRECISION));
-            bonus.setBonusCalculation(bonusCalculation);
-            bonus.setBonusPoints(architectureBonus);
-        }
-
-        double finalScore = baseEffort * clampedQualityMultiplier + architectureBonus;
-        finalScore = Math.round(finalScore);
-        String scoreCalculation = String.format(Locale.ROOT, "%.2f × %.2f + %.2f = %.2f ≈ %.0f",
-                baseEffort,
-                clampedQualityMultiplier,
-                architectureBonus,
-                baseEffort * clampedQualityMultiplier + architectureBonus,
-                finalScore);
-        response.setScore(finalScore);
-        response.setScoreCalculation(scoreCalculation);
-        response.setChangeClassification(classifyChange(finalScore));
-        applyRiskFormula(response);
     }
     /**
      * The system prompt gives the risk score as a fixed formula over the dimension scores, the module type and
@@ -338,28 +295,10 @@ public class FinalScoreCalculator {
         }
         return toReturn;
     }
-    /**
-     * moveDetectionEnabled=false must be a full off switch for relocation discounts. A disabled detector offers no
-     * candidates, so confirmed ids resolve to nothing, but the LLM knows the movedPairs contract from the system
-     * prompt and may still cite pairs. The deriver sanitizes pairs only against effective lines, so unless they are
-     * stripped here before derivation, a disabled detector would still discount moved lines.
-     */
-    private void dropMovedPairsWhenDetectionDisabled(LlmScoringResponse response) {
-        if (args.isMoveDetectionEnabled()) {
-            return;
-        }
-        diffClassification(response)
-                .filter(classification -> CollectionUtils.isNotEmpty(classification.getMovedPairs()))
-                .ifPresent(classification -> {
-                    log.warn("diffClassification.droppedMovedPairs count=%d — move detection is disabled",
-                            classification.getMovedPairs().size());
-                    classification.setMovedPairs(Lists.newArrayList());
-                });
-    }
-    private DiffAdjustment computeDiffAdjustment(LlmScoringResponse response, PreComputedScores preComputed, LlmScoringRequest request) {
-        PerFileResult perFile = computePerFileFactors(response, request);
+    private DiffAdjustment computeDiffAdjustment(LlmScoringResponse response, DiffClassification classification, PreComputedScores preComputed, LlmScoringRequest request) {
+        PerFileResult perFile = computePerFileFactors(classification, request);
         Map<Pair<String, String>, Double> perBlockCoeff = buildPerBlockCoeff(response, preComputed);
-        Map<Pair<String, String>, Double> perBlockMovedFactor = buildPerBlockMovedFactor(response, preComputed, request);
+        Map<Pair<String, String>, Double> perBlockMovedFactor = buildPerBlockMovedFactor(classification, preComputed, request);
 
         if (perFile.getFactors().isEmpty() && perBlockCoeff.isEmpty() && perBlockMovedFactor.isEmpty()) {
             return DiffAdjustment.unchanged(preComputed);
@@ -376,13 +315,9 @@ public class FinalScoreCalculator {
      * score is uncapped — this factor removes each block's moved invocation share at movedLineCoefficient/2, mirroring
      * the per-line relocation charge.
      */
-    private Map<Pair<String, String>, Double> buildPerBlockMovedFactor(LlmScoringResponse response, PreComputedScores preComputed, LlmScoringRequest request) {
+    private Map<Pair<String, String>, Double> buildPerBlockMovedFactor(DiffClassification classification, PreComputedScores preComputed, LlmScoringRequest request) {
         Map<Pair<String, String>, Double> toReturn = Maps.newHashMap();
-        if (Objects.isNull(request) || CollectionUtils.isEmpty(request.getFileChanges()) || CollectionUtils.isEmpty(preComputed.getCodeBlockEfforts())) {
-            return toReturn;
-        }
-        Optional<DiffClassification> classification = diffClassification(response);
-        if (classification.isEmpty()) {
+        if (BooleanUtils.or(new boolean[] { classification.getPerFile().isEmpty(), CollectionUtils.isEmpty(preComputed.getCodeBlockEfforts()) })) {
             return toReturn;
         }
 
@@ -398,11 +333,11 @@ public class FinalScoreCalculator {
             fileChangesByPath.put(fc.getPath(), fc);
         }
 
-        for (FileDiffClassification entry : CollectionUtils.emptyIfNull(classification.get().getPerFile())) {
+        for (FileDiffClassification entry : classification.getPerFile()) {
             List<CodeBlockEffort> blocks = blocksByFile.get(entry.getFile());
             FileChange fc = fileChangesByPath.get(entry.getFile());
             boolean hasMovedLines = CollectionUtils.isNotEmpty(entry.getMovedAdded()) || CollectionUtils.isNotEmpty(entry.getMovedDeleted());
-            if (CollectionUtils.isEmpty(blocks) || Objects.isNull(fc) || StringUtils.isBlank(fc.getDiff()) || BooleanUtils.negate(hasMovedLines)) {
+            if (CollectionUtils.isEmpty(blocks) || BooleanUtils.negate(hasMovedLines)) {
                 continue;
             }
 
@@ -568,17 +503,8 @@ public class FinalScoreCalculator {
             default -> throw new IllegalArgumentException("Unknown code block category: " + category);
         };
     }
-    private PerFileResult computePerFileFactors(LlmScoringResponse response, LlmScoringRequest request) {
-        Optional<DiffClassification> opt = diffClassification(response);
-        if (opt.isEmpty()) {
-            return PerFileResult.empty();
-        }
-        if (Objects.isNull(request) || CollectionUtils.isEmpty(request.getFileChanges())) {
-            return PerFileResult.empty();
-        }
-
-        DiffClassification classification = opt.get();
-        if (CollectionUtils.isEmpty(classification.getPerFile())) {
+    private PerFileResult computePerFileFactors(DiffClassification classification, LlmScoringRequest request) {
+        if (classification.getPerFile().isEmpty()) {
             return PerFileResult.empty();
         }
 
@@ -598,15 +524,6 @@ public class FinalScoreCalculator {
         double totalAdjustedLines = 0.0;
         for (FileDiffClassification entry : classification.getPerFile()) {
             FileChange fc = fileChangesByPath.get(entry.getFile());
-            if (Objects.isNull(fc)) {
-                log.log(Level.DEBUG, "diffClassification.skipReason=unknownFile file='%s'", entry.getFile());
-                continue;
-            }
-            if (BooleanUtils.negate(fc.isLinesJustificationRequired())) {
-                log.log(Level.DEBUG, "diffClassification.skipReason=notEligible file='%s' language='%s'", entry.getFile(), fc.getLanguage());
-                continue;
-            }
-
             int cosmeticAddedSize = sizeOfInts(entry.getCosmeticAdded());
             int cosmeticDeletedSize = sizeOfInts(entry.getCosmeticDeleted());
             int inPlacePairs = sizeOfPairs(entry.getInPlaceModifyPairs());
@@ -714,29 +631,6 @@ public class FinalScoreCalculator {
         classification.setPureAddDeleteLines(classification.getPerFile().stream().mapToInt(FileDiffClassification::getPureAddDeleteLines).sum());
         classification.setMovedLines(classification.getPerFile().stream().mapToInt(FileDiffClassification::getMovedLines).sum());
     }
-    /**
-     * Both hops are optional on the wire: an LLM response may omit the breakdown entirely, or carry one with no
-     * classification. Every reader on the diff-adjustment path goes through this accessor so none of them can
-     * dereference a missing hop.
-     */
-    private static Optional<DiffClassification> diffClassification(LlmScoringResponse response) {
-        return Optional.ofNullable(response.getEffortBreakdown()).map(EffortBreakdown::getDiffClassification);
-    }
-    private static Map<String, FileDiffClassification> buildClassificationByFile(LlmScoringResponse response) {
-        Optional<DiffClassification> classification = diffClassification(response);
-        if (classification.isEmpty()) {
-            return Maps.newHashMap();
-        }
-        List<FileDiffClassification> perFile = classification.get().getPerFile();
-        if (CollectionUtils.isEmpty(perFile)) {
-            return Maps.newHashMap();
-        }
-        Map<String, FileDiffClassification> toReturn = Maps.newHashMapWithExpectedSize(perFile.size());
-        for (FileDiffClassification entry : perFile) {
-            toReturn.put(entry.getFile(), entry);
-        }
-        return toReturn;
-    }
     private static VolumeScore toVolumeScore(PreComputedScores effective, DiffAdjustment adjustment) {
         VolumeScore toReturn = VolumeScore.builder()
                 .linesChanged(effective.getLinesChanged())
@@ -824,16 +718,15 @@ public class FinalScoreCalculator {
     }
     /**
      * The new-file anchor of each cosmetic deleted line, per file that has any: the per-block view places those lines
-     * where a block counted them. Empty without a request, since only the request carries the diffs.
+     * where a block counted them. A path can come twice, and the entry without a diff must not hide the anchors of the
+     * one that has them.
      */
     private static Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors(LlmScoringRequest request, Map<String, FileDiffClassification> classificationByFile) {
         Map<String, Map<Integer, Integer>> toReturn = Maps.newHashMap();
-        if (Objects.nonNull(request)) {
-            for (FileChange fc : CollectionUtils.emptyIfNull(request.getFileChanges())) {
-                FileDiffClassification classification = classificationByFile.get(fc.getPath());
-                if (Objects.nonNull(classification) && CollectionUtils.isNotEmpty(classification.getCosmeticDeleted()) && StringUtils.isNotBlank(fc.getDiff())) {
-                    toReturn.put(fc.getPath(), UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter()).getCandidateDeletedAnchor());
-                }
+        for (FileChange fc : CollectionUtils.emptyIfNull(request.getFileChanges())) {
+            FileDiffClassification classification = classificationByFile.get(fc.getPath());
+            if (Objects.nonNull(classification) && CollectionUtils.isNotEmpty(classification.getCosmeticDeleted()) && StringUtils.isNotBlank(fc.getDiff())) {
+                toReturn.put(fc.getPath(), UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter()).getCandidateDeletedAnchor());
             }
         }
         return toReturn;
@@ -955,202 +848,6 @@ public class FinalScoreCalculator {
     }
     private static int sizeOfPairs(List<LinePair> list) {
         return Objects.isNull(list) ? 0 : list.size();
-    }
-
-    /**
-     * Validates the LLM's semantic labels against the diff's change blocks: every cited block id
-     * must exist, every cosmetic line number must be an effective changed line, every confirmed
-     * move id must be a server-offered candidate, and every moved pair must cite effective lines
-     * not already claimed. Pairing and pure buckets are derived on the server
-     * ({@link DiffClassificationDeriver}), so count and duplicate invariants cannot be violated and
-     * are not checked here.
-     */
-    public ValidationReport validate(LlmScoringResponse response, LlmScoringRequest request) {
-        List<ValidationFailure> failures = Lists.newArrayList();
-
-        Optional<DiffClassification> opt = diffClassification(response);
-        if (opt.isEmpty()) {
-            return new ValidationReport(failures);
-        }
-        if (CollectionUtils.isEmpty(request.getFileChanges())) {
-            return new ValidationReport(failures);
-        }
-
-        DiffClassification classification = opt.get();
-        List<MoveCandidate> moveCandidates = movedLineDetector.detect(request);
-        validateConfirmedMoveIds(classification, moveCandidates, failures);
-        /**
-         * When detection is disabled, apply() strips movedPairs before they are used, so pairs the LLM cites anyway
-         * are harmless; validating them would spend LLM retries on output that is discarded.
-         */
-        if (args.isMoveDetectionEnabled()) {
-            validateMovedPairs(classification, request, moveCandidates, failures);
-        }
-
-        /** An explicit "perFile": null from the LLM bypasses the @Builder.Default empty list, so null is possible. */
-        if (CollectionUtils.isEmpty(classification.getPerFile())) {
-            return new ValidationReport(failures);
-        }
-
-        Map<String, FileChange> fileChangesByPath = Maps.newHashMapWithExpectedSize(request.getFileChanges().size());
-        for (FileChange fc : request.getFileChanges()) {
-            fileChangesByPath.put(fc.getPath(), fc);
-        }
-
-        for (FileDiffClassification entry : classification.getPerFile()) {
-            FileChange fc = fileChangesByPath.get(entry.getFile());
-            if (Objects.isNull(fc) || BooleanUtils.negate(fc.isLinesJustificationRequired()) || StringUtils.isBlank(fc.getDiff())) {
-                continue;
-            }
-
-            UnifiedDiffLines diffLines = UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter());
-
-            Set<String> validBlockIds = Sets.newLinkedHashSet();
-            for (UnifiedDiffLines.ChangeBlock block : diffLines.getBlocks()) {
-                validBlockIds.add(block.getId());
-            }
-            List<String> unknownBlocks = Lists.newArrayList();
-            if (MapUtils.isNotEmpty(entry.getBlockKinds())) {
-                for (String blockId : entry.getBlockKinds().keySet()) {
-                    if (BooleanUtils.negate(validBlockIds.contains(blockId))) {
-                        unknownBlocks.add(blockId);
-                    }
-                }
-            }
-            if (CollectionUtils.isNotEmpty(unknownBlocks)) {
-                failures.add(new ValidationFailure(entry.getFile(), FailureReason.UNKNOWN_BLOCK,
-                        unknownBlocks, Lists.newArrayList(validBlockIds)));
-            }
-
-            List<String> unknownAdded = unknownLines(entry.getCosmeticAdded(), diffLines.getCandidateAddedLines());
-            if (CollectionUtils.isNotEmpty(unknownAdded)) {
-                failures.add(new ValidationFailure(entry.getFile(), FailureReason.UNKNOWN_ADDED_LINE,
-                        unknownAdded, asStrings(diffLines.getCandidateAddedLines())));
-            }
-            List<String> unknownDeleted = unknownLines(entry.getCosmeticDeleted(), diffLines.getCandidateDeletedLines());
-            if (CollectionUtils.isNotEmpty(unknownDeleted)) {
-                failures.add(new ValidationFailure(entry.getFile(), FailureReason.UNKNOWN_DELETED_LINE,
-                        unknownDeleted, asStrings(diffLines.getCandidateDeletedLines())));
-            }
-        }
-
-        return new ValidationReport(failures);
-    }
-    /**
-     * Confirmed move ids are commit-scoped (a candidate can pair lines across two files), so the
-     * failure carries the {@link #COMMIT_SCOPE} sentinel instead of a file path.
-     */
-    private static void validateConfirmedMoveIds(DiffClassification classification, List<MoveCandidate> moveCandidates, List<ValidationFailure> failures) {
-        if (CollectionUtils.isNotEmpty(classification.getConfirmedMoveIds())) {
-            List<String> validIds = moveCandidates.stream().map(MoveCandidate::getId).toList();
-            Set<String> validSet = Sets.newHashSet(validIds);
-
-            List<String> unknownIds = Lists.newArrayList();
-            for (String id : classification.getConfirmedMoveIds()) {
-                if (Objects.isNull(id) || BooleanUtils.negate(validSet.contains(id))) {
-                    unknownIds.add(String.valueOf(id));
-                }
-            }
-            if (CollectionUtils.isNotEmpty(unknownIds)) {
-                failures.add(new ValidationFailure(COMMIT_SCOPE, FailureReason.UNKNOWN_MOVE_ID, unknownIds, validIds));
-            }
-        }
-    }
-    /**
-     * Moved pairs are commit-scoped like confirmed move ids. Each pair must parse as
-     * fromFile:fromLine->toFile:toLine, cite block-tagged effective lines of eligible files, use
-     * each line at most once, and not repeat a line already claimed by a confirmed candidate.
-     */
-    private static void validateMovedPairs(DiffClassification classification, LlmScoringRequest request, List<MoveCandidate> moveCandidates, List<ValidationFailure> failures) {
-        if (CollectionUtils.isNotEmpty(classification.getMovedPairs())) {
-            Map<String, UnifiedDiffLines> diffLinesByFile = Maps.newHashMap();
-            for (FileChange fc : request.getFileChanges()) {
-                if (fc.isLinesJustificationRequired() && StringUtils.isNotBlank(fc.getDiff())) {
-                    diffLinesByFile.put(fc.getPath(), UnifiedDiffLines.parse(fc.getDiff(), fc.getLineFilter()));
-                }
-            }
-
-            Map<String, MoveCandidate> candidatesById = Maps.newHashMap();
-            for (MoveCandidate candidate : moveCandidates) {
-                candidatesById.put(candidate.getId(), candidate);
-            }
-            Set<Pair<String, Integer>> claimedDeleted = Sets.newHashSet();
-            Set<Pair<String, Integer>> claimedAdded = Sets.newHashSet();
-            for (String id : CollectionUtils.emptyIfNull(classification.getConfirmedMoveIds())) {
-                MoveCandidate candidate = candidatesById.get(id);
-                if (Objects.nonNull(candidate)) {
-                    claimedDeleted.add(Pair.of(candidate.getFromFile(), candidate.getFromLine()));
-                    claimedAdded.add(Pair.of(candidate.getToFile(), candidate.getToLine()));
-                }
-            }
-
-            List<String> offending = Lists.newArrayList();
-            for (String raw : classification.getMovedPairs()) {
-                Optional<MovedPair> parsed = MovedPair.parse(raw);
-                if (parsed.isEmpty()) {
-                    offending.add(String.valueOf(raw));
-                    continue;
-                }
-
-                MovedPair pair = parsed.get();
-                UnifiedDiffLines fromDiff = diffLinesByFile.get(pair.getFromFile());
-                UnifiedDiffLines toDiff = diffLinesByFile.get(pair.getToFile());
-                if (Objects.isNull(fromDiff) || BooleanUtils.negate(fromDiff.getCandidateDeletedLines().contains(pair.getFromLine()))
-                        || Objects.isNull(toDiff) || BooleanUtils.negate(toDiff.getCandidateAddedLines().contains(pair.getToLine()))) {
-                    offending.add(raw);
-                    continue;
-                }
-                if (BooleanUtils.negate(claimedDeleted.add(Pair.of(pair.getFromFile(), pair.getFromLine())))
-                        || BooleanUtils.negate(claimedAdded.add(Pair.of(pair.getToFile(), pair.getToLine())))) {
-                    offending.add(raw);
-                }
-            }
-            if (CollectionUtils.isNotEmpty(offending)) {
-                failures.add(new ValidationFailure(COMMIT_SCOPE, FailureReason.INVALID_MOVED_PAIR, offending, Collections.emptyList()));
-            }
-        }
-    }
-    private static List<String> unknownLines(List<Integer> cited, Set<Integer> valid) {
-        List<String> unknown = Lists.newArrayList();
-        for (Integer line : CollectionUtils.emptyIfNull(cited)) {
-            if (Objects.isNull(line) || BooleanUtils.negate(valid.contains(line))) {
-                unknown.add(String.valueOf(line));
-            }
-        }
-        return unknown;
-    }
-    private static List<String> asStrings(Set<Integer> lines) {
-        return lines.stream().map(String::valueOf).collect(Collectors.toList());
-    }
-
-    public enum FailureReason {
-        UNKNOWN_BLOCK,
-        UNKNOWN_ADDED_LINE,
-        UNKNOWN_DELETED_LINE,
-        UNKNOWN_MOVE_ID,
-        INVALID_MOVED_PAIR,
-    }
-
-    @Value
-    public static class ValidationFailure {
-        String filePath;
-        FailureReason reason;
-        /**
-         * What the LLM cited that does not exist (block ids or line numbers, as strings), and the complete valid set
-         * for that dimension. Both are rendered into the retry feedback, so the model sees its mistake and the
-         * values it may use instead.
-         */
-        List<String> offending;
-        List<String> valid;
-    }
-
-    @Value
-    public static class ValidationReport {
-        List<ValidationFailure> failures;
-
-        public boolean hasFailures() {
-            return CollectionUtils.isNotEmpty(failures);
-        }
     }
 
     private static final class PerFileResult extends ImmutableTriple<Map<String, Double>, Map<String, Double>, DiffBookkeeping> {
