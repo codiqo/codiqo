@@ -63,9 +63,9 @@ public class LlmScoringRequest {
     @Builder.Default
     private DriverScaler constructorScalerTest = DriverScaler.EMPTY;
     /**
-     * The project's own size: its totals, and the 95th-percentile unit of each kind, which the global cap and the
-     * deletion ceiling are measured in. Zero where the submission carries no project metrics, and a cap whose
-     * percentiles are all zero does not apply.
+     * The project's own size: its totals, and the unit of each kind at the configured quantile
+     * ({@code RunArgs.statsQuantile}), which the global cap and the deletion ceiling are measured in. Zero where the
+     * submission carries no project metrics, and a cap whose quantiles are all zero does not apply.
      */
     @JsonIgnore
     private long projectTotalStatements;
