@@ -380,15 +380,21 @@ public class LocalReviewModels {
         int executed;
         int failed;
         int skipped;
+        /**
+         * whether the counts above hold more failures than tests that failed in the end. They are then left as attempts
+         * and called so: a merged report marks a failure flaky when another test of its name passed, so counting only
+         * the tests that failed in the end could show none for a test that never passed.
+         */
+        boolean countsAttempts;
         boolean cutShort;
         List<TestFailures.TestFailure> failures;
         /** the failed tests past the ones the review was asked about ({@link TestRuns#MAX_FAILED_TESTS}) */
         int unexplained;
 
         private static TestDigest of(TestRun run, Optional<TestFailures> explained) {
-            int failed = run.getFailures() + run.getErrors();
             List<TestFailures.TestFailure> failures = explained.map(TestFailures::getFailures).orElse(List.of());
-            return new TestDigest(run.getTests() - run.getSkipped(), failed, run.getSkipped(), run.getCutOff().isPresent(), failures, Math.max(0, failed - failures.size()));
+            int failed = run.getFailures() + run.getErrors();
+            return new TestDigest(run.getTests() - run.getSkipped(), failed, run.getSkipped(), failed > run.getFailedCases(), run.getCutOff().isPresent(), failures, Math.max(0, run.getFailedCases() - failures.size()));
         }
     }
 

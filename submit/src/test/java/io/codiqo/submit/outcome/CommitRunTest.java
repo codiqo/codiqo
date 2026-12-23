@@ -415,7 +415,7 @@ class CommitRunTest {
     /** the review is joined with the build's test run, so its digest says how the tests of a scored commit ended */
     @Test
     void theTestRunReachesTheReviewsDigest() throws Exception {
-        TestRun tests = TestRun.builder().tests(20).failures(1).errors(0).skipped(2).testTime(Duration.ofSeconds(3)).build();
+        TestRun tests = TestRun.builder().tests(20).failures(1).errors(0).failedCases(1).skipped(2).testTime(Duration.ofSeconds(3)).build();
         build.test = () -> BuildVerdict.tested(tests, Optional.of(Duration.ofMinutes(2)));
 
         CommitOutcome outcome = run(args(commit("src/main/java/a/A.java", "class A { int a; }")), reviewed(succeeded())).run();

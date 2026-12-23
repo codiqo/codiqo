@@ -203,10 +203,14 @@ class LocalReviewModelsTest {
                 - `NP_NULL_ON_SOME_PATH` at a/Service.java:7:\s
                 - `OS_OPEN_STREAM` at a/Service.java:19: read the code""", reasoning);
     }
-    /** the build's tests close the digest: their counts, and why each failed one the review was asked about failed */
+    /**
+     * The build's tests close the digest: their counts, and why each failed one the review was asked about failed. The
+     * suites' totals count every attempt of a retried test, which the digest says, while the tests the review did not look
+     * into are counted by test case.
+     */
     @Test
     void theDigestSaysHowTheTestsEndedAndWhyTheyFailed() {
-        TestRun run = TestRun.builder().tests(40).failures(3).errors(1).skipped(2).testTime(Duration.ZERO).build();
+        TestRun run = TestRun.builder().tests(40).failures(9).errors(1).failedCases(4).skipped(2).testTime(Duration.ZERO).build();
         TestFailures failures = new TestFailures();
         failures.setFailures(List.of(failure("a.LedgerTest#refunds", TestFailures.Cause.COMMIT, "refund() now rejects a zero amount"),
                 failure("a.StoreTest", TestFailures.Cause.OTHER, "no database answers on localhost:5432"),
@@ -216,7 +220,7 @@ class LocalReviewModelsTest {
         LocalReviewModel model = LocalReviewModels.toModel(new LocalReviewer.ReviewOutcome(assessed(), Optional.empty(), Optional.empty(), Optional.of(failures)), Optional.of(run));
 
         assertTrue(model.getReasoning().endsWith("""
-                **Tests run by the build**: 38 run, 4 failed, 2 skipped
+                **Tests run by the build**: 38 run, 10 failed, 2 skipped, counting every attempt of a retried test
                 - `a.LedgerTest#refunds` fails because of this commit: refund() now rejects a zero amount
                 - `a.StoreTest` fails for a reason outside this commit: no database answers on localhost:5432
                 - `a.ClockTest#ticks` fails for a reason the review could not tell: the output names no line

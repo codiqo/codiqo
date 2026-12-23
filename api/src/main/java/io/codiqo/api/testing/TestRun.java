@@ -20,6 +20,11 @@ public class TestRun {
     int failures;
     int errors;
     int skipped;
+    /**
+     * the test cases that failed or errored. The failures and errors above are the suites' own totals, in which Gradle
+     * counts every attempt of a retried test, one that passed in the end included
+     */
+    int failedCases;
     /** the sum of the suites' own times, which leaves out JVM start-up and the build's other work */
     Duration testTime;
     /** the skipped tests as class#method, in report order, at most {@link TestRuns#MAX_SKIPPED_TESTS} */

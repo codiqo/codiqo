@@ -1,6 +1,7 @@
 package io.codiqo.api.testing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -83,6 +84,69 @@ class TestRunsTest {
         assertTrue(output.contains("Caused by: ROOT\nmmm"), output);
         assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
     }
+    /** the JVM indents the causes of a suppressed exception, and prints one the root cause suppressed below the root cause */
+    @Test
+    void aSuppressedExceptionsCauseTakesNoRoomFromTheRootCause() throws IOException {
+        String frames = "\n\tat x".repeat(40);
+        String suppressed = "\n\tSuppressed: java.io.IOException: closing\n\t\tat y\n\tCaused by: SUPPRESSED " + "x".repeat(TestRuns.MAX_FAILURE_OUTPUT);
+
+        String output = outputOf("E: first" + frames.repeat(10) + "\nCaused by: ROOT" + frames + suppressed);
+        assertTrue(output.contains("\nCaused by: ROOT\n"), output);
+        assertFalse(output.contains("SUPPRESSED"), output);
+
+        String alone = outputOf("E: first" + frames.repeat(10) + suppressed);
+        assertTrue(alone.contains("Caused by: SUPPRESSED"), "with no cause of its own, the suppressed exception's is the only one: " + alone);
+    }
+    /** a failure that dumps megabytes is held in memory only by its start and its end, where its root cause is */
+    @Test
+    void aHugeFailureIsHeldByItsStartAndItsEnd() throws IOException {
+        StringBuilder held = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            TestRuns.append(held, (i == 0 ? "E: first" : StringUtils.EMPTY) + "x".repeat(TestRuns.MAX_FAILURE_TAIL));
+            assertTrue(held.length() <= 2 * TestRuns.MAX_FAILURE_TAIL, "held " + held.length());
+        }
+
+        StringBuilder caused = new StringBuilder();
+        TestRuns.append(caused, "E: first" + "\n at x".repeat(TestRuns.MAX_FAILURE_OUTPUT) + "\nCaused by: middle\n at x\nCaused by: ROOT expected: <");
+        for (int i = 0; i < 10; i++) {
+            TestRuns.append(caused, "x".repeat(TestRuns.MAX_FAILURE_TAIL));
+        }
+        TestRuns.append(caused, "\n\tSuppressed: E\n\tCaused by: SUPPRESSED\n\t\tat y");
+        String root = outputOf(caused.toString().replace("<", "&lt;"));
+        assertTrue(root.contains("\nCaused by: ROOT expected: <x"), root);
+        assertFalse(root.contains("SUPPRESSED"), root);
+
+        String huge = "x".repeat(2 * TestRuns.MAX_FAILURE_TAIL);
+        for (int before = 0; before <= TestRuns.MAX_FAILURE_OUTPUT + 100; before += 5) {
+            String wherever = outputOf("E: " + "x".repeat(before) + "\nCaused by: ROOT expected: " + huge);
+            assertEquals(TestRuns.MAX_FAILURE_OUTPUT, wherever.length());
+            assertTrue(wherever.contains("Caused by: ROOT expected: x"), "a root cause " + before + " characters in");
+        }
+
+        String nested = outputOf("E: first" + "\n at x".repeat(TestRuns.MAX_FAILURE_OUTPUT) + "\n\tSuppressed: E\n\tCaused by: SUPPRESSED\n\t\tat y\n" + huge);
+        assertTrue(nested.contains("\tCaused by: SUPPRESSED"), nested);
+
+        String output = outputOf("E: first" + "\n at x".repeat(TestRuns.MAX_FAILURE_TAIL) + "\nCaused by: ROOT");
+        assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
+        assertTrue(output.startsWith("E: first\n at x") && output.endsWith("\nCaused by: ROOT"), output);
+    }
+    /**
+     * Gradle's suite totals count every attempt of a retried test, also in a report that merges them (Gradle 9.9.4 with
+     * test-retry 1.6.2 wrote this shape), while its test cases say which tests failed in the end.
+     */
+    @Test
+    void aRetriedTestFailsOnceAndOnlyWhenItsLastAttemptDid() throws IOException {
+        Path reports = Files.createDirectories(tempDir.resolve("reports"));
+        Files.writeString(reports.resolve("TEST-a.ATest.xml"), """
+                <testsuite name="a.ATest" tests="5" failures="4" errors="0" skipped="0" time="1">
+                  <testcase classname="a.ATest" name="broken()"><failure message="always"/><rerunFailure message="always"/><rerunFailure message="always"/></testcase>
+                  <testcase classname="a.ATest" name="flaky()"><flakyFailure message="once"/></testcase>
+                </testsuite>""", StandardCharsets.UTF_8);
+
+        TestRun run = TestRuns.read(List.of(reports.toFile()), new NoopLog());
+        assertEquals(List.of("a.ATest#broken()"), run.getFailedTests().stream().map(FailedTest::getName).toList());
+        assertEquals(1, run.getFailedCases());
+    }
     private String outputOf(String trace) throws IOException {
         Path reports = Files.createDirectories(tempDir.resolve("reports"));
         Files.writeString(reports.resolve("TEST-a.ATest.xml"),
@@ -134,6 +198,7 @@ class TestRunsTest {
         TestRun run = TestRuns.read(List.of(reports.toFile()), new NoopLog());
 
         assertEquals(TestRuns.MAX_FAILED_TESTS, run.getFailedTests().size());
+        assertEquals(TestRuns.MAX_FAILED_TESTS + 1, run.getFailedCases());
         String output = run.getFailedTests().getFirst().getOutput();
         assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
         assertTrue(output.startsWith("E: first") && output.endsWith("Caused by: root"), output);
