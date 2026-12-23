@@ -12,9 +12,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.AfterEach;
@@ -376,6 +380,100 @@ class LocalReviewTest {
         assertTrue(unanswered.getReason().endsWith("was cut off before it called scripted_submit_labels, so it gave no answer; the LLM provider answered 503 once during the review"),
                 unanswered.getReason());
     }
+    /**
+     * More findings than one triage turn takes are judged in several, each in a fork of its own that is asked about its
+     * batch alone, and the review ends with every verdict and every fork's usage, in the order of the batches.
+     */
+    @Test
+    void manyFindingsAreTriagedInBatches() throws Exception {
+        List<StaticFinding> findings = List.of(finding(1), finding(2), finding(3));
+        ScriptedAgents agents = new ScriptedAgents(
+                coordinator(1),
+                turn -> answered(turn, AnswerTool.TRIAGE, verdicts(1, 2)),
+                turn -> answered(turn, AnswerTool.TRIAGE, verdicts(3)));
+
+        ReviewVerdict.Succeeded succeeded = assertInstanceOf(ReviewVerdict.Succeeded.class, triageInPairs(agents, findings));
+
+        FindingTriage triage = succeeded.getOutcome().getTriage().orElseThrow();
+        assertEquals(List.of(1, 2, 3), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList());
+        assertEquals(findings, triage.getFindings());
+        assertEquals(2, triage.getUsages().stream().map(SessionUsage::getSessionId).distinct().count(), "each batch has a session of its own");
+        assertEquals(2, triage.getAnswers().size());
+        assertTrue(agents.prompts.get(1).contains(finding(2).getMessage()), agents.prompts.get(1));
+        assertFalse(agents.prompts.get(1).contains(finding(3).getMessage()), agents.prompts.get(1));
+        assertEquals(4, sessionsTraced().size(), "the coordinator, its reviewer and both triage forks");
+        agents.assertEveryStepRan();
+    }
+    /** a batch without its verdicts leaves findings unjudged, so the review fails and asks for no further batch */
+    @Test
+    void aBatchThatFailsFailsTheReview() throws Exception {
+        ScriptedAgents agents = new ScriptedAgents(
+                coordinator(1),
+                turn -> answered(turn, AnswerTool.TRIAGE, verdicts(1, 2)),
+                _ -> TurnEnd.Ending.STOPPED_ON_ITS_OWN);
+
+        assertInstanceOf(ReviewVerdict.CommitFailure.class, triageInPairs(agents, List.of(finding(1), finding(2), finding(3), finding(4), finding(5))));
+
+        assertEquals(3, agents.prompts.size(), "the review and two of the three batches");
+    }
+    /** the batches of a round are at the model together: each turn here answers only once the other has started */
+    @Test
+    void batchesOfARoundRunAtTheSameTime() throws Exception {
+        CyclicBarrier bothRunning = new CyclicBarrier(2);
+        ScriptedAgents.Step batch = turn -> {
+            try {
+                bothRunning.await(10, TimeUnit.SECONDS);
+            } catch (Exception err) {
+                throw new IOException("the other batch never started", err);
+            }
+            int line = turn.prompt.contains(finding(1).getMessage()) ? 1 : 2;
+            return answered(turn, AnswerTool.TRIAGE, verdicts(line));
+        };
+        RunArgs args = args();
+        args.setReviewTriageBatch(1);
+        args.setReviewTriageParallel(2);
+
+        ReviewVerdict verdict = reviewer(args, new ScriptedAgents(coordinator(1), batch, batch))
+                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
+
+        FindingTriage triage = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTriage().orElseThrow();
+        assertEquals(List.of(1, 2), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList(), "the order of the batches, whichever turn ended first");
+    }
+    /** an exclusion would leave the commit unscored over a round the provider broke, whichever batch comes first */
+    @Test
+    void aRoundTheProviderBrokeIsTheProvidersFailure() {
+        ReviewVerdict verdict = triageTogether(
+                _ -> TurnEnd.Ending.STOPPED_ON_ITS_OWN,
+                _ -> new TurnEnd.Failed("provider.transport", "connection reset", false));
+
+        assertInstanceOf(ReviewVerdict.ProviderFailure.class, verdict);
+    }
+    /** a turn that broke on Codiqo's side halts the project, where the other batch's verdict would exclude the commit */
+    @Test
+    void aBatchThatThrowsOutranksOneTheCommitFailed() {
+        ReviewVerdict verdict = triageTogether(
+                _ -> TurnEnd.Ending.STOPPED_ON_ITS_OWN,
+                _ -> {
+                    throw new IOException("opencode is gone");
+                });
+
+        Throwable error = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, verdict).getError();
+        assertEquals("opencode is gone", error.getMessage());
+        assertEquals(1, error.getSuppressed().length, "the other batch's failure is kept with it");
+    }
+    private ReviewVerdict triageTogether(ScriptedAgents.Step first, ScriptedAgents.Step second) {
+        RunArgs args = args();
+        args.setReviewTriageBatch(1);
+        args.setReviewTriageParallel(2);
+        return reviewer(args, new ScriptedAgents(coordinator(1), first, second))
+                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
+    }
+    private ReviewVerdict triageInPairs(ScriptedAgents agents, List<StaticFinding> findings) {
+        RunArgs args = args();
+        args.setReviewTriageBatch(2);
+        args.setReviewTriageParallel(1);
+        return reviewer(args, agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> findings));
+    }
     private ReviewVerdict review(ScriptedAgents agents) {
         return reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.of(() -> List.of(UNIT)), Optional.of(() -> List.of(FINDING)));
     }
@@ -392,6 +490,14 @@ class LocalReviewTest {
         File[] written = traces.toFile().listFiles();
         assertEquals(1, written.length);
         return mapper.readTree(written[0]).path("sessions").valueStream().toList();
+    }
+    private static StaticFinding finding(int line) {
+        return new StaticFinding("pmd", "GodClass", "warning", "a/Service.java", line, "possible God Class number " + line);
+    }
+    private static String verdicts(Integer... lines) {
+        return Stream.of(lines)
+                .map(line -> "{\"tool\":\"pmd\",\"rule\":\"GodClass\",\"file\":\"a/Service.java\",\"line\":" + line + ",\"verdict\":\"harmless\",\"reason\":\"one small class\"}")
+                .collect(Collectors.joining(",", "{\"verdicts\":[", "]}"));
     }
     /** a coordinator that starts the given number of reviewers, each of which reviews its area, and then answers */
     private static ScriptedAgents.Step coordinator(int reviewers) {

@@ -41,6 +41,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ConcurrentHashMultiset;
 import com.google.common.collect.ImmutableMultiset;
@@ -54,6 +55,7 @@ import com.sun.net.httpserver.HttpExchange;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.util.RequestAuthorizer;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
@@ -65,7 +67,8 @@ import okhttp3.HttpUrl;
  * A loop back end point the review's agents call instead of the model's. For the backend's LLM proxy it attaches the
  * member's credential per request, refreshed as it ages, so the token never reaches OpenCode's configuration on disk
  * and a review that outlasts it keeps going. It also sets the review's sampling on every chat completion, since
- * OpenCode 2.0 sends none.
+ * OpenCode 2.0 sends none, and takes the build's secrets out of it ({@link SecretRedaction#redactModelRequest}): a chat
+ * completion carries whatever the agents' commands printed.
  *
  * <p>
  * Any process on the machine can reach a loop back port, so a caller must present the secret made for this review;
@@ -141,6 +144,7 @@ public final class LlmRelay implements AutoCloseable {
     private final AtomicBoolean rateLimitExhausted = new AtomicBoolean();
     private final double temperature;
     private final double topP;
+    private final Map<String, String> environment;
     private final Multiset<Integer> providerErrors = ConcurrentHashMultiset.create();
     /**
      * What the provider's last 429 said, quoted by {@link #providerErrors()}: the status counts alone cannot tell a short
@@ -150,7 +154,7 @@ public final class LlmRelay implements AutoCloseable {
     private final AtomicReference<String> lastRateLimitText = new AtomicReference<>();
     private final Log log;
 
-    private LlmRelay(LoopbackServer loopback, RunArgs args, ReviewEndpoint upstream, Log log) {
+    private LlmRelay(LoopbackServer loopback, RunArgs args, ReviewEndpoint upstream, Map<String, String> environment, Log log) {
         this.loopback = Objects.requireNonNull(loopback);
         this.http = HttpClient.newBuilder().connectTimeout(args.getReviewRelayConnectTimeout()).executor(loopback.getExecutor()).build();
         this.upstream = HttpUrl.get(upstream.getBaseUrl());
@@ -167,6 +171,7 @@ public final class LlmRelay implements AutoCloseable {
         this.rateLimitMaxBackoff = Objects.requireNonNull(args.getReviewRelayRateLimitMaxBackoff());
         this.temperature = args.getReviewTemperature();
         this.topP = args.getReviewTopP();
+        this.environment = Objects.requireNonNull(environment);
         this.log = Objects.requireNonNull(log);
     }
     public String getUrl() {
@@ -239,7 +244,7 @@ public final class LlmRelay implements AutoCloseable {
         byte[] body = exchange.getRequestBody().readAllBytes();
         if (CHAT_COMPLETIONS.equals(path)) {
             try {
-                body = sampled(body);
+                body = SecretRedaction.redactModelRequest(sampled(body), environment);
             } catch (IOException err) {
                 log.error("llm relay: refused a chat completion that is not a JSON request, which would leave without the review's sampling: %s", err.getMessage());
                 respond(exchange, HttpResponseStatus.BAD_REQUEST.code(), error("not a chat completion request", "invalid_request_error"));
@@ -442,8 +447,13 @@ public final class LlmRelay implements AutoCloseable {
                 .map(Duration::ofSeconds);
     }
     public static LlmRelay start(RunArgs args, ReviewEndpoint upstream, Log log) throws IOException {
+        return start(args, upstream, SecretRedaction.environment(), log);
+    }
+    /** @param environment the variables whose secrets are taken out of every chat completion */
+    @VisibleForTesting
+    public static LlmRelay start(RunArgs args, ReviewEndpoint upstream, Map<String, String> environment, Log log) throws IOException {
         LoopbackServer loopback = LoopbackServer.create();
-        LlmRelay toReturn = new LlmRelay(loopback, args, upstream, log);
+        LlmRelay toReturn = new LlmRelay(loopback, args, upstream, environment, log);
         loopback.serve(API_PREFIX, toReturn::relay);
         return toReturn;
     }

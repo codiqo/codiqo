@@ -1808,7 +1808,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   turn that lost the answer (`LlmRelay.providerCount`, taken before and after it: a 429, a 5xx, an end point it could
   not reach or an answer cut short after it started, never a request the provider only refused, 400, 413 or 422), the
   commit's otherwise. The coordinator's turn spans the review up to it, and the parallel reviewers run within it and
-  share the relay, so their failures cannot be traced to one call; the labelling and triage turns count only their own. Everything else is Codiqo's: a relay, answer server or
+  share the relay, so their failures cannot be traced to one call, and neither can those of triage batches running at
+  the same time; the labelling turn counts only its own. Everything else is Codiqo's: a relay, answer server or
   OpenCode that would not start, connect or answer, a session that could not be created, a tag vocabulary the server
   cannot give after its retries, a trace that cannot be written after a review that succeeded, and a bug.
 - **Only a review that failed on the commit excludes it** (`LOCAL_REVIEW_FAILURE`, the error as the exclusion's
@@ -1829,7 +1830,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   short rate limit from an exhausted usage quota.
 - **Every review leaves a trace**: `ReviewTrace` writes the coordinator, its
   sub-agents (listed again at the end, since a failed review never listed them) and the labelling and triage forks, each
-  session's messages as OpenCode recorded them, tool calls with input and status, every tool output cut to 4,000
+  session's own messages as OpenCode recorded them (a fork's copy of the coordinator's history is left out), tool calls with input and status, every tool output cut to 4,000
   characters, to `codiqo-review-trace-<sha>.json` in `codiqo.review.traceDirectory` (the build's `target/codiqo`; the
   `review` goal writes beside its report; the GitHub Action puts it with the logs it redacts and uploads). It is written
   after the review, before `OpenCodeServer.close()` deletes the home and its session database, and also while the
@@ -1838,10 +1839,18 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   its place. Every submitted commit with a local review sends it as the staged upload's `review-trace` part (JSON as
   written, `AnalysisSubmitter.putReviewTrace`), so the commit page can show what the review did. It is retried like
   every other part (`ApiRetry.call`), and a refused, unreadable, missing or oversized (`RunArgs.REVIEW_TRACE_MAX_BYTES`)
-  trace fails the submission; a single-request submission carries none. Its tool outputs are what commands printed with the
-  build's environment, and the Action redacts its logs only after the submission, so `SecretRedaction` scrubs every
-  string of the trace first (the Action's rules: the variables it names, variables named like secrets, raw and
-  Base64). The server keeps it 90 days and shows it only to those who may act on the commit.
+  trace fails the submission; a single-request submission carries none. Its tool outputs are what the agents' commands
+  printed, files that hold secrets included, and the Action redacts its logs only after the submission, so
+  `SecretRedaction` scrubs every string of the trace first (the variables the Action names, variables named like
+  secrets and the credentials of `~/.m2/settings.xml` (`MavenSettingsSecrets`), plain and as a URL, JSON, XML or Base64
+  writes them). The server keeps it 90 days and shows it only to those who may act on the commit.
+- **The build's secrets reach neither the agents' environment nor the model**, by the same rules (`SecretRedaction`):
+  `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold or contain one, and `LlmRelay`
+  takes their values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry
+  passwords. A word in one case (`postgres`) or a path of this machine stays in a chat completion, where masking it
+  would falsify the code under review. Not covered: a secret in any other file, one a caller names in the Action's
+  `redact-env-names` until the Action passes that list to the submit step too, a proxy variable's credentials that no
+  other variable holds, a password under eight characters that does not mix both cases and digits, and what an agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),
@@ -1896,6 +1905,13 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `codemode: false`, as the review's does (checked on 2.1.1 and 2.1.2). The review waits until OpenCode lists the server
   as connected (`OpenCodeClient.awaitMcpConnected`, `GET /api/mcp`) before it starts, so a server OpenCode cannot reach
   costs nothing. The shared `answer-rules` are part of every answered prompt, the labelling and triage turns' included.
+- **The triage judges `RunArgs.reviewTriageBatch` (50) findings per turn, each batch in a fork of its own**, since a
+  session gives one answer and one step's output ends at `reviewOutputLimit`: the one turn asked to judge the hundreds
+  of findings of a commit that brought in generated code left findings without a verdict and excluded the commit.
+  `reviewTriageParallel` (4) batches run at a time, which shortens the follow-ups, since the GitHub Action's deadline
+  leaves them 30 minutes; nothing caps the rounds. Batches that failed differently settle as the provider's failure when
+  one failed on the provider, as reviewers do. `FindingTriage` collects the batches' verdicts, usages and answers in the order of the batches; a
+  batch that fails fails the review, and `LocalReviewer.longestReview` counts one review timeout per round.
 - **A review lasts until every reviewer has reported, in the foreground or the background.** OpenCode 2.3 runs every
   subagent in the background (its tool has no `background` input any more): the call returns at once and tells the
   model to end its response, and each reviewer's report, put in the coordinator's inbox, wakes it for a new run. Its
@@ -1980,8 +1996,10 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   writes a Markdown `reasoning` digest (the coordinator's areas, the
   observations, **Not checked**, the triage) that the commit page shows. `notChecked` travels only in the digest.
 - The agents run with the permissions of OpenCode's own built-in `explore` agent (`OpenCodeReviewConfig.EXPLORE_ALLOWED`,
-  read from the 2.0.25 binary: deny all, then any shell command, the file tools, outside directories and web access),
-  with `.env` reads denied instead of asked (an `ask`, and a call no rule matches, hangs a headless review) and one short
+  read from the 2.0.25 binary: deny all, then any shell command, the file tools, outside directories and fetching a web
+  page), with `.env` reads denied instead of asked (an `ask`, and a call no rule matches, hangs a headless review),
+  without the preset's `websearch` (OpenCode asks a person for the search provider first, and the unanswered form fails
+  the call after a minute, read from the 2.5.1 binary) and with one short
   addition, `DENIED_SHELL`: the git writes and builds (`mvn`, `gradle`) that would change the analysis clone while the
   commit's own build runs in it. OpenCode has no shell deny list of its own. Keep it to that: never add flags or reading forms
   to it, since every addition refuses commands the reviewers need. Each agent may call its own answer tools, and the

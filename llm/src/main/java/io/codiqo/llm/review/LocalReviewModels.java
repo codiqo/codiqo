@@ -97,7 +97,7 @@ public class LocalReviewModels {
             toReturn.addSessionsItem(toModel(session));
         }
         labels.map(UnitLabels::getUsage).ifPresent(usage -> toReturn.addSessionsItem(toModel(usage)));
-        triage.map(FindingTriage::getUsage).ifPresent(usage -> toReturn.addSessionsItem(toModel(usage)));
+        triage.ifPresent(t -> t.getUsages().forEach(usage -> toReturn.addSessionsItem(toModel(usage))));
         toReturn.setObservations(CollectionUtils.emptyIfNull(review.getObservations()).stream().toList());
         toReturn.setReasoning(reasoning(review, triage));
         if (Objects.nonNull(review.getAssessment())) {

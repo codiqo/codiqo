@@ -28,10 +28,11 @@ public class ReviewSettlement {
      * A turn the session ended, settled in this order: empty when the session answered through its tool, else the
      * verdict its failure makes ({@link #failureOf}). A session cut off without an answer, at its step cap for one, ends
      * the review unanswered ({@link ReviewVerdict#unanswered}), decided by the provider's failures during this turn alone:
-     * the labelling and triage turns run one after another, after the coordinator's, and counted over the whole review a
+     * the labelling and triage turns run after the coordinator's, and counted over the whole review a
      * single 503 OpenCode retried during the coordinator's turn would make a labelling turn cut off at its step cap the
      * provider's failure, a halt that comes back on every resume when the commit's units are what ran the turn to its cap.
-     * The coordinator's turn, during which the reviewers run, spans the whole review up to it.
+     * The coordinator's turn, during which the reviewers run, spans the whole review up to it, and triage batches that run
+     * at the same time count each other's failures.
      *
      * @param tool the name the agents call the session's answer tool by, which a failure names
      */
@@ -80,6 +81,13 @@ public class ReviewSettlement {
                     count.failedSince(LlmRelay.ProviderCount.NONE),
                     count));
         }
+        return together(failures);
+    }
+    /**
+     * The one verdict of sessions that ran at the same time and failed: the provider's failure when one of them failed on
+     * the provider, whatever their order, else the first. Empty when none failed.
+     */
+    public Optional<ReviewVerdict> together(List<ReviewVerdict> failures) {
         return failures.stream()
                 .filter(ReviewVerdict.ProviderFailure.class::isInstance)
                 .findFirst()

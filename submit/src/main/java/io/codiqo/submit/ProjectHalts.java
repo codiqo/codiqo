@@ -17,6 +17,7 @@ import io.codiqo.client.ApiException;
 import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.client.model.MissingAnalysesModel;
 import io.codiqo.client.model.ProjectHaltRequestModel;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.llm.review.ReviewTrace;
 import io.codiqo.util.DownloadFailedException;
 import io.codiqo.util.Interrupts;
@@ -78,10 +79,10 @@ public class ProjectHalts {
     public boolean halt(Log log, CommitIndexApi client, String apiUrl, String projectId, String commitSha, String reason, String detail, boolean sourceHidden) {
         /**
          * The detail can be the tail of the run's log, written before the GitHub Action redacts its logs, and a test or
-         * a transport trace there may echo a credential; administrators read the halt on the server. Scrubbed with the
-         * Action's own rules, as the review trace is before it is sent.
+         * a transport trace there may echo a credential; administrators read the halt on the server. Scrubbed as the
+         * review trace is before it is sent.
          */
-        Map<String, String> environment = System.getenv();
+        Map<String, String> environment = SecretRedaction.environment();
         ProjectHaltRequestModel request = new ProjectHaltRequestModel()
                 .commitSha(commitSha)
                 .reason(StringUtils.abbreviate(SecretRedaction.redactText(reason, environment), REASON_LIMIT))

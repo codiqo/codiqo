@@ -20,9 +20,13 @@ import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
+import io.codiqo.client.model.CodeUnitModel;
 import io.codiqo.client.model.CompileErrorModel;
+import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.FileChangeModel;
+import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.ProjectMetricsModel;
+import io.codiqo.core.java.JavaReviewLanguage;
 import io.codiqo.llm.review.ReviewVerdict;
 import io.codiqo.submit.SubmissionContext;
 
@@ -48,6 +52,27 @@ class LocalReviewVerdictTest {
             assertEquals("listing the project's tags failed with 503 after 3 attempts", failed.getError().getMessage());
         }
     }
+    /** each round of triage has a timeout of its own, so the wait grows with the findings the build handed over */
+    @Test
+    void theWaitCoversTheTriageOfTheBuildsFindings() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        SubmissionContext ctx = context();
+        ctx.getArgs().setReviewStartupTimeout(Duration.ofMillis(10));
+        ctx.getArgs().setReviewTimeout(Duration.ofMillis(10));
+        ctx.getSubmissionModel().addFilesItem(new FileChangeModel().path("a/Service.java").diff("--- a/a/Service.java\n+++ b/a/Service.java\n@@ -1,1 +1,2 @@\n class Service {\n+    Object cache = null;\n")
+                .codeUnits(List.of(new CodeUnitModel().diagnostics(List.of(new DiagnosticModel().tool(DiagnosticModel.ToolEnum.PMD).ruleId("NullAssignment").message("flagged")
+                        .severity(DiagnosticModel.SeverityEnum.WARNING).location(new LocationModel().startLine(2).endLine(2)))))));
+        try (LocalReviewRun run = LocalReviewRun.of(BackgroundReview.start(() -> {
+            release.await();
+            return null;
+        }), List.of(new JavaReviewLanguage()), LOGS)) {
+            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx));
+
+            assertEquals("local review did not finish within PT0.04S", failed.getError().getMessage());
+        } finally {
+            release.countDown();
+        }
+    }
     /** a review that ran out of time before its reviewer existed never reached the model, so no commit is excluded for it */
     @Test
     void aReviewThatRanOutOfTimeBeforeReachingTheModelIsCodiqos() throws Exception {
@@ -61,7 +86,7 @@ class LocalReviewVerdictTest {
         }), List.of(), LOGS)) {
             ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx));
 
-            assertEquals("local review did not finish within PT0.04S", failed.getError().getMessage());
+            assertEquals("local review did not finish within PT0.03S", failed.getError().getMessage());
             assertEquals(null, failed.getError().getCause(), "a halt's reason is the root cause's, which the timeout would leave blank");
         } finally {
             release.countDown();

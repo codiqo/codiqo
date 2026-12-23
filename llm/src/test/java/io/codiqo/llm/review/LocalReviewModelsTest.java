@@ -418,12 +418,13 @@ class LocalReviewModelsTest {
         FindingTriage triage = new FindingTriage();
         triage.setFindings(List.of());
         triage.setVerdicts(List.of());
-        triage.setUsage(new SessionUsage("ses_4", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 6, 700, 1, 0));
+        triage.setUsages(List.of(new SessionUsage("ses_4", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 6, 700, 1, 0),
+                new SessionUsage("ses_5", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 8, 700, 1, 0)));
 
         LocalReviewModel model = LocalReviewModels.toModel(review, Optional.of(labels), Optional.of(triage));
 
-        assertEquals(List.of(10L, 5L, 7L, 6L), model.getSessions().stream().map(LocalReviewSessionModel::getInputTokens).toList());
-        assertEquals(List.of("coordinator-model", "reviewer-model", "coordinator-model", "coordinator-model"),
+        assertEquals(List.of(10L, 5L, 7L, 6L, 8L), model.getSessions().stream().map(LocalReviewSessionModel::getInputTokens).toList());
+        assertEquals(List.of("coordinator-model", "reviewer-model", "coordinator-model", "coordinator-model", "coordinator-model"),
                 model.getSessions().stream().map(LocalReviewSessionModel::getModel).toList());
         assertEquals(90_000L, model.getTookMs(), "the forks wait for the build, so their time is not the review's");
         assertEquals(2, LocalReviewModels.toModel(review).getSessions().size());

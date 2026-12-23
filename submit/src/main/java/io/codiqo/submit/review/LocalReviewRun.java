@@ -91,9 +91,10 @@ public final class LocalReviewRun implements AutoCloseable {
     public ReviewVerdict attachTo(SubmissionContext ctx) {
         UnitLabelling.Checklist checklist = UnitLabelling.checklist(ctx.getSubmissionModel());
         buildUnits.complete(checklist.getListed());
-        buildFindings.complete(StaticFindings.introduced(ctx.getSubmissionModel(), languages));
+        List<StaticFinding> findings = StaticFindings.introduced(ctx.getSubmissionModel(), languages);
+        buildFindings.complete(findings);
 
-        ReviewVerdict toReturn = await(LocalReviewer.longestReview(ctx.getArgs()));
+        ReviewVerdict toReturn = await(LocalReviewer.longestReview(ctx.getArgs(), findings.size()));
         if (toReturn instanceof ReviewVerdict.Succeeded succeeded) {
             LocalReviewer.ReviewOutcome reviewed = succeeded.getOutcome();
             LocalReview finished = reviewed.getReview();

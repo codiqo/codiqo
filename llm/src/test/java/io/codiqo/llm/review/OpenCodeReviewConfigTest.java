@@ -210,6 +210,21 @@ class OpenCodeReviewConfigTest {
             }
         }
     }
+    /** OpenCode asks a person before the first web search, which a headless review has nobody to answer; fetching a page asks nothing */
+    @Test
+    void agentsMayFetchAPageButNotSearchTheWeb() throws Exception {
+        JsonNode agents = build(new RunArgs(), StringUtils.EMPTY);
+
+        for (String agent : List.of(OpenCodeReviewConfig.COORDINATOR, OpenCodeReviewConfig.REVIEWER)) {
+            List<String> allowed = agents.path(agent).path("permissions").valueStream()
+                    .filter(rule -> "allow".equals(rule.path("effect").asString()))
+                    .map(rule -> rule.path("action").asString())
+                    .toList();
+
+            assertTrue(allowed.contains("webfetch"), allowed.toString());
+            assertFalse(allowed.contains("websearch"), allowed.toString());
+        }
+    }
     /**
      * Commands of the shapes production reviewers were refused under the former read-only git list, each one simple
      * command as OpenCode checks it after splitting pipes and chains, and the git writes and builds that stay refused

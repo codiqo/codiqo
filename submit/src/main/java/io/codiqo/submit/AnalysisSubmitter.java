@@ -39,6 +39,7 @@ import io.codiqo.client.model.DuplicationReportModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.FullProjectCoverageModel;
 import io.codiqo.client.model.LocalReviewModel;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.submit.auth.CodiqoApiClients;
 import io.codiqo.submit.auth.CodiqoCredential;
 import lombok.experimental.UtilityClass;
@@ -234,8 +235,8 @@ public class AnalysisSubmitter {
         }
 
         JsonNode document = apiClient.getObjectMapper().readTree(trace);
-        /** the agents' commands ran with the build's environment, and the Action redacts its logs only after the submission */
-        SecretRedaction.redact(document, System.getenv());
+        /** the agents' commands may have printed a file that holds a secret, and the Action redacts its logs only after the submission */
+        SecretRedaction.redact(document, SecretRedaction.environment());
         Map<String, Object> body = apiClient.getObjectMapper().treeToValue(document, Map.class);
         ApiRetry.call(log, "putAnalysisUploadReviewTrace", apiUrl, () -> {
             client.putAnalysisUploadReviewTrace(uploadId, body);

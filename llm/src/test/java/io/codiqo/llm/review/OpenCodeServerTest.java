@@ -11,9 +11,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.google.common.collect.Maps;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.llm.NoopLog;
@@ -102,6 +105,15 @@ class OpenCodeServerTest {
 
             assertEquals("true,true", HttpClient.newHttpClient().send(environment, HttpResponse.BodyHandlers.ofString()).body());
         }
+    }
+    /** the agents may run any command, so what they inherit holds none of the build's secrets */
+    @Test
+    void theAgentsInheritNeitherSecretsNorOpenCodesSettings() {
+        Map<String, String> environment = Maps.newHashMap(Map.of("PATH", "/usr/bin", "GITHUB_TOKEN", "t", "NEXUS_PASSWORD", "p", "OPENCODE_CONFIG", "/x.json"));
+
+        OpenCodeServer.closeEnvironment(environment);
+
+        assertEquals(Map.of("PATH", "/usr/bin"), environment);
     }
     /** an {@code opencode} executable that runs {@link #FAKE_OPENCODE} with the JDK running the test */
     private Path fakeOpenCode() throws IOException {
