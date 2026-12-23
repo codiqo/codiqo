@@ -1985,8 +1985,10 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   writes a Markdown `reasoning` digest (the coordinator's areas, the
   observations, **Not checked**, the triage) that the commit page shows. `notChecked` travels only in the digest.
 - The agents run with the permissions of OpenCode's own built-in `explore` agent (`OpenCodeReviewConfig.EXPLORE_ALLOWED`,
-  read from the 2.0.25 binary: deny all, then any shell command, the file tools, outside directories and web access),
-  with `.env` reads denied instead of asked (an `ask`, and a call no rule matches, hangs a headless review) and one short
+  read from the 2.0.25 binary: deny all, then any shell command, the file tools, outside directories and fetching a web
+  page), with `.env` reads denied instead of asked (an `ask`, and a call no rule matches, hangs a headless review),
+  without the preset's `websearch` (OpenCode asks a person for the search provider first, and the unanswered form fails
+  the call after a minute, read from the 2.5.1 binary) and with one short
   addition, `DENIED_SHELL`: the git writes and builds (`mvn`, `gradle`) that would change the analysis clone while the
   commit's own build runs in it. OpenCode has no shell deny list of its own. Keep it to that: never add flags or reading forms
   to it, since every addition refuses commands the reviewers need. Each agent may call its own answer tools, and the

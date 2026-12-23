@@ -42,13 +42,16 @@ public class OpenCodeReviewConfig {
     /**
      * The permissions of OpenCode 2.0.25's built-in {@code explore} agent, its read-only codebase explorer, read from
      * the binary: everything denied, then the shell (any command), the file tools, directories outside the project and
-     * web access allowed. Its {@code ask} on {@code .env} files becomes {@code deny}: an {@code ask}, and any call no
-     * rule matches, waits for an answer nobody gives in a headless review. The read-only git list this replaced refused
+     * fetching a web page allowed. Its {@code ask} on {@code .env} files becomes {@code deny}: an {@code ask}, and any
+     * call no rule matches, waits for an answer nobody gives in a headless review. The preset's {@code websearch} is
+     * left out for the same reason, so the deny-all covers it: before the first search OpenCode asks a person which
+     * search provider to use, in a form it closes after one minute (read from the 2.5.1 binary), so with the tool
+     * allowed every search an agent tried failed after holding it for that minute. The read-only git list this replaced refused
      * 2,973 of 7,719 shell calls in four days of production reviews, nearly all of them read-only pipes.
      */
     private static final List<Pair<String, String>> EXPLORE_ALLOWED = List.of(
             Pair.of("shell", "*"), Pair.of("read", "*"), Pair.of("grep", "*"), Pair.of("glob", "*"),
-            Pair.of("external_directory", "*"), Pair.of("webfetch", "*"), Pair.of("websearch", "*"));
+            Pair.of("external_directory", "*"), Pair.of("webfetch", "*"));
     /**
      * The one addition to the {@code explore} preset: the review runs in the analysis clone while the commit's own build
      * and tests run in it, so a command that moves its refs or checkout, or a second build that rewrites its
