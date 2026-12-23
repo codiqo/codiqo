@@ -12,6 +12,7 @@ import org.thymeleaf.context.Context;
 import com.google.common.base.Joiner;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.testing.FailedTest;
 import io.codiqo.llm.PromptFences;
 import io.codiqo.llm.PromptTemplates;
 import io.codiqo.llm.StaticAnalysisLists;
@@ -151,9 +152,9 @@ public class OpenCodeReviewConfig {
         addReviewPermissions(coordinatorPermissions, navigation);
         rule(coordinatorPermissions, "subagent", "*", "deny");
         rule(coordinatorPermissions, "subagent", REVIEWER, "allow");
-        /** the labelling and triage turns run in forks of the coordinator's session, with its permissions */
+        /** the labelling, triage and failed tests turns run in forks of the coordinator's session, with its permissions */
         rule(coordinatorPermissions, OpenCodeAnswerServer.calledName(ReviewAnswers.REVIEWS_TOOL), "*", "allow");
-        for (AnswerTool tool : List.of(AnswerTool.ANSWER, AnswerTool.LABELS, AnswerTool.TRIAGE)) {
+        for (AnswerTool tool : List.of(AnswerTool.ANSWER, AnswerTool.LABELS, AnswerTool.TRIAGE, AnswerTool.TESTS)) {
             rule(coordinatorPermissions, OpenCodeAnswerServer.calledName(tool.getToolName()), "*", "allow");
         }
 
@@ -203,6 +204,12 @@ public class OpenCodeReviewConfig {
         ctx.setVariable("sha", sha);
         ctx.setVariable("units", units);
         return PromptTemplates.process("opencode/label-units", ctx).strip();
+    }
+    /** @param failed the failed tests asked about, each listed under the id the answer names it by */
+    public static String testFailuresPrompt(RunArgs args, List<FailedTest> failed) {
+        Context ctx = answering(AnswerTool.TESTS, args);
+        ctx.setVariable("tests", TestFailuresAnswerKind.listed(failed));
+        return PromptTemplates.process("opencode/test-failures", ctx).strip();
     }
     public static String reviewPrompt(String sha) {
         Context ctx = new Context();

@@ -169,7 +169,7 @@ public class ReviewCommitMojo extends AbstractMojo {
             Optional<UnitLabelling.Checklist> checklist = analysed.map(UnitLabelling::checklist);
             Optional<LocalReviewer.BuildSource<ReviewUnit>> units = checklist.map(listed -> listed::getListed);
 
-            LocalReviewer.ReviewOutcome result = switch (reviewer.reviewThenFollowUp(directory.toPath(), commit, units, source)) {
+            LocalReviewer.ReviewOutcome result = switch (reviewer.reviewThenFollowUp(directory.toPath(), commit, units, source, Optional.empty())) {
                 case ReviewVerdict.Succeeded succeeded -> succeeded.getOutcome();
                 case ReviewVerdict.Failed failed -> throw new IOException(failed.getReason(), failed.getError());
             };

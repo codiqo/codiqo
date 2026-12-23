@@ -2,14 +2,17 @@ package io.codiqo.llm.review;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import io.codiqo.api.testing.FailedTest;
 import io.codiqo.llm.client.LlmJson;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +29,7 @@ class AnswerKindsTest {
     private static final List<StaticFinding> ASKED = List.of(
             new StaticFinding(null, null, "warning", "a/Service.java", 3, "possible God Class"),
             new StaticFinding("spotbugs", "OS_OPEN_STREAM", "high", "a/Service.java", 19, "stream not closed"));
+    private static final List<FailedTest> FAILED = List.of(new FailedTest("a.ServiceTest#handles", "NullPointerException"));
     private static final String BUG = """
             {"type":"RESOURCE_LEAK","title":"Stream never closed","description":"the reader leaks on every call","file":"a/Service.java","line":19,
              "confidence":"HIGH","suggestedFix":"use try-with-resources","suggestedFileFix":"try (Reader reader = open()) { ... }"}""";
@@ -40,6 +44,17 @@ class AnswerKindsTest {
         assertEquals(List.of(), ScriptedAgents.schemaErrors(tool, arguments), "the schema refuses the " + shape + " answer");
         assertNotNull(kind.read(arguments));
     }
+    /** every problem of the answer is named at once, by its place, so the agent corrects it in one further call */
+    @Test
+    void aFailedTestsAnswerIsRefusedWithEveryProblem() {
+        TestFailuresAnswerKind kind = new TestFailuresAnswerKind(List.of(new FailedTest("a.ATest#a", "x"), new FailedTest("a.ATest#b", "x"), new FailedTest("a.ATest#c", "x")));
+
+        ReviewAnswers.RefusedAnswerException refused = assertThrows(ReviewAnswers.RefusedAnswerException.class, () -> kind.read(LlmJson.responseMapper().readTree("""
+                {"failures":[{"id":"T1","cause":"flaky","reason":"r"},null,{"id":"T1","cause":"other","reason":"r"},{"id":"T9","cause":"other","reason":"r"},{"id":"T2","cause":"other","reason":"r"}]}""")));
+
+        assertEquals("failures[0].cause: T1 has no known cause; failures[1]: null; every entry is an object; failures[2].id: T1 is not a listed id, or is judged twice;"
+                + " failures[3].id: T9 is not a listed id, or is judged twice; failures: T3 has no entry", refused.getMessage());
+    }
     static Stream<Arguments> answers() {
         return Stream.of(
                 Arguments.of(AnswerTool.REVIEW, "least", new ReviewerAnswerKind(), """
@@ -47,7 +62,7 @@ class AnswerKindsTest {
                 Arguments.of(AnswerTool.REVIEW, "full", new ReviewerAnswerKind(), """
                         {"blocking":[%s],"major":[],"minor":[],
                          "unitLabels":[{"file":"a/Service.java","signature":"handle(Request)","category":"ROUTINE","reason":"adds a guard"}],
-                         "observations":["adds a cancel endpoint"],"notChecked":["the tests were not run"]}""".formatted(BUG)),
+                         "observations":["adds a cancel endpoint"],"notChecked":["the enum default comes from an external artifact"]}""".formatted(BUG)),
                 Arguments.of(AnswerTool.ANSWER, "least", new CoordinatorAnswerKind(), """
                         {"tasks":[{"paths":["a/"],"findings":0}],"blocking":[],"major":[],"minor":[],"summary":"Adds a cancel endpoint",
                          "tags":{"technical":[],"functional":[]},"taskTypes":[],"taskComplexity":1,"taskComplexityRationale":"one guard",
@@ -74,6 +89,10 @@ class AnswerKindsTest {
                 Arguments.of(AnswerTool.TRIAGE, "full", new TriageAnswerKind(ASKED), """
                         {"verdicts":[{"file":"a/Service.java","line":3,"verdict":"harmless","reason":"a facade"},
                          {"tool":"spotbugs","rule":"OS_OPEN_STREAM","file":"a/Service.java","line":19,"verdict":"defect","severity":"major",
-                          "type":"RESOURCE_LEAK","reason":"never closed","suggestedFix":"use try-with-resources"}]}"""));
+                          "type":"RESOURCE_LEAK","reason":"never closed","suggestedFix":"use try-with-resources"}]}"""),
+                Arguments.of(AnswerTool.TESTS, "least", new TestFailuresAnswerKind(FAILED), """
+                        {"failures":[{"id":"T1","cause":"unclear","reason":"the output names no line"}]}"""),
+                Arguments.of(AnswerTool.TESTS, "full", new TestFailuresAnswerKind(FAILED), """
+                        {"failures":[{"id":"T1","cause":"commit","reason":"handle() now rejects null"}]}"""));
     }
 }

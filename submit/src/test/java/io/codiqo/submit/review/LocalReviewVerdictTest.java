@@ -47,7 +47,7 @@ class LocalReviewVerdictTest {
         try (LocalReviewRun run = LocalReviewRun.of(BackgroundReview.start(() -> {
             throw new IOException("listing the project's tags failed with 503 after 3 attempts");
         }), List.of(), LOGS)) {
-            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(context()));
+            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(context(), Optional.empty()));
 
             assertEquals("listing the project's tags failed with 503 after 3 attempts", failed.getError().getMessage());
         }
@@ -66,7 +66,7 @@ class LocalReviewVerdictTest {
             release.await();
             return null;
         }), List.of(new JavaReviewLanguage()), LOGS)) {
-            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx));
+            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx, Optional.empty()));
 
             assertEquals("local review did not finish within PT0.04S", failed.getError().getMessage());
         } finally {
@@ -84,7 +84,7 @@ class LocalReviewVerdictTest {
             release.await();
             return null;
         }), List.of(), LOGS)) {
-            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx));
+            ReviewVerdict.CodiqoFailure failed = assertInstanceOf(ReviewVerdict.CodiqoFailure.class, run.attachTo(ctx, Optional.empty()));
 
             assertEquals("local review did not finish within PT0.03S", failed.getError().getMessage());
             assertEquals(null, failed.getError().getCause(), "a halt's reason is the root cause's, which the timeout would leave blank");
@@ -101,7 +101,7 @@ class LocalReviewVerdictTest {
         }), List.of(), LOGS)) {
             Thread.currentThread().interrupt();
             try {
-                assertInstanceOf(ReviewVerdict.Stopped.class, run.attachTo(context()));
+                assertInstanceOf(ReviewVerdict.Stopped.class, run.attachTo(context(), Optional.empty()));
             } finally {
                 assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
             }

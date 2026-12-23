@@ -263,7 +263,7 @@ public final class CommitRun {
             }
             BuildVerdict.Passed passed = (BuildVerdict.Passed) tested;
             compilerFindings.addAll(passed.getCompilerFindings());
-            return analyseInFull(registry, review, passed.getTestRun().map(run -> testRun(run, compiled.getTook(), passed.getTook())));
+            return analyseInFull(registry, review, passed.getTestRun(), passed.getTestRun().map(run -> testRun(run, compiled.getTook(), passed.getTook())));
         } finally {
             navigation.notImported("the run ended before the language server imported the work tree");
             close(review);
@@ -326,7 +326,7 @@ public final class CommitRun {
             log.warn("commit %s: the language servers did not shut down: %s", args.getCommitId(), ExceptionUtils.getRootCauseMessage(err));
         }
     }
-    private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRunModel> testRun) throws Exception {
+    private CommitOutcome analyseInFull(LanguageProcessors registry, Optional<LocalReviewRun> review, Optional<TestRun> tests, Optional<TestRunModel> testRun) throws Exception {
         try (ModuleSet modules = build.projects()) {
             /**
              * A capture failure in the full analysis comes after a build that passed: a module whose tests ran produced
@@ -369,7 +369,7 @@ public final class CommitRun {
             if (ctx.getAnalysis().isRevertCommit()) {
                 toReturn = excludedRevert(ctx, CompileFailure.none());
             } else {
-                toReturn = judged(review, ctx);
+                toReturn = judged(review, ctx, tests);
             }
             /** runs once the commit's own outcome is settled, and only a failure of the run's own skips it */
             if (BooleanUtils.or(new boolean[] { toReturn instanceof CommitOutcome.Submitted, toReturn instanceof CommitOutcome.Excluded })) {
@@ -394,7 +394,7 @@ public final class CommitRun {
             }
             log.warn("commit %s: build failed — running degraded analysis", args.getCommitId());
             output.accept(ctx);
-            return judged(review, ctx);
+            return judged(review, ctx, Optional.empty());
         }
 
         return excluded(new AnalysisExcludeModel()
@@ -407,11 +407,11 @@ public final class CommitRun {
                 .changesCompiled(failed.getCompileFailure().isChangesCompiled()));
     }
     /** the review joined into the submission, and the commit submitted unless the review failed */
-    private CommitOutcome judged(Optional<LocalReviewRun> review, SubmissionContext ctx) throws Exception {
+    private CommitOutcome judged(Optional<LocalReviewRun> review, SubmissionContext ctx, Optional<TestRun> tests) throws Exception {
         if (review.isEmpty()) {
             return submit(ctx);
         }
-        ReviewVerdict verdict = review.get().attachTo(ctx);
+        ReviewVerdict verdict = review.get().attachTo(ctx, tests);
         if (verdict instanceof ReviewVerdict.Failed failed) {
             return failedReview(failed, ctx);
         }

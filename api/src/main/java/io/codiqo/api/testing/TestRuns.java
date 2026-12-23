@@ -8,7 +8,9 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
@@ -21,6 +23,7 @@ import org.apache.commons.io.filefilter.FileFilterUtils;
 import org.apache.commons.io.filefilter.IOFileFilter;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.time.DateUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 
@@ -33,10 +36,20 @@ import lombok.experimental.UtilityClass;
 @UtilityClass
 public class TestRuns {
     public static final int MAX_SKIPPED_TESTS = 100;
+    /**
+     * The failed tests named with their output, for the review to say why they failed. Each is asked about in one prompt
+     * and answered on its own, so the hundreds a broken fixture fails, which share one cause, must not all be listed.
+     */
+    public static final int MAX_FAILED_TESTS = 30;
+    /** the characters kept of a failure's output, its middle cut: the exception comes first and its root cause last */
+    public static final int MAX_FAILURE_OUTPUT = 2_000;
 
     private static final String TEST_SUITE = "testsuite";
     private static final String TEST_CASE = "testcase";
     private static final String SKIPPED = "skipped";
+    /** what a test that failed holds; a rerun surefire made of it, or a flaky test's failed first run, is another element */
+    private static final Set<String> FAILED = Set.of("failure", "error");
+    private static final String OUTPUT_CUT = "\n[...]\n";
     private static final IOFileFilter JUNIT_REPORTS = FileFilterUtils.and(
             FileFilterUtils.prefixFileFilter("TEST-"),
             FileFilterUtils.suffixFileFilter(FilenameUtils.EXTENSION_SEPARATOR_STR + "xml"));
@@ -62,6 +75,7 @@ public class TestRuns {
                 .skipped(totals.skipped)
                 .testTime(Duration.ofMillis(Math.round(totals.seconds * DateUtils.MILLIS_PER_SECOND)))
                 .skippedTests(totals.skippedTests)
+                .failedTests(totals.failedTests)
                 .cutOff(TestRecords.cutOff(recordDirectories, log))
                 .build();
     }
@@ -106,6 +120,8 @@ public class TestRuns {
             XMLStreamReader xml = factory().createXMLStreamReader(in);
             int suiteDepth = 0;
             String testCase = null;
+            String failure = null;
+            StringBuilder output = new StringBuilder();
             while (xml.hasNext()) {
                 int event = xml.next();
                 if (event == XMLStreamConstants.START_ELEMENT) {
@@ -120,13 +136,21 @@ public class TestRuns {
                         testCase = xml.getAttributeValue(null, "classname") + "#" + xml.getAttributeValue(null, "name");
                     } else if (SKIPPED.equals(element)) {
                         totals.skipped(testCase);
+                    } else if (FAILED.contains(element)) {
+                        failure = StringUtils.defaultString(xml.getAttributeValue(null, "message"));
+                        output.setLength(0);
                     }
+                } else if (BooleanUtils.and(new boolean[] { xml.isCharacters(), Objects.nonNull(failure) })) {
+                    output.append(xml.getText());
                 } else if (event == XMLStreamConstants.END_ELEMENT) {
                     String element = xml.getLocalName();
                     if (TEST_SUITE.equals(element)) {
                         suiteDepth--;
                     } else if (TEST_CASE.equals(element)) {
                         testCase = null;
+                    } else if (FAILED.contains(element)) {
+                        totals.failed(testCase, StringUtils.defaultIfBlank(output.toString(), failure).strip());
+                        failure = null;
                     }
                 }
             }
@@ -146,6 +170,7 @@ public class TestRuns {
     }
     private static final class Totals {
         private final List<String> skippedTests = Lists.newArrayList();
+        private final List<FailedTest> failedTests = Lists.newArrayList();
         private int tests;
         private int failures;
         private int errors;
@@ -166,6 +191,16 @@ public class TestRuns {
             skipped += other.skipped;
             seconds += other.seconds;
             other.skippedTests.forEach(this::skipped);
+            other.failedTests.forEach(test -> failed(test.getName(), test.getOutput()));
+        }
+        /** a test's second failure, one of its clean-up, is left out; surefire names a failed class set-up with no method */
+        private void failed(String testCase, String output) {
+            if (StringUtils.isNotEmpty(testCase) && failedTests.size() < MAX_FAILED_TESTS) {
+                String name = Strings.CS.removeEnd(testCase, "#");
+                if (failedTests.isEmpty() || BooleanUtils.negate(name.equals(failedTests.getLast().getName()))) {
+                    failedTests.add(new FailedTest(name, StringUtils.abbreviateMiddle(output, OUTPUT_CUT, MAX_FAILURE_OUTPUT)));
+                }
+            }
         }
         private void skipped(String testCase) {
             if (StringUtils.isNotEmpty(testCase) && skippedTests.size() < MAX_SKIPPED_TESTS) {

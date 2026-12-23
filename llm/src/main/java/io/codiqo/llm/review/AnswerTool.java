@@ -20,7 +20,8 @@ public enum AnswerTool {
     REVIEW("submit_review", "Submits your review of your paths. This call is your answer: the review is read from its arguments only, and a reviewer that ends without it fails the whole review."),
     ANSWER("submit_answer", "Submits the merged review and assessment of the whole commit. This call is your answer: it is read from its arguments only, and a review that ends without it fails."),
     LABELS("submit_labels", "Submits one label per listed code unit. This call is your answer: it is read from its arguments only."),
-    TRIAGE("submit_triage", "Submits one verdict per listed static-analysis finding. This call is your answer: it is read from its arguments only.");
+    TRIAGE("submit_triage", "Submits one verdict per listed static-analysis finding. This call is your answer: it is read from its arguments only."),
+    TESTS("submit_test_failures", "Submits the cause of each listed failed test. This call is your answer: it is read from its arguments only.");
 
     private final String toolName;
     private final String description;
@@ -47,6 +48,7 @@ public enum AnswerTool {
             case ANSWER -> CoordinatorAnswerKind.schema();
             case LABELS -> LabelsAnswerKind.schema();
             case TRIAGE -> TriageAnswerKind.schema();
+            case TESTS -> TestFailuresAnswerKind.schema();
         };
     }
     public static Optional<AnswerTool> byToolName(String toolName) {

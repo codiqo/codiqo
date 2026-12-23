@@ -31,6 +31,8 @@ import com.google.common.collect.Sets;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.api.review.UnitName;
+import io.codiqo.api.testing.TestRun;
+import io.codiqo.api.testing.TestRuns;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.BugModel;
 import io.codiqo.client.model.BugsModel;
@@ -62,18 +64,22 @@ public class LocalReviewModels {
     public static final Set<CodeUnitModel.OperationEnum> LABELLED_OPERATIONS = Sets.immutableEnumSet(CodeUnitModel.OperationEnum.NEW, CodeUnitModel.OperationEnum.MODIFY);
 
     public LocalReviewModel toModel(LocalReview review) {
-        return toModel(review, Optional.empty(), Optional.empty());
+        return toModel(review, Optional.empty());
     }
     public LocalReviewModel toModel(LocalReview review, Optional<FindingTriage> triage) {
-        return toModel(review, Optional.empty(), triage);
+        return toModel(new LocalReviewer.ReviewOutcome(review, Optional.empty(), triage, Optional.empty()), Optional.empty());
     }
     /**
-     * The submission's sessions are the review's own, then the follow-up forks that labelled the units and triaged the
-     * findings, and the server sums an analysis's review tokens and session count from them. The forks run on the
+     * The submission's sessions are the review's own, then the follow-up forks that labelled the units, triaged the
+     * findings and explained the failed tests, and the server sums an analysis's review tokens and session count from them. The forks run on the
      * coordinator's model with its whole context: on one commit reviewed with GLM-5.3 coordinating, the single fork was
      * about a fifth of the review's model cost at Ollama's list prices, and leaving it out under-reported that cost.
+     *
+     * @param testRun the build's test run, whose counts the digest gives; empty when the build ran no tests to read
      */
-    public LocalReviewModel toModel(LocalReview review, Optional<UnitLabels> labels, Optional<FindingTriage> triage) {
+    public LocalReviewModel toModel(LocalReviewer.ReviewOutcome reviewed, Optional<TestRun> testRun) {
+        LocalReview review = reviewed.getReview();
+        Optional<FindingTriage> triage = reviewed.getTriage();
         LlmScoringResponse.Bugs found = LlmScoringResponse.Bugs.builder()
                 .blocking(Lists.newArrayList(CollectionUtils.emptyIfNull(review.getBugs().getBlocking())))
                 .major(Lists.newArrayList(CollectionUtils.emptyIfNull(review.getBugs().getMajor())))
@@ -96,10 +102,11 @@ public class LocalReviewModels {
         for (SessionUsage session : review.getSessions()) {
             toReturn.addSessionsItem(toModel(session));
         }
-        labels.map(UnitLabels::getUsage).ifPresent(usage -> toReturn.addSessionsItem(toModel(usage)));
+        reviewed.getLabels().map(UnitLabels::getUsage).ifPresent(usage -> toReturn.addSessionsItem(toModel(usage)));
         triage.ifPresent(t -> t.getUsages().forEach(usage -> toReturn.addSessionsItem(toModel(usage))));
+        reviewed.getTestFailures().map(TestFailures::getUsage).ifPresent(usage -> toReturn.addSessionsItem(toModel(usage)));
         toReturn.setObservations(CollectionUtils.emptyIfNull(review.getObservations()).stream().toList());
-        toReturn.setReasoning(reasoning(review, triage));
+        toReturn.setReasoning(reasoning(reviewed, testRun));
         if (Objects.nonNull(review.getAssessment())) {
             LocalAssessmentModel assessment = toModel(review.getAssessment());
             triage.ifPresent(t -> assessment.setStaticAnalysisReview(LlmResponseMapper.mapStaticAnalysisReview(staticAnalysisReview(t))));
@@ -188,13 +195,15 @@ public class LocalReviewModels {
         shared.forEach((unit, label) -> claim(unit, label, claimed, resolved));
         return Pair.of(resolved, new Labelling(labels.size(), resolved.size(), units, unmatched));
     }
-    private static String reasoning(LocalReview review, Optional<FindingTriage> triage) {
+    private static String reasoning(LocalReviewer.ReviewOutcome reviewed, Optional<TestRun> testRun) {
+        LocalReview review = reviewed.getReview();
         Context ctx = new Context();
         ctx.setVariable("tasks", review.getTasks());
         ctx.setVariable("reviewers", review.getReviewers());
         ctx.setVariable("observations", CollectionUtils.emptyIfNull(review.getObservations()));
         ctx.setVariable("notChecked", CollectionUtils.emptyIfNull(review.getNotChecked()));
-        triage.ifPresent(t -> ctx.setVariable("triage", TriageDigest.of(t.getVerdicts())));
+        reviewed.getTriage().ifPresent(t -> ctx.setVariable("triage", TriageDigest.of(t.getVerdicts())));
+        testRun.ifPresent(run -> ctx.setVariable("tests", TestDigest.of(run, reviewed.getTestFailures())));
         return StringUtils.trimToNull(PromptTemplates.process(TEMPLATE_DIGEST, ctx));
     }
     private static void addDefects(LlmScoringResponse.Bugs bugs, FindingTriage triage) {
@@ -366,6 +375,23 @@ public class LocalReviewModels {
         int units;
         List<String> unmatched;
     }
+    @Value
+    public static class TestDigest {
+        int executed;
+        int failed;
+        int skipped;
+        boolean cutShort;
+        List<TestFailures.TestFailure> failures;
+        /** the failed tests past the ones the review was asked about ({@link TestRuns#MAX_FAILED_TESTS}) */
+        int unexplained;
+
+        private static TestDigest of(TestRun run, Optional<TestFailures> explained) {
+            int failed = run.getFailures() + run.getErrors();
+            List<TestFailures.TestFailure> failures = explained.map(TestFailures::getFailures).orElse(List.of());
+            return new TestDigest(run.getTests() - run.getSkipped(), failed, run.getSkipped(), run.getCutOff().isPresent(), failures, Math.max(0, failed - failures.size()));
+        }
+    }
+
     @Value
     public static class TriageDigest {
         int checked;

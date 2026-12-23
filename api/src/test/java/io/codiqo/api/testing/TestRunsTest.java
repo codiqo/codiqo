@@ -44,6 +44,47 @@ class TestRunsTest {
         assertEquals(Duration.ofMillis(1001750), run.getTestTime(), "an older surefire's grouped thousands are read as one number");
         assertEquals(List.of("a.ATest#disabled"), run.getSkippedTests());
     }
+    /**
+     * A failure's output is its text, or its message when it has none. A test that passed on a rerun did not fail, and a
+     * class whose set-up failed is named by itself.
+     */
+    @Test
+    void namesTheFailedTestsWithTheirOutput() throws IOException {
+        Path reports = Files.createDirectories(tempDir.resolve("reports"));
+        Files.writeString(reports.resolve("TEST-a.ATest.xml"), """
+                <testsuite name="a.ATest" tests="5" failures="2" errors="2" skipped="0" time="1">
+                  <testcase classname="a.ATest" name="traced"><failure message="no" type="E"><![CDATA[E: no
+                	at a.ATest.traced(ATest.java:9)]]></failure><system-out>printed</system-out></testcase>
+                  <testcase classname="a.ATest" name="silent"><failure message="expected 1"/></testcase>
+                  <testcase classname="a.ATest" name="twice"><error message="first"/><error message="second"/></testcase>
+                  <testcase classname="a.ATest" name=""><error message="set-up"/></testcase>
+                  <testcase classname="a.ATest" name="flaky"><flakyFailure message="once">once</flakyFailure></testcase>
+                </testsuite>""", StandardCharsets.UTF_8);
+
+        assertEquals(List.of(
+                new FailedTest("a.ATest#traced", "E: no\n\tat a.ATest.traced(ATest.java:9)"),
+                new FailedTest("a.ATest#silent", "expected 1"),
+                new FailedTest("a.ATest#twice", "first"),
+                new FailedTest("a.ATest", "set-up")), TestRuns.read(List.of(reports.toFile()), new NoopLog()).getFailedTests());
+    }
+    /** a stack trace is cut in its middle, since its root cause is at its end */
+    @Test
+    void boundsTheFailedTestsAndTheirOutput() throws IOException {
+        Path reports = Files.createDirectories(tempDir.resolve("reports"));
+        String trace = "E: first" + "\n at x".repeat(TestRuns.MAX_FAILURE_OUTPUT) + "\nCaused by: root";
+        StringBuilder cases = new StringBuilder();
+        for (int i = 0; i <= TestRuns.MAX_FAILED_TESTS; i++) {
+            cases.append("<testcase classname=\"a.ATest\" name=\"t").append(i).append("\"><error>").append(trace).append("</error></testcase>");
+        }
+        Files.writeString(reports.resolve("TEST-a.ATest.xml"), "<testsuite tests=\"31\" failures=\"0\" errors=\"31\" skipped=\"0\" time=\"1\">" + cases + "</testsuite>", StandardCharsets.UTF_8);
+
+        TestRun run = TestRuns.read(List.of(reports.toFile()), new NoopLog());
+
+        assertEquals(TestRuns.MAX_FAILED_TESTS, run.getFailedTests().size());
+        String output = run.getFailedTests().getFirst().getOutput();
+        assertEquals(TestRuns.MAX_FAILURE_OUTPUT, output.length());
+        assertTrue(output.startsWith("E: first") && output.endsWith("Caused by: root"), output);
+    }
     /** a runner that wraps its suites in testsuites counts each suite once, not again through the wrapper */
     @Test
     void countsNestedSuitesOnce() throws IOException {

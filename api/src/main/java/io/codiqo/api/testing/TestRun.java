@@ -25,6 +25,9 @@ public class TestRun {
     /** the skipped tests as class#method, in report order, at most {@link TestRuns#MAX_SKIPPED_TESTS} */
     @Builder.Default
     List<String> skippedTests = Lists.newArrayList();
+    /** the tests that failed or errored, in report order, at most {@link TestRuns#MAX_FAILED_TESTS} */
+    @Builder.Default
+    List<FailedTest> failedTests = Lists.newArrayList();
     /** why the counts and coverage cover only part of the tests: a test JVM ended before its tests finished ({@link TestRecords}) */
     @Builder.Default
     Optional<String> cutOff = Optional.empty();

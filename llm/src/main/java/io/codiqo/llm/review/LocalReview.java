@@ -29,7 +29,7 @@ public class LocalReview {
     /** the reviewers' risk observations, each a short concrete fact; asked for only when the review assesses */
     List<String> observations;
 
-    /** what the reviewers say they could not verify: an external artifact, a test they could not run, a refused command */
+    /** what the reviewers say they could not verify: an external artifact, a refused command */
     List<String> notChecked;
 
     /** the coordinator's work split, every area a task with its paths, as its answer was read */

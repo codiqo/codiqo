@@ -412,6 +412,18 @@ class CommitRunTest {
         assertEquals(Duration.ofMinutes(2).toMillis(), testRun.getTestPhaseMs());
         assertFalse(steps.contains("import"), "a run without a review imports only when the analysis loads");
     }
+    /** the review is joined with the build's test run, so its digest says how the tests of a scored commit ended */
+    @Test
+    void theTestRunReachesTheReviewsDigest() throws Exception {
+        TestRun tests = TestRun.builder().tests(20).failures(1).errors(0).skipped(2).testTime(Duration.ofSeconds(3)).build();
+        build.test = () -> BuildVerdict.tested(tests, Optional.of(Duration.ofMinutes(2)));
+
+        CommitOutcome outcome = run(args(commit("src/main/java/a/A.java", "class A { int a; }")), reviewed(succeeded())).run();
+
+        assertInstanceOf(CommitOutcome.Submitted.class, outcome, server.halts.toString());
+        String reasoning = submission().getLocalReview().getReasoning();
+        assertTrue(reasoning.endsWith("**Tests run by the build**: 18 run, 1 failed, 2 skipped"), reasoning);
+    }
     /**
      * The test run prints Error Prone's warnings again only for the modules it recompiles, so the analysis reads the
      * findings of both runs, the compile run's first and each finding once.
@@ -566,7 +578,7 @@ class CommitRunTest {
         area.setPaths(List.of("src/main/java/a/A.java"));
         LocalReview review = new LocalReview("1a2b3c4d", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), COORDINATOR_ANSWER, new LlmScoringResponse(), 1, List.of(), List.of(),
                 List.of(area));
-        return new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty()));
+        return new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty(), Optional.empty()));
     }
     private static List<String> paths(AnalysisExcludeModel exclusion) {
         return exclusion.getFiles().stream().map(FileChangeModel::getPath).toList();

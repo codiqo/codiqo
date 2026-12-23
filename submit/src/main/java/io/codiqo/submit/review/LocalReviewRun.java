@@ -24,6 +24,8 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.ReviewLanguage;
+import io.codiqo.api.testing.FailedTest;
+import io.codiqo.api.testing.TestRun;
 import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisExcludeModel;
@@ -65,6 +67,8 @@ public final class LocalReviewRun implements AutoCloseable {
     /** completed with the analysis's findings just before the review is joined; the review waits for it to triage */
     private final CompletableFuture<List<StaticFinding>> buildFindings;
     private final CompletableFuture<List<ReviewUnit>> buildUnits;
+    /** completed with the build's failed tests beside the findings; empty when its tests passed or none ran */
+    private final CompletableFuture<List<FailedTest>> buildFailedTests;
     private final List<ReviewLanguage> languages;
     private final Log log;
 
@@ -73,34 +77,40 @@ public final class LocalReviewRun implements AutoCloseable {
             AtomicReference<LocalReviewer> reviewer,
             CompletableFuture<List<StaticFinding>> buildFindings,
             CompletableFuture<List<ReviewUnit>> buildUnits,
+            CompletableFuture<List<FailedTest>> buildFailedTests,
             List<ReviewLanguage> languages,
             LogFactory logFactory) {
         this.review = review;
         this.reviewer = reviewer;
         this.buildFindings = buildFindings;
         this.buildUnits = buildUnits;
+        this.buildFailedTests = buildFailedTests;
         this.languages = languages;
         this.log = logFactory.getLogger(LocalReviewRun.class);
     }
     /**
-     * Hands the review the analysis's units and findings, waits for it and, when it succeeded, attaches its judgment to
+     * Hands the review the analysis's units and findings and the build's failed tests, waits for it and, when it succeeded, attaches its judgment to
      * the submission; returns how it ended, and a review that failed attaches nothing (the commit's run,
      * {@link io.codiqo.submit.outcome.CommitRun}, decides what that does to the commit). The review is mapped before anything is attached, and its labels are applied all or
      * nothing, so a failure while mapping leaves no half-attached review behind.
+     *
+     * @param testRun the build's test run; empty when the build ran no tests to read
      */
-    public ReviewVerdict attachTo(SubmissionContext ctx) {
+    public ReviewVerdict attachTo(SubmissionContext ctx, Optional<TestRun> testRun) {
         UnitLabelling.Checklist checklist = UnitLabelling.checklist(ctx.getSubmissionModel());
         buildUnits.complete(checklist.getListed());
         List<StaticFinding> findings = StaticFindings.introduced(ctx.getSubmissionModel(), languages);
         buildFindings.complete(findings);
+        List<FailedTest> failedTests = testRun.map(TestRun::getFailedTests).orElse(List.of());
+        buildFailedTests.complete(failedTests);
 
-        ReviewVerdict toReturn = await(LocalReviewer.longestReview(ctx.getArgs(), findings.size()));
+        ReviewVerdict toReturn = await(LocalReviewer.longestReview(ctx.getArgs(), findings.size(), failedTests.size()));
         if (toReturn instanceof ReviewVerdict.Succeeded succeeded) {
             LocalReviewer.ReviewOutcome reviewed = succeeded.getOutcome();
             LocalReview finished = reviewed.getReview();
             reviewed.getTriage().ifPresent(this::logTriage);
 
-            LocalReviewModel model = LocalReviewModels.toModel(finished, reviewed.getLabels(), reviewed.getTriage());
+            LocalReviewModel model = LocalReviewModels.toModel(reviewed, testRun);
             reviewed.getLabels().ifPresent(labels -> labelById(ctx.getSubmissionModel(), checklist, finished, labels));
             ctx.getSubmissionModel().setLocalReview(model);
         }
@@ -172,12 +182,13 @@ public final class LocalReviewRun implements AutoCloseable {
             LogFactory logFactory) {
         CompletableFuture<List<StaticFinding>> findings = new CompletableFuture<>();
         CompletableFuture<List<ReviewUnit>> units = new CompletableFuture<>();
+        CompletableFuture<List<FailedTest>> failedTests = new CompletableFuture<>();
         AtomicReference<LocalReviewer> reviewer = new AtomicReference<>();
         BackgroundReview<ReviewVerdict> review = BackgroundReview.start(() -> {
             reviewer.set(new LocalReviewer(args, endpoint, guidance, tags.call(), previousFindings.call(), languages, navigation, logFactory.getLogger(LocalReviewer.class)));
-            return reviewer.get().reviewThenFollowUp(workTree, sha, Optional.of(units::get), Optional.of(findings::get));
+            return reviewer.get().reviewThenFollowUp(workTree, sha, Optional.of(units::get), Optional.of(findings::get), Optional.of(failedTests::get));
         });
-        return new LocalReviewRun(review, reviewer, findings, units, languages, logFactory);
+        return new LocalReviewRun(review, reviewer, findings, units, failedTests, languages, logFactory);
     }
     /**
      * The endpoint the review's models are called at. When it is Codiqo's own proxy, every call carries the member's
@@ -196,7 +207,7 @@ public final class LocalReviewRun implements AutoCloseable {
     }
     @VisibleForTesting
     public static LocalReviewRun of(BackgroundReview<ReviewVerdict> review, List<ReviewLanguage> languages, LogFactory logFactory) {
-        return new LocalReviewRun(review, new AtomicReference<>(), new CompletableFuture<>(), new CompletableFuture<>(), languages, logFactory);
+        return new LocalReviewRun(review, new AtomicReference<>(), new CompletableFuture<>(), new CompletableFuture<>(), new CompletableFuture<>(), languages, logFactory);
     }
     /**
      * A build-failed commit keeps its build failure, with its files and metrics, as the exclusion a failed build without
