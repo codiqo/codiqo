@@ -19,188 +19,98 @@ import io.codiqo.llm.schema.LlmScoringResponse.DimensionScore;
 import io.codiqo.llm.schema.LlmScoringResponse.QualityDimensions;
 import io.codiqo.llm.schema.LlmScoringResponse.TaskType;
 
-/** The local review's assessment over the prompt's: what it replaces, what it must leave alone. */
+/** What scoring takes from the local review's assessment, and what it leaves to the build and the rules. */
 class LocalAssessmentTest {
-    /** with nothing to keep, as on the rules path, the review's own gate verdict is what the response carries */
     @Test
-    void theReviewsGateVerdictFillsADimensionTheResponseDidNotJudge() {
+    void theReviewsJudgmentIsTaken() {
+        LlmScoringResponse scored = overlaid(review());
+
+        assertEquals("review summary", scored.getSummary());
+        assertEquals(List.of("pubsub"), scored.getTags().getTechnical());
+        assertEquals(List.of(TaskType.FEATURE, TaskType.TEST), scored.getTaskTypes());
+        assertEquals(5, scored.getTaskComplexity());
+        assertEquals(4, scored.getTaskComplexityNew());
+        assertEquals(6, scored.getQualityDimensions().getIntegrationSurface().getScore());
+        assertEquals("adds a topic", scored.getQualityDimensions().getIntegrationSurface().getRationale());
+        assertFalse(scored.getQualityDimensions().getIntegrationSurface().isQualityGateMet());
+        assertNull(scored.getQualityDimensions().getPerformance(), "a dimension the review did not score stays unjudged");
+        assertEquals(List.of(reviewed(block(CodeBlockCategory.SUBSTANTIVE))), scored.getBlockCategories());
+        assertEquals(5, scored.getRequiresSeniorReview());
+        assertEquals(List.of("changes the retry contract"), scored.getSeniorReviewReasons());
+    }
+    /** the review cannot see coverage, so its opinion of it is not scored */
+    @Test
+    void testingCoverageIsNotTakenFromTheReview() {
+        LlmScoringResponse local = review();
+        local.getQualityDimensions().setTestingCoverage(new DimensionScore(9, "looks covered", true));
+
+        assertNull(overlaid(local).getQualityDimensions().getTestingCoverage());
+    }
+    @Test
+    void anEmptyAssessmentLeavesTheResponseEmpty() {
+        assertEquals(new LlmScoringResponse(), overlaid(new LlmScoringResponse()));
+    }
+    /** the scoring and the server both keep a repeated unit's last label, so the first must not be passed on */
+    @Test
+    void aRepeatedLabelKeepsItsLastCategoryAsTheScoringDoes() {
         LlmScoringResponse local = new LlmScoringResponse();
-        local.setQualityDimensions(QualityDimensions.builder()
-                .resilience(DimensionScore.builder().score(8).rationale("retry path untested").qualityGateMet(false).build())
-                .build());
-        LlmScoringResponse target = new LlmScoringResponse();
+        local.setBlockCategories(List.of(block(CodeBlockCategory.MECHANICAL), block(CodeBlockCategory.INTRICATE)));
 
-        LocalAssessment.overlay(target, local);
+        LlmScoringResponse scored = overlaid(local);
 
-        assertFalse(target.getQualityDimensions().getResilience().isQualityGateMet());
+        assertEquals(List.of(reviewed(block(CodeBlockCategory.INTRICATE))), scored.getBlockCategories());
+        assertEquals(scoreOf(new RunArgs(), local), scoreOf(new RunArgs(), scored), 0.001);
     }
     @Test
-    void theReviewsJudgmentReplacesThePromptsForTheSamePieces() {
-        LlmScoringResponse prompt = prompt();
-        LocalAssessment.overlay(prompt, review());
-
-        assertEquals("review summary", prompt.getSummary());
-        assertEquals(List.of("pubsub"), prompt.getTags().getTechnical());
-        assertEquals(List.of(TaskType.FEATURE, TaskType.TEST), prompt.getTaskTypes());
-        assertEquals(5, prompt.getTaskComplexity());
-        assertEquals(4, prompt.getTaskComplexityNew());
-        assertEquals(6, prompt.getQualityDimensions().getIntegrationSurface().getScore());
-        assertEquals("adds a topic", prompt.getQualityDimensions().getIntegrationSurface().getRationale());
-        assertEquals(List.of(reviewed(block(CodeBlockCategory.SUBSTANTIVE))), prompt.getBlockCategories());
-    }
-    /** the review cannot see coverage, so gates and testing coverage are the prompt's; so is a dimension it left out */
-    @Test
-    void whatTheReviewCannotJudgeStaysThePrompts() {
-        LlmScoringResponse prompt = prompt();
-        LocalAssessment.overlay(prompt, review());
-
-        assertFalse(prompt.getQualityDimensions().getIntegrationSurface().isQualityGateMet(), "the prompt's gate verdict survives the new score");
-        assertEquals(9, prompt.getQualityDimensions().getTestingCoverage().getScore());
-        assertEquals(7, prompt.getQualityDimensions().getDataIntegrity().getScore(), "a dimension the review did not score keeps the prompt's");
-    }
-    @Test
-    void aReviewWithoutAPieceLeavesThePromptsPieceInPlace() {
-        LlmScoringResponse prompt = prompt();
-        LlmScoringResponse partial = new LlmScoringResponse();
-        partial.setBlockCategories(List.of(block(CodeBlockCategory.ROUTINE)));
-
-        LocalAssessment.overlay(prompt, partial);
-
-        assertEquals("prompt summary", prompt.getSummary());
-        assertEquals(8, prompt.getTaskComplexity());
-        assertEquals(List.of(reviewed(block(CodeBlockCategory.ROUTINE))), prompt.getBlockCategories());
-    }
-    /** a unit the review left unlabelled keeps the prompt's label, marked as the prompt's, and is scored by it */
-    @Test
-    void aUnitTheReviewDidNotLabelKeepsThePromptsLabel() {
-        LlmScoringResponse prompt = prompt();
-        CodeBlockCategoryView other = CodeBlockCategoryView.builder().file("Foo.java").signature("other()").category(CodeBlockCategory.INTRICATE).build();
-        prompt.setBlockCategories(List.of(block(CodeBlockCategory.MECHANICAL), other));
-
-        LocalAssessment.overlay(prompt, review());
-
-        assertEquals(List.of(reviewed(block(CodeBlockCategory.SUBSTANTIVE)), other.toBuilder().source(CodeBlockCategorySource.PROMPT).build()), prompt.getBlockCategories());
-    }
-    /** a review that labelled nothing leaves every label the prompt's, so its score keeps the prompt's difficulty */
-    @Test
-    void aReviewWithoutLabelsIsScoredWithThePromptsLabels() {
-        RunArgs args = new RunArgs();
-
-        LlmScoringResponse prompt = prompt();
-        prompt.setBlockCategories(List.of(block(CodeBlockCategory.SUBSTANTIVE)));
-        LlmScoringResponse unlabelled = review();
-        unlabelled.setBlockCategories(List.of());
-        LlmScoringResponse local = prompt();
-        local.setBlockCategories(prompt.getBlockCategories());
-        LocalAssessment.overlay(local, unlabelled);
-
-        assertEquals(CodeBlockCategorySource.PROMPT, local.getBlockCategories().getFirst().getSource());
-        assertEquals(Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent())), scoreOf(args, local), 0.001);
-    }
-    /**
-     * A unit the prompt labelled twice is scored with its last label, and so must the review-less copy be: the overlay
-     * passing on the first made the two scores differ (67.0 against 37.0) for a review that labelled nothing.
-     */
-    @Test
-    void aRepeatedPromptLabelKeepsItsLastCategoryAsTheScoringDoes() {
-        RunArgs args = new RunArgs();
-
-        LlmScoringResponse prompt = prompt();
-        prompt.setBlockCategories(List.of(block(CodeBlockCategory.MECHANICAL), block(CodeBlockCategory.INTRICATE)));
-        LlmScoringResponse unlabelled = review();
-        unlabelled.setBlockCategories(List.of());
-        LlmScoringResponse local = prompt();
-        local.setBlockCategories(prompt.getBlockCategories());
-        LocalAssessment.overlay(local, unlabelled);
-
-        assertEquals(List.of(block(CodeBlockCategory.INTRICATE).toBuilder().source(CodeBlockCategorySource.PROMPT).build()), local.getBlockCategories());
-        assertEquals(scoreOf(args, prompt), scoreOf(args, local), 0.001);
-    }
-    /** the triage's static-analysis review replaces the prompt's; without one the prompt's stays */
-    @Test
-    void theTriagedStaticAnalysisReviewReplacesThePrompts() {
-        LlmScoringResponse prompt = prompt();
-        LlmScoringResponse.StaticAnalysisReview promptReview = LlmScoringResponse.StaticAnalysisReview.builder().build();
-        prompt.setStaticAnalysisReview(promptReview);
-
-        LocalAssessment.overlay(prompt, new LlmScoringResponse());
-        assertEquals(promptReview, prompt.getStaticAnalysisReview());
-
+    void theTriagedStaticAnalysisReviewIsTaken() {
         LlmScoringResponse triaged = new LlmScoringResponse();
         triaged.setStaticAnalysisReview(LlmScoringResponse.StaticAnalysisReview.builder()
                 .pmdFalsePositives(List.of(LlmScoringResponse.StaticAnalysisFinding.builder().rule("GodClass").build()))
                 .build());
-        LocalAssessment.overlay(prompt, triaged);
-        assertEquals("GodClass", prompt.getStaticAnalysisReview().getPmdFalsePositives().getFirst().getRule());
+
+        assertEquals("GodClass", overlaid(triaged).getStaticAnalysisReview().getPmdFalsePositives().getFirst().getRule());
     }
     /** the review names the findings and judges the module; the server's caller counts and the findings' price are not its */
     @Test
-    void theReviewsArchitectureAndBlastRadiusJudgmentKeepTheGroundedCounts() {
-        LlmScoringResponse prompt = prompt();
-        prompt.setQualityMultiplier(LlmScoringResponse.QualityMultiplier.builder()
-                .architectureAnalysis(LlmScoringResponse.ArchitectureAnalysis.builder().solidViolations(List.of("prompt finding")).penaltyImpact(-0.05).build())
-                .build());
-        prompt.setBlastRadiusAnalysis(LlmScoringResponse.BlastRadiusAnalysis.builder()
-                .totalCallers(42)
-                .productionCallers(30)
-                .moduleType(LlmScoringResponse.ModuleType.LEAF_APPLICATION)
-                .explanation("prompt explanation")
-                .build());
-
+    void theFindingsPriceAndTheCallerCountsAreNotTakenFromTheReview() {
         LlmScoringResponse local = new LlmScoringResponse();
         local.setQualityMultiplier(LlmScoringResponse.QualityMultiplier.builder()
-                .architectureAnalysis(LlmScoringResponse.ArchitectureAnalysis.builder().solidViolations(List.of("SRP: the mapper also sends mail")).build())
+                .architectureAnalysis(LlmScoringResponse.ArchitectureAnalysis.builder().solidViolations(List.of("SRP: the mapper also sends mail")).penaltyImpact(-0.05).build())
                 .build());
         local.setBlastRadiusAnalysis(LlmScoringResponse.BlastRadiusAnalysis.builder()
+                .totalCallers(42)
+                .productionCallers(30)
                 .moduleType(LlmScoringResponse.ModuleType.CORE_LIBRARY)
                 .signatureChanges(LlmScoringResponse.SignatureChanges.builder().hasBreakingChanges(true).changedSignatures(List.of("Api.send(String)")).build())
                 .explanation("the client library's send() gained a parameter")
                 .build());
 
-        LocalAssessment.overlay(prompt, local);
+        LlmScoringResponse scored = overlaid(local);
 
-        assertEquals(List.of("SRP: the mapper also sends mail"), prompt.getQualityMultiplier().getArchitectureAnalysis().getSolidViolations());
-        assertEquals(0.0, prompt.getQualityMultiplier().getArchitectureAnalysis().getPenaltyImpact(), "the price is computed from the findings, never copied");
-        assertEquals(LlmScoringResponse.ModuleType.CORE_LIBRARY, prompt.getBlastRadiusAnalysis().getModuleType());
-        assertTrue(prompt.getBlastRadiusAnalysis().getSignatureChanges().isHasBreakingChanges());
-        assertEquals("the client library's send() gained a parameter", prompt.getBlastRadiusAnalysis().getExplanation());
-        assertEquals(42, prompt.getBlastRadiusAnalysis().getTotalCallers());
-        assertEquals(30, prompt.getBlastRadiusAnalysis().getProductionCallers());
+        assertEquals(List.of("SRP: the mapper also sends mail"), scored.getQualityMultiplier().getArchitectureAnalysis().getSolidViolations());
+        assertEquals(0.0, scored.getQualityMultiplier().getArchitectureAnalysis().getPenaltyImpact(), "the price is computed from the findings, never copied");
+        assertEquals(LlmScoringResponse.ModuleType.CORE_LIBRARY, scored.getBlastRadiusAnalysis().getModuleType());
+        assertTrue(scored.getBlastRadiusAnalysis().getSignatureChanges().isHasBreakingChanges());
+        assertEquals("the client library's send() gained a parameter", scored.getBlastRadiusAnalysis().getExplanation());
+        assertEquals(0, scored.getBlastRadiusAnalysis().getTotalCallers());
+        assertEquals(0, scored.getBlastRadiusAnalysis().getProductionCallers());
     }
-    /** the score is a primitive: a review that never judged senior review reads 0 and must not clear the prompt's */
-    @Test
-    void anUnjudgedSeniorReviewLeavesThePromptsInPlace() {
-        LlmScoringResponse prompt = prompt();
-        prompt.setRequiresSeniorReview(7);
-        prompt.setSeniorReviewReasons(List.of("prompt reason"));
-
-        LocalAssessment.overlay(prompt, new LlmScoringResponse());
-
-        assertEquals(7, prompt.getRequiresSeniorReview());
-        assertEquals(List.of("prompt reason"), prompt.getSeniorReviewReasons());
-
-        LlmScoringResponse local = new LlmScoringResponse();
-        local.setRequiresSeniorReview(5);
-        local.setSeniorReviewReasons(List.of("changes the retry contract"));
-        LocalAssessment.overlay(prompt, local);
-
-        assertEquals(5, prompt.getRequiresSeniorReview());
-        assertEquals(List.of("changes the retry contract"), prompt.getSeniorReviewReasons());
-    }
-    /** the labels drive the score: the same block scores higher once the review calls it SUBSTANTIVE */
+    /** the labels drive the score: a block the review calls SUBSTANTIVE scores higher than one it left unlabelled */
     @Test
     void theReviewsLabelsAreWhatTheScoreIsComputedFrom() {
         RunArgs args = new RunArgs();
+        LlmScoringResponse unlabelled = review();
+        unlabelled.setBlockCategories(List.of());
 
-        LlmScoringResponse prompt = prompt();
-        LlmScoringResponse local = prompt();
-        local.setBlockCategories(prompt.getBlockCategories());
-        LocalAssessment.overlay(local, review());
+        double score = scoreOf(args, overlaid(review()));
 
-        double expected = Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent()));
-        assertEquals(expected, scoreOf(args, local), 0.001);
-        assertTrue(scoreOf(args, local) > scoreOf(args, prompt), scoreOf(args, local) + " vs " + scoreOf(args, prompt));
-        assertNull(prompt.getQualityDimensions().getPerformance(), "untouched dimensions stay untouched");
+        assertEquals(Math.round(Math.pow(100.0 * args.getCategorySubstantiveCoeff(), args.getVolumeExponent())), score, 0.001);
+        assertTrue(score > scoreOf(args, overlaid(unlabelled)));
+    }
+    private static LlmScoringResponse overlaid(LlmScoringResponse local) {
+        LlmScoringResponse toReturn = new LlmScoringResponse();
+        LocalAssessment.overlay(toReturn, local);
+        return toReturn;
     }
     /** the score the labels alone give, with none of the dimensions, whose gates and bonus would move it */
     private static double scoreOf(RunArgs args, LlmScoringResponse labelled) {
@@ -208,20 +118,6 @@ class LocalAssessmentTest {
         toReturn.setBlockCategories(labelled.getBlockCategories());
         new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(toReturn, FinalScoreCalculatorTest.scoresWithFileEffort("Foo.java", 100.0), LlmScoringRequest.builder().build(), LlmScoringResponse.Bugs.builder().build());
         return toReturn.getScore();
-    }
-    private static LlmScoringResponse prompt() {
-        LlmScoringResponse toReturn = new LlmScoringResponse();
-        toReturn.setSummary("prompt summary");
-        toReturn.setTags(new LlmScoringResponse.Tags(List.of("rest-api"), List.of("gaming")));
-        toReturn.setTaskTypes(List.of(TaskType.FEATURE));
-        toReturn.setTaskComplexity(8);
-        QualityDimensions dims = new QualityDimensions();
-        dims.setIntegrationSurface(new DimensionScore(7, "prompt rationale", false));
-        dims.setDataIntegrity(new DimensionScore(7, "prompt rationale", true));
-        dims.setTestingCoverage(new DimensionScore(9, "89% covered", true));
-        toReturn.setQualityDimensions(dims);
-        toReturn.setBlockCategories(List.of(block(CodeBlockCategory.MECHANICAL)));
-        return toReturn;
     }
     private static LlmScoringResponse review() {
         LlmScoringResponse toReturn = new LlmScoringResponse();
@@ -231,9 +127,11 @@ class LocalAssessmentTest {
         toReturn.setTaskComplexity(5);
         toReturn.setTaskComplexityNew(4);
         QualityDimensions dims = new QualityDimensions();
-        dims.setIntegrationSurface(new DimensionScore(6, "adds a topic", true));
+        dims.setIntegrationSurface(new DimensionScore(6, "adds a topic", false));
         toReturn.setQualityDimensions(dims);
         toReturn.setBlockCategories(List.of(block(CodeBlockCategory.SUBSTANTIVE)));
+        toReturn.setRequiresSeniorReview(5);
+        toReturn.setSeniorReviewReasons(List.of("changes the retry contract"));
         return toReturn;
     }
     private static CodeBlockCategoryView reviewed(CodeBlockCategoryView view) {
