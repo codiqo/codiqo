@@ -1,7 +1,7 @@
 package io.codiqo.llm.client;
 
 import io.codiqo.llm.client.OpenAIClientWrapper.StreamingResult;
-import org.apache.commons.lang3.tuple.ImmutableTriple;
+import lombok.Value;
 
 /**
  * Token accounting for one logical LLM operation, however many round trips it took. Every client in this
@@ -12,25 +12,23 @@ import org.apache.commons.lang3.tuple.ImmutableTriple;
  * totalTokens is kept as the provider reported it rather than recomputed: providers do not always return
  * prompt + completion (cached-prompt and reasoning tokens land in the total on some gateways), and the
  * ledger should carry what was actually billed.
+ *
+ * cachedPromptTokens are the part of promptTokens the provider read from its cache, which it bills at a lower price; zero
+ * when it reports none.
  */
-public final class LlmUsage extends ImmutableTriple<Integer, Integer, Integer> {
-    public static final LlmUsage NONE = new LlmUsage(0, 0, 0);
+@Value
+public class LlmUsage {
+    public static final LlmUsage NONE = new LlmUsage(0, 0, 0, 0);
 
-    public LlmUsage(int promptTokens, int completionTokens, int totalTokens) {
-        super(promptTokens, completionTokens, totalTokens);
-    }
-    public int getPromptTokens() {
-        return getLeft();
-    }
-    public int getCompletionTokens() {
-        return getMiddle();
-    }
-    public int getTotalTokens() {
-        return getRight();
-    }
+    int promptTokens;
+    int cachedPromptTokens;
+    int completionTokens;
+    int totalTokens;
+
     public LlmUsage plus(LlmUsage other) {
         return new LlmUsage(
                 getPromptTokens() + other.getPromptTokens(),
+                getCachedPromptTokens() + other.getCachedPromptTokens(),
                 getCompletionTokens() + other.getCompletionTokens(),
                 getTotalTokens() + other.getTotalTokens());
     }
@@ -41,10 +39,10 @@ public final class LlmUsage extends ImmutableTriple<Integer, Integer, Integer> {
      */
     public static LlmUsage of(StreamingResult result) {
         int reportedTotal = result.getTotalTokens();
-        return new LlmUsage(result.getPromptTokens(), result.getCompletionTokens(),
+        return new LlmUsage(result.getPromptTokens(), result.getCachedPromptTokens(), result.getCompletionTokens(),
                 reportedTotal > 0 ? reportedTotal : result.getPromptTokens() + result.getCompletionTokens());
     }
     public static LlmUsage of(int promptTokens, int completionTokens) {
-        return new LlmUsage(promptTokens, completionTokens, promptTokens + completionTokens);
+        return new LlmUsage(promptTokens, 0, completionTokens, promptTokens + completionTokens);
     }
 }
