@@ -34,6 +34,8 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.commons.lang3.function.FailableFunction;
+import org.apache.commons.lang3.tuple.Pair;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.Location;
@@ -41,6 +43,7 @@ import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.SymbolKind;
+import org.eclipse.lsp4j.WorkspaceSymbol;
 
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
@@ -83,6 +86,13 @@ public class JdtCodeNavigation implements CodeNavigation {
     /** enough for a method of ordinary length to show whole, and a type's header with its first members */
     private static final int DEFINITION_LINES_AFTER = 40;
     private static final int MAX_LINE_LENGTH = 240;
+    /**
+     * How many types of one name are shown with their code. A name such as Builder or Entry is declared by dozens of
+     * libraries, and reading each of their classes would run past the query's timeout, so more of them are listed by
+     * their full names for the agent to choose from.
+     */
+    private static final int MAX_TYPES_SHOWN = 5;
+    private static final int MAX_TYPES_NAMED = 40;
     /** the numbers LSP encodes each semantic token with: line delta, start delta, length, type, modifiers */
     private static final int SEMANTIC_TOKEN_SIZE = 5;
     /**
@@ -240,7 +250,16 @@ public class JdtCodeNavigation implements CodeNavigation {
      * read were shown from one text, and others are shown again.
      */
     private CodeAnswer definitionsOf(String path, int line, String symbol) throws IOException {
-        Location at = locate(path, line, symbol);
+        fileOf(path);
+        nameOf(StringUtils.trimToEmpty(symbol));
+
+        Location at;
+        try {
+            at = locate(path, line, symbol);
+        } catch (IllegalArgumentException refused) {
+            return declaredByName(StringUtils.trimToEmpty(symbol), refused);
+        }
+
         List<? extends Location> declared = declarations(at, path, symbol);
         List<CodeReference> toReturn = shown(at, declared);
 
@@ -249,6 +268,101 @@ public class JdtCodeNavigation implements CodeNavigation {
             return answer(at, toReturn);
         }
         return answer(at, shown(at, now));
+    }
+    /**
+     * The declarations of a name the file does not hold, among every type the build reads: the types of that name, or the
+     * members of that name in the types its qualifier names. An agent that has read a class goes on from what it read,
+     * to the library class it extends or to another of its members, whose names no file of the repository writes, so
+     * that refused as not in the file these made up most of the questions about a definition left without an answer.
+     *
+     * @param refused why the file could not answer, which stands when nothing has that name either
+     */
+    private CodeAnswer declaredByName(String name, IllegalArgumentException refused) throws IOException {
+        List<WorkspaceSymbol> types = typesNamed(name);
+        if (CollectionUtils.isNotEmpty(types)) {
+            return CodeAnswer.byName(shownByName(types, type -> List.of(typeLine(type))));
+        }
+
+        String declaring = StringUtils.substringBeforeLast(name, ".");
+        String member = StringUtils.substringAfterLast(name, ".");
+        if (StringUtils.isNotEmpty(member)) {
+            types = typesNamed(declaring);
+        }
+        if (types.isEmpty()) {
+            throw new IllegalArgumentException(refused.getMessage() + ". No type of that name is in the code the build reads either;"
+                    + " ask for a member that another type declares, a library's included, as `Type.member`", refused);
+        }
+
+        List<CodeReference> toReturn = shownByName(types, type -> membersOf(type, member));
+        if (toReturn.isEmpty()) {
+            String headers = shownByName(types, type -> List.of(typeLine(type))).stream()
+                    .map(type -> type.getPlace() + ", declared as `" + declarationLine(type) + "`")
+                    .collect(Collectors.joining(" and "));
+            throw new IllegalArgumentException("`" + member + "` is not declared in " + headers + ": if it is inherited, ask for it in the type that declares it, as `Type."
+                    + member + "`", refused);
+        }
+        return CodeAnswer.byName(toReturn);
+    }
+    /**
+     * The types of exactly that name, alone or after the names of the types or the package around it. jdt.ls matches
+     * a name's parts as well ({@code StringBuilder} for {@code Builder}), and lists a library's type once for each module
+     * that has the library.
+     */
+    private List<WorkspaceSymbol> typesNamed(String name) throws IOException {
+        String simpleName = nameOf(name);
+        Map<Pair<String, String>, WorkspaceSymbol> toReturn = Maps.newLinkedHashMap();
+        for (WorkspaceSymbol found : CollectionUtils.emptyIfNull(await(jdt.symbol(simpleName)))) {
+            if (BooleanUtils.and(new boolean[] { TYPE_KINDS.contains(found.getKind()), simpleName.equals(found.getName()), ("." + fullName(found)).endsWith("." + name) })) {
+                toReturn.putIfAbsent(Pair.of(StringUtils.substringBefore(uriOf(found), "?"), fullName(found)), found);
+            }
+        }
+        if (toReturn.size() > MAX_TYPES_SHOWN) {
+            throw new IllegalArgumentException(toReturn.size() + " types are named `" + name + "`; ask for one by its full name: "
+                    + toReturn.values().stream().map(JdtCodeNavigation::fullName).distinct().sorted().limit(MAX_TYPES_NAMED).collect(Collectors.joining(", ")));
+        }
+        return Lists.newArrayList(toReturn.values());
+    }
+    /** each type's declarations with their code, shown again when the library's sources arrived meanwhile (see {@link #definitionsOf}) */
+    private List<CodeReference> shownByName(List<WorkspaceSymbol> types, FailableFunction<WorkspaceSymbol, List<Integer>, IOException> declaredAt) throws IOException {
+        List<CodeReference> toReturn = Lists.newArrayList();
+        for (WorkspaceSymbol type : types) {
+            List<Integer> declared = declaredAt.apply(type);
+            List<CodeReference> shown = shownAt(type, declared);
+
+            List<Integer> now = declaredAt.apply(type);
+            if (now.equals(declared)) {
+                toReturn.addAll(shown);
+            } else {
+                toReturn.addAll(shownAt(type, now));
+            }
+        }
+        return toReturn;
+    }
+    private List<CodeReference> shownAt(WorkspaceSymbol type, List<Integer> lines) throws IOException {
+        Map<String, List<String>> read = Maps.newHashMap();
+        List<CodeReference> toReturn = Lists.newArrayList();
+        for (int line : lines) {
+            toReturn.add(reference(uriOf(type), line, StringUtils.EMPTY, DEFINITION_LINES_BEFORE, DEFINITION_LINES_AFTER, read));
+        }
+        return toReturn;
+    }
+    /** the line, counted from 0, that declares the type; jdt.ls places a library's type without sources at its class's start */
+    private int typeLine(WorkspaceSymbol type) throws IOException {
+        Range place = type.getLocation().getLeft().getRange();
+        if (BooleanUtils.and(new boolean[] { Strings.CS.startsWith(uriOf(type), LIBRARY_PREFIX), CLASS_START.equals(place) })) {
+            return outlineOf(type).linesOf(classFile(uriOf(type))).stream().findFirst().orElse(place.getStart().getLine());
+        }
+        return place.getStart().getLine();
+    }
+    private List<Integer> membersOf(WorkspaceSymbol type, String member) throws IOException {
+        LibraryOutline outline = outlineOf(type);
+        if (Strings.CS.startsWith(uriOf(type), LIBRARY_PREFIX)) {
+            return outline.linesNamed(classFile(uriOf(type)), member);
+        }
+        return outline.typeAt(type.getLocation().getLeft().getRange().getStart()).map(declaring -> outline.linesNamed(declaring, member)).orElse(List.of());
+    }
+    private LibraryOutline outlineOf(WorkspaceSymbol type) throws IOException {
+        return new LibraryOutline(CollectionUtils.emptyIfNull(await(jdt.documentSymbol(uriOf(type)))));
     }
     private List<CodeReference> shown(Location at, List<? extends Location> declared) throws IOException {
         Map<String, List<String>> read = Maps.newHashMap();
@@ -331,49 +445,53 @@ public class JdtCodeNavigation implements CodeNavigation {
      * symbol. Only a line without the name sends the question to the nearest line that has it, or that writes it.
      */
     private Location locate(String path, int line, String symbol) throws IOException {
-        Path root = workTree.toRealPath();
+        Path file = fileOf(path);
+        String uri = workTree.resolve(workTree.toRealPath().relativize(file)).toUri().toString();
+        List<String> lines = FileUtils.readLines(file.toFile(), StandardCharsets.UTF_8);
+        String quote = StringUtils.trimToEmpty(symbol);
+        String name = nameOf(quote);
+
+        ListMultimap<Integer, Range> resolved = resolvedNames(uri, path);
+        int center = line - 1;
+        boolean qualified = quote.length() > name.length();
+        IntFunction<Optional<Range>> lookup = index -> named(resolved.get(index), lines, name).findFirst();
+        if (qualified) {
+            lookup = index -> written(resolved.get(index), lines, quote, name);
+        }
+
+        List<Range> onLine = named(resolved.get(center), lines, name).toList();
+        Optional<Range> found;
+        if (CollectionUtils.isNotEmpty(onLine)) {
+            found = lookup.apply(center);
+        } else {
+            found = nearest(center, lines.size(), lookup);
+        }
+        if (found.isPresent()) {
+            return new Location(uri, askedAt(found.get(), lines));
+        }
+
+        if (CollectionUtils.isNotEmpty(onLine)) {
+            String forms = onLine.stream().map(range -> writtenAs(range, lines)).distinct().map(form -> "`" + form + "`").collect(Collectors.joining(" and "));
+            throw new IllegalArgumentException("`" + quote + "` is not written on line " + line + " of " + path + ", which has " + forms
+                    + ": ask about it as that line writes it");
+        }
+
+        String asked = "; it has " + lines.size() + " lines";
+        if (BooleanUtils.and(new boolean[] { line >= 1, line <= lines.size() })) {
+            asked = "; line " + line + " reads: " + StringUtils.abbreviate(lines.get(center).strip(), MAX_LINE_LENGTH);
+        }
+
+        String advice = "grep the repository for it instead";
+        if (qualified) {
+            advice = "no line writes it so; ask on a line that has the name, as that line writes it, or grep the repository for it";
+        }
+        throw new IllegalArgumentException("`" + quote + "` is no name the compiler resolves in " + path + asked + ": " + advice);
+    }
+    /** the file the path names, with its links resolved, so that a link leading out of the repository is refused */
+    private Path fileOf(String path) throws IOException {
         Path file = workTree.resolve(path).normalize();
-        if (Files.isRegularFile(file) && file.toRealPath().startsWith(root)) {
-            String uri = workTree.resolve(root.relativize(file.toRealPath())).toUri().toString();
-            List<String> lines = FileUtils.readLines(file.toFile(), StandardCharsets.UTF_8);
-            String quote = StringUtils.trimToEmpty(symbol);
-            String name = nameOf(quote);
-
-            ListMultimap<Integer, Range> resolved = resolvedNames(uri, path);
-            int center = line - 1;
-            boolean qualified = quote.length() > name.length();
-            IntFunction<Optional<Range>> lookup = index -> named(resolved.get(index), lines, name).findFirst();
-            if (qualified) {
-                lookup = index -> written(resolved.get(index), lines, quote, name);
-            }
-
-            List<Range> onLine = named(resolved.get(center), lines, name).toList();
-            Optional<Range> found;
-            if (CollectionUtils.isNotEmpty(onLine)) {
-                found = lookup.apply(center);
-            } else {
-                found = nearest(center, lines.size(), lookup);
-            }
-            if (found.isPresent()) {
-                return new Location(uri, askedAt(found.get(), lines));
-            }
-
-            if (CollectionUtils.isNotEmpty(onLine)) {
-                String forms = onLine.stream().map(range -> writtenAs(range, lines)).distinct().map(form -> "`" + form + "`").collect(Collectors.joining(" and "));
-                throw new IllegalArgumentException("`" + quote + "` is not written on line " + line + " of " + path + ", which has " + forms
-                        + ": ask about it as that line writes it");
-            }
-
-            String asked = "; it has " + lines.size() + " lines";
-            if (BooleanUtils.and(new boolean[] { line >= 1, line <= lines.size() })) {
-                asked = "; line " + line + " reads: " + StringUtils.abbreviate(lines.get(center).strip(), MAX_LINE_LENGTH);
-            }
-
-            String advice = "grep the repository for it instead";
-            if (qualified) {
-                advice = "no line writes it so; ask on a line that has the name, as that line writes it, or grep the repository for it";
-            }
-            throw new IllegalArgumentException("`" + quote + "` is no name the compiler resolves in " + path + asked + ": " + advice);
+        if (Files.isRegularFile(file) && file.toRealPath().startsWith(workTree.toRealPath())) {
+            return file.toRealPath();
         }
         throw new IllegalArgumentException(path + " is not a file of the repository");
     }
@@ -480,6 +598,18 @@ public class JdtCodeNavigation implements CodeNavigation {
         return new IOException("the language server cannot search from that name in " + path
                 + ": the file is outside every project it imported, or the name does not resolve to what this question searches from"
                 + " (callers need a method or a constructor)");
+    }
+    private static String uriOf(WorkspaceSymbol type) {
+        return type.getLocation().getLeft().getUri();
+    }
+    /** a type's name after the package or the types around it, {@code com.lib.Vault.Left} */
+    private static String fullName(WorkspaceSymbol type) {
+        return Joiner.on('.').skipNulls().join(StringUtils.trimToNull(type.getContainerName()), type.getName());
+    }
+    /** the excerpt's line the place is at, without its number */
+    private static String declarationLine(CodeReference place) {
+        String number = place.getLine() + ": ";
+        return place.getExcerpt().lines().filter(line -> line.startsWith(number)).map(line -> Strings.CS.removeStart(line, number).strip()).findFirst().orElse(StringUtils.EMPTY);
     }
     /** the class a library's place lies in by its binary name without the package, {@code Vault$Left} */
     private static String classFile(String uri) {

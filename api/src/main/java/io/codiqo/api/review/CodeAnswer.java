@@ -11,8 +11,15 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
  * commits, looked for within five lines of the line asked about, 18 of 99 questions still found nothing, among them
  * lines past the file's end. So a name not on the line asked about is looked for at its nearest line in the file, and
  * the agent is told where it was found: it then sees which occurrence the answer is for.
+ *
+ * <p>
+ * An answer found {@link #byName} has no such line: the file does not hold the symbol, and its places are the
+ * declarations of that name in all the code the build reads.
  */
 public final class CodeAnswer extends ImmutablePair<Integer, List<CodeReference>> {
+    /** lines count from 1, so no symbol is found on this one */
+    private static final int NO_LINE = 0;
+
     public CodeAnswer(int line, List<CodeReference> places) {
         super(line, places);
     }
@@ -21,5 +28,12 @@ public final class CodeAnswer extends ImmutablePair<Integer, List<CodeReference>
     }
     public List<CodeReference> getPlaces() {
         return getRight();
+    }
+    /** whether the places were found by the symbol's name alone, the file asked about not holding it */
+    public boolean isByName() {
+        return getLine() == NO_LINE;
+    }
+    public static CodeAnswer byName(List<CodeReference> places) {
+        return new CodeAnswer(NO_LINE, places);
     }
 }

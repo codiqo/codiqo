@@ -41,7 +41,9 @@ public enum NavigationTool {
             "implementations", "nothing implements or overrides it"),
     DEFINITION("find_definition", "Shows where the symbol named `symbol` on line `line` of `path` is declared, with the code around the declaration."
             + " For a library's class it shows that class's code at the version the build uses (decompiled when the library has no source"
-            + " jar), so there is no need to look for jars.", CodeNavigation::definitions, "declarations", "the compiler's model has no declaration for it");
+            + " jar), so there is no need to look for jars. A symbol `path` does not have is looked for by its name in the repository and its"
+            + " libraries: a type as `Type` or by its full name, a member as `Type.member`, such as the class a library's class extends or"
+            + " another of its methods; `path` is then any source file of the module that uses it.", CodeNavigation::definitions, "declarations", "the compiler's model has no declaration for it");
 
     /** how many places one answer lists: a widely used method has hundreds of callers, and OpenCode cuts a tool's output at 51,200 bytes */
     public static final int MAX_LISTED = 40;
@@ -76,6 +78,10 @@ public enum NavigationTool {
         List<CodeReference> places = answer.getPlaces();
 
         List<String> toReturn = Lists.newArrayList();
+        if (answer.isByName()) {
+            toReturn.add(path + " does not have `" + symbol + "`, so it was looked for by its name in the repository and its libraries: " + places.size() + StringUtils.SPACE + found + ".");
+            return listed(toReturn, places);
+        }
         if (answer.getLine() != line) {
             toReturn.add("`" + symbol + "` is not on line " + line + " of " + path + "; it was found on line " + answer.getLine() + ", which this answers for.");
         }
@@ -86,6 +92,9 @@ public enum NavigationTool {
             return Joiner.on(StringUtils.LF).join(toReturn);
         }
         toReturn.add(places.size() + StringUtils.SPACE + found + " of " + asked + ":");
+        return listed(toReturn, places);
+    }
+    private static String listed(List<String> toReturn, List<CodeReference> places) {
         for (CodeReference place : places.subList(0, Math.min(places.size(), MAX_LISTED))) {
             String member = Optional.ofNullable(place.getMember()).filter(StringUtils::isNotBlank).map(name -> " in " + name).orElse(StringUtils.EMPTY);
             toReturn.add(place.getPlace() + ":" + place.getLine() + member);

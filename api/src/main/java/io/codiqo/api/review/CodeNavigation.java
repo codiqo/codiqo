@@ -21,6 +21,11 @@ public interface CodeNavigation {
     CodeAnswer references(String path, int line, String symbol) throws IOException;
     /** the types and methods that implement or override the type or method */
     CodeAnswer implementations(String path, int line, String symbol) throws IOException;
-    /** where the symbol is declared, each with the source around its declaration */
+    /**
+     * Where the symbol is declared, each with the source around its declaration. A symbol the file does not hold is
+     * looked for by its name in all the code the build reads, its libraries included: a type by its name, a type's member
+     * as {@code Type.member} ({@link CodeAnswer#isByName}). An agent that has read one declaration asks for the next one
+     * from there, a supertype or another member of a library's class, which no line of the repository writes.
+     */
     CodeAnswer definitions(String path, int line, String symbol) throws IOException;
 }

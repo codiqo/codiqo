@@ -3,6 +3,7 @@ package io.codiqo.core.java;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.lsp4j.DocumentSymbol;
@@ -70,6 +71,30 @@ class LibraryOutlineTest {
                 symbol("Coin", SymbolKind.Class, 10, 12, symbol("cents", SymbolKind.Field, 10, 10))));
 
         assertEquals(List.of(10), outline.linesOf("Vault$Coin", "cents() : int"));
+    }
+    /** a name alone takes every overload and never the type's own line, since a member the type lacks may be inherited */
+    @Test
+    void aMemberIsFoundByItsNameAlone() {
+        LibraryOutline outline = new LibraryOutline(List.of(symbol("Vault", SymbolKind.Class, 0, 30,
+                symbol("put(String)", SymbolKind.Method, 1, 2),
+                symbol("putAll(List<String>)", SymbolKind.Method, 3, 4),
+                symbol("put(String, int)", SymbolKind.Method, 5, 6),
+                symbol("NAME", SymbolKind.Constant, 7, 7))));
+
+        assertEquals(List.of(1, 5), outline.linesNamed("Vault", "put"));
+        assertEquals(List.of(7), outline.linesNamed("Vault", "NAME"));
+        assertEquals(List.of(), outline.linesNamed("Vault", "copy"));
+    }
+    /** a source's outline nests its types, where a decompiled class's lists them side by side */
+    @Test
+    void aNestedTypeOfASourceIsFoundByTheTypesAroundIt() {
+        LibraryOutline outline = new LibraryOutline(List.of(symbol("Vault", SymbolKind.Class, 0, 30,
+                symbol("Left", SymbolKind.Class, 10, 18,
+                        symbol("Builder", SymbolKind.Class, 12, 17, symbol("name(String)", SymbolKind.Method, 14, 15))))));
+
+        assertEquals(List.of(14), outline.linesNamed("Vault$Left$Builder", "name"));
+        assertEquals(Optional.of("Vault$Left"), outline.typeAt(new Position(10, 0)));
+        assertEquals(Optional.empty(), outline.typeAt(new Position(14, 0)));
     }
     /** jdt.ls lists nothing for a class it could not decompile */
     @Test

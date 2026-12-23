@@ -398,8 +398,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         WorkspaceService service = getLangServer().getWorkspaceService();
         WorkspaceSymbolParams params = new WorkspaceSymbolParams(query);
         return service.symbol(params).thenApply(either -> {
-            Validate.isTrue(BooleanUtils.isTrue(either.isRight()));
-            Validate.isTrue(BooleanUtils.isFalse(either.isLeft()));
+            if (either.isLeft()) {
+                return either.getLeft().stream()
+                        .map(found -> new WorkspaceSymbol(found.getName(), found.getKind(), Either.forLeft(found.getLocation()), found.getContainerName()))
+                        .toList();
+            }
             return either.getRight();
         });
     }
