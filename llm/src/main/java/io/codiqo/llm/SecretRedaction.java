@@ -28,6 +28,8 @@ import com.google.common.base.CharMatcher;
 import com.google.common.base.Splitter;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
+import com.google.common.escape.Escaper;
+import com.google.common.net.PercentEscaper;
 import com.google.common.net.UrlEscapers;
 import com.google.common.xml.XmlEscapers;
 
@@ -42,8 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  * every request a review's agents make of the model. The agents may run any command and read any file, so a tool output
  * can hold a secret of the build, most often a registry password from {@code ~/.m2/settings.xml}. The secrets are the
  * variables the GitHub Action's own log redaction names, which runs only after the submission, every variable whose name
- * says it holds a secret, and the passwords of the Maven settings, each as it is and as a log, a URL, a JSON or an XML
- * document writes it. A secret in another file is not recognised.
+ * says it holds a secret, and the credentials of the Maven settings ({@link MavenSettingsSecrets}), each as it is and as a
+ * log, a URL, a JSON or an XML document writes it. A secret in another file is not recognised.
  */
 @UtilityClass
 public class SecretRedaction {
@@ -61,13 +63,14 @@ public class SecretRedaction {
     /** the GitLab template hands the settings to the job's script, and so to everything it starts, under the second name */
     private static final Set<String> SETTINGS_VARIABLES = Set.of(SETTINGS_VARIABLE, "CODIQO_IN_SETTINGS_XML");
     private static final Set<String> ALWAYS = Sets.union(SETTINGS_VARIABLES, Set.of("CODIQO_API_KEY"));
-    private static final Pattern SETTINGS_PASSWORD = Pattern.compile("<(?:password|passphrase)>\\s*(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?\\s*</", Pattern.DOTALL);
-    private static final Pattern SETTINGS_USERNAME = Pattern.compile("<username>\\s*(.*?)\\s*</username>", Pattern.DOTALL);
-    /** a settings password that only names where its value is, which the variable it names covers */
-    private static final String REFERENCE = "${";
     /** a line of a multi-line secret this long is part of a key; a shorter one can be any document's */
     private static final int KEY_LINE_LENGTH = 40;
-    private static final Pattern SECRET_NAME = Pattern.compile("(?i).*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL).*");
+    /** a name that ends in what it points to a secret by, such as {@code SECRETS_DIR} or {@code AWS_SECRET_NAME}, holds none itself */
+    private static final Pattern SECRET_NAME = Pattern.compile("(?i)(?!.*_(?:NAME|DIR|PATH|FILE)$).*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KEY|CREDENTIAL).*");
+    /** the agents' shells do not work without these, so a value in one that happens to equal a secret does not remove it */
+    private static final Set<String> SHELL_VARIABLES = Set.of("PATH", "HOME", "USER", "SHELL", "PWD", "TMPDIR", "JAVA_HOME");
+    /** what JavaScript's {@code encodeURIComponent} writes, which leaves more characters as they are than Guava's escapers */
+    private static final Escaper URI_COMPONENT = new PercentEscaper("-_.!~*'()", false);
 
     /**
      * The process's environment with the user's Maven settings in it, as the GitHub Action hands them to its own
@@ -75,14 +78,17 @@ public class SecretRedaction {
      * developer's have no variable at all, and that file is where agents were seen to print registry passwords from.
      */
     public Map<String, String> environment() {
-        return environment(System.getenv(), FileUtils.getUserDirectory().toPath().resolve(".m2").resolve("settings.xml"));
+        return withMavenSettings(System.getenv());
+    }
+    public Map<String, String> withMavenSettings(Map<String, String> process) {
+        return withMavenSettings(process, FileUtils.getUserDirectory().toPath().resolve(".m2").resolve("settings.xml"));
     }
     @VisibleForTesting
-    public Map<String, String> environment(Map<String, String> process, Path settings) {
+    public Map<String, String> withMavenSettings(Map<String, String> process, Path settings) {
         for (;;) {
             try {
                 Map<String, String> toReturn = Maps.newHashMap(process);
-                if (Files.isReadable(settings)) {
+                if (BooleanUtils.and(new boolean[] { Files.isRegularFile(settings), Files.isReadable(settings) })) {
                     toReturn.putIfAbsent(SETTINGS_VARIABLE, new String(Files.readAllBytes(settings), StandardCharsets.UTF_8));
                 }
                 return toReturn;
@@ -143,14 +149,21 @@ public class SecretRedaction {
         }
         return toReturn;
     }
-    /** the variables of the environment that hold a secret: those the Action or the caller names, and those named like one */
+    /**
+     * The variables of the environment that hold a secret: those the Action or the caller names, those the Maven settings
+     * take a credential from, and those named like one.
+     */
     public Set<String> secretNames(Map<String, String> environment) {
         Set<String> named = Sets.newHashSet(ALWAYS);
         named.addAll(Splitter.on(CharMatcher.anyOf(NAME_SEPARATORS)).trimResults().omitEmptyStrings().splitToList(environment.getOrDefault(REDACT_NAMES_VARIABLE, StringUtils.EMPTY)));
+        SETTINGS_VARIABLES.stream().filter(environment::containsKey).forEach(name -> named.addAll(MavenSettingsSecrets.read(environment.get(name)).getVariables()));
 
         return environment.keySet().stream()
-                .filter(name -> BooleanUtils.or(new boolean[] { named.contains(name), SECRET_NAME.matcher(name).matches() }))
+                .filter(name -> BooleanUtils.or(new boolean[] { named.contains(name), isSecretName(name) }))
                 .collect(Collectors.toSet());
+    }
+    public boolean isSecretName(String name) {
+        return SECRET_NAME.matcher(name).matches();
     }
     /**
      * The variables no agent should inherit: the ones that hold a secret, and the ones whose value contains one, such as
@@ -160,11 +173,11 @@ public class SecretRedaction {
         List<String> secrets = secrets(environment).stream().filter(not(SecretRedaction::isOrdinary)).toList();
 
         Set<String> toReturn = secretNames(environment);
-        environment.forEach((name, value) -> {
-            if (secrets.stream().anyMatch(value::contains)) {
-                toReturn.add(name);
-            }
-        });
+        environment.entrySet().stream()
+                .filter(variable -> secrets.stream().anyMatch(variable.getValue()::contains))
+                .map(Map.Entry::getKey)
+                .filter(not(SHELL_VARIABLES::contains))
+                .forEach(toReturn::add);
         return toReturn;
     }
     /** whether a value is no secret to tell apart from ordinary text: a word in one case, or a directory or file of this machine */
@@ -182,16 +195,19 @@ public class SecretRedaction {
             String value = environment.get(name);
             values.add(value.strip());
             if (SETTINGS_VARIABLES.contains(name)) {
-                SETTINGS_PASSWORD.matcher(value).results().map(found -> unescapeXml(found.group(1))).filter(password -> BooleanUtils.negate(password.startsWith(REFERENCE))).forEach(values::add);
-                SETTINGS_USERNAME.matcher(value).results().map(found -> unescapeXml(found.group(1))).forEach(users::add);
+                MavenSettingsSecrets settings = MavenSettingsSecrets.read(value);
+                values.addAll(settings.getValues());
+                users.addAll(settings.getUsernames());
             } else {
-                value.lines().map(String::strip).filter(line -> line.length() >= KEY_LINE_LENGTH).forEach(values::add);
+                /** a key inside a JSON credential is one line there, its line breaks escaped, and many once it is read */
+                Strings.CS.replace(value, "\\n", StringUtils.LF).lines().map(String::strip).filter(line -> line.length() >= KEY_LINE_LENGTH).forEach(values::add);
             }
         }
 
         return values.stream()
-                .filter(value -> value.length() >= MIN_LENGTH)
+                .filter(StringUtils::isNotEmpty)
                 .flatMap(value -> written(value, users))
+                .filter(written -> written.length() >= MIN_LENGTH)
                 .distinct()
                 .sorted(Comparator.comparingInt(String::length).reversed())
                 .toList();
@@ -206,14 +222,12 @@ public class SecretRedaction {
                         XmlEscapers.xmlContentEscaper().escape(secret),
                         UrlEscapers.urlFormParameterEscaper().escape(secret),
                         UrlEscapers.urlPathSegmentEscaper().escape(secret),
+                        URI_COMPONENT.escape(secret),
                         base64(secret),
                         base64(secret + StringUtils.LF)),
                 users.stream().map(user -> base64(user + ":" + secret)));
     }
     private String base64(String text) {
         return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
-    }
-    private String unescapeXml(String text) {
-        return StringUtils.replaceEach(text, new String[] { "&lt;", "&gt;", "&quot;", "&apos;", "&amp;" }, new String[] { "<", ">", "\"", "'", "&" });
     }
 }

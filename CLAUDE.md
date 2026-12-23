@@ -1840,16 +1840,17 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   written, `AnalysisSubmitter.putReviewTrace`), so the commit page can show what the review did. It is retried like
   every other part (`ApiRetry.call`), and a refused, unreadable, missing or oversized (`RunArgs.REVIEW_TRACE_MAX_BYTES`)
   trace fails the submission; a single-request submission carries none. Its tool outputs are what the agents' commands
-  printed, files that hold secrets included, and the Action redacts its logs only after the submission, so `SecretRedaction` scrubs every
-  string of the trace first (the variables the Action names, variables named like secrets and the passwords of
-  `~/.m2/settings.xml`, plain and as a URL, JSON, XML or Base64 writes them). The server keeps it 90 days and shows it only to those who may act on the commit.
+  printed, files that hold secrets included, and the Action redacts its logs only after the submission, so
+  `SecretRedaction` scrubs every string of the trace first (the variables the Action names, variables named like
+  secrets and the credentials of `~/.m2/settings.xml` (`MavenSettingsSecrets`), plain and as a URL, JSON, XML or Base64
+  writes them). The server keeps it 90 days and shows it only to those who may act on the commit.
 - **The build's secrets reach neither the agents' environment nor the model**, by the same rules (`SecretRedaction`):
   `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold or contain one, and `LlmRelay`
   takes their values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry
   passwords. A word in one case (`postgres`) or a path of this machine stays in a chat completion, where masking it
   would falsify the code under review. Not covered: a secret in any other file, one a caller names in the Action's
-  `redact-env-names` until the Action passes that list to the submit step too, and what an agent's command does with a
-  file it reads.
+  `redact-env-names` until the Action passes that list to the submit step too, a proxy variable's credentials that no
+  other variable holds, and what an agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),

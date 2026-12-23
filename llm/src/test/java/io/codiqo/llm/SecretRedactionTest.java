@@ -76,13 +76,13 @@ class SecretRedactionTest {
     void aModelRequestLosesThePasswordsOfTheMavenSettings(@TempDir Path home) throws Exception {
         Path settings = Files.writeString(home.resolve("settings.xml"), "<settings><servers>\n<server>\n<id>r</id>\n<username>deployer</username>\n"
                 + "<password>p&amp;ss/w0rd-1</password>\n</server>\n<server><password>${env.OTHER}</password></server></servers></settings>");
-        Map<String, String> environment = SecretRedaction.environment(Map.of("PATH", "/usr/bin"), settings);
+        Map<String, String> environment = SecretRedaction.withMavenSettings(Map.of("PATH", "/usr/bin"), settings);
         String basic = Base64.getEncoder().encodeToString("deployer:p&ss/w0rd-1".getBytes(StandardCharsets.UTF_8));
 
         assertEquals("12  <password>***</password>", modelReads("12  <password>p&amp;ss/w0rd-1</password>", environment));
         assertEquals("plain ***, in a URL ***, Basic ***", modelReads("plain p&ss/w0rd-1, in a URL p%26ss%2Fw0rd-1, Basic " + basic, environment));
         assertEquals("<server> <username>deployer</username> ${env.OTHER}", modelReads("<server> <username>deployer</username> ${env.OTHER}", environment));
-        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.environment(Map.of("PATH", "/usr/bin"), home.resolve("absent.xml")));
+        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.withMavenSettings(Map.of("PATH", "/usr/bin"), home.resolve("absent.xml")));
     }
     /** a tool call's arguments are JSON inside a string, a key is printed line by line, and a mixed-case password is no word */
     @Test
@@ -105,6 +105,56 @@ class SecretRedactionTest {
         Map<String, String> environment = Map.of("CI_JOB_TOKEN", TOKEN, "CI_REPOSITORY_URL", "https://ci:" + TOKEN + "@host/x.git", "PG_PASSWORD", "postgres", "IMAGE", "postgres:18");
 
         assertEquals(Set.of("CI_JOB_TOKEN", "CI_REPOSITORY_URL", "PG_PASSWORD"), SecretRedaction.secretBearing(environment));
+    }
+    /** each form Maven reads a credential from, while an example in a comment is no credential */
+    @Test
+    void everyCredentialOfTheMavenSettingsIsRead() {
+        MavenSettingsSecrets settings = MavenSettingsSecrets.read("""
+                <?xml version="1.0"?>
+                <settings><!-- <password>my-password</password> -->
+                  <servers>
+                    <server><username>u1</username><password><!-- rotated -->p&#64;ss-one</password></server>
+                    <server><password xml:space="preserve"><![CDATA[two</three]]></password><passphrase>${env.NEXUS_PASS}</passphrase></server>
+                    <server><configuration><httpHeaders><property><name>Authorization</name><value>Bearer tok-four</value></property></httpHeaders></configuration></server>
+                  </servers>
+                  <profiles><profile><properties><gpg.passphrase>five-five</gpg.passphrase><skip>true</skip></properties></profile></profiles>
+                </settings>
+                """);
+
+        assertEquals(Set.of("", "p@ss-one", "two</three", "Bearer tok-four", "tok-four", "five-five"), settings.getValues());
+        assertEquals(Set.of("NEXUS_PASS"), settings.getVariables());
+        assertEquals(Set.of("u1"), settings.getUsernames());
+        assertEquals(Set.of("", "before-it"), MavenSettingsSecrets.read("<s><password>before-it</password><broken</s>").getValues());
+    }
+    /** the settings say that a variable holds a credential even when its own name does not */
+    @Test
+    void aVariableTheMavenSettingsReadACredentialFromIsASecret(@TempDir Path home) throws Exception {
+        Path settings = Files.writeString(home.resolve("settings.xml"), "<settings><password>${env.NEXUS_PASS}</password></settings>");
+        Map<String, String> environment = SecretRedaction.withMavenSettings(Map.of("NEXUS_PASS", "s3cret-value", "PATH", "/usr/bin"), settings);
+
+        assertEquals("login ***", modelReads("login s3cret-value", environment));
+        assertEquals(Set.of("NEXUS_PASS", "CODIQO_SETTINGS_XML"), SecretRedaction.secretBearing(environment));
+    }
+    /** Docker creates a directory where a mounted file is missing, and failing over it would halt the project */
+    @Test
+    void aDirectoryInPlaceOfTheMavenSettingsHoldsNone(@TempDir Path directory) {
+        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.withMavenSettings(Map.of("PATH", "/usr/bin"), directory));
+    }
+    /** masking what only points to a secret would have the agents review paths that do not exist, in a shell without its PATH */
+    @Test
+    void whatOnlyPointsToASecretStays() {
+        Map<String, String> environment = Map.of("AWS_SECRET_NAME", "order-service", "SECRETS_DIR", "src/main/resources", "APP_PASSWORD", "test-user", "PATH", "/ws/test-user/bin");
+
+        assertEquals("src/main/resources/order-service/A.java", modelReads("src/main/resources/order-service/A.java", environment));
+        assertEquals(Set.of("APP_PASSWORD"), SecretRedaction.secretBearing(environment));
+    }
+    /** a service account's key is one escaped line in its variable and several once printed; a short password is masked where Basic auth encodes it */
+    @Test
+    void aModelRequestLosesKeysInsideJsonAndUriEncodedSecrets() {
+        String keyLine = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+        Map<String, String> environment = Map.of("GCP_CREDENTIALS", "{\"private_key\":\"-----BEGIN-----\\n" + keyLine + "\\n-----END-----\"}", "DB_PASSWORD", "pa!ss@word-1", "PIN_TOKEN", "abc123");
+
+        assertEquals("3: *** pwd=*** ***", modelReads("3: " + keyLine + " pwd=pa!ss%40word-1 " + Base64.getEncoder().encodeToString("abc123".getBytes(StandardCharsets.UTF_8)), environment));
     }
     private static String modelReads(String content, Map<String, String> environment) {
         return MAPPER.readTree(SecretRedaction.redactModelRequest(MAPPER.writeValueAsBytes(MAPPER.createObjectNode().put("content", content)), environment)).path("content").stringValue();

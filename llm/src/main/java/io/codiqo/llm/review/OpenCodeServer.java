@@ -186,7 +186,7 @@ public final class OpenCodeServer implements Closeable {
      */
     @VisibleForTesting
     public static void closeEnvironment(Map<String, String> env) {
-        env.keySet().removeAll(SecretRedaction.secretBearing(env));
+        env.keySet().removeAll(SecretRedaction.secretBearing(SecretRedaction.withMavenSettings(env)));
         env.keySet().removeIf(name -> Strings.CS.startsWith(name, OPENCODE_ENV_PREFIX));
     }
     /**
