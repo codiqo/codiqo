@@ -13,6 +13,8 @@ When all subagents have reported, call [(${reportsTool})] once: it returns the r
 [# th:insert="~{opencode/bug-shape}" /]
 
 [# th:insert="~{opencode/assess-coordinator}" /]
+
+The call's arguments are ONE object with ALL of these fields at its top level: [(${#strings.listJoin(requiredFields, ', ')})]. Go through this list before you call: the call is refused when one is missing, "blastRadiusAnalysis" of a commit that affects no caller included.
 [# th:insert="~{opencode/answer-rules}" /]
 
 Never end a message by saying what you will do next ("Now let me check..."): either make that tool call in the same message, or call [(${answerTool})]. The only responses you end otherwise are the ones before every subagent has reported, as above.
