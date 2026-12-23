@@ -68,7 +68,7 @@ public class JGitDeltaAnalyzer implements DeltaAnalyzer {
     }
     /**
      * The run's commit, {@link RunArgs#getCommitId()}. Uncommitted changes are analysed as a commit of the working tree
-     * too (the Maven plugin's {@code WorkingTreeCommit}), so every rule that reads a commit's diff reads theirs.
+     * too ({@code WorkingTreeCommit}), so every rule that reads a commit's diff reads theirs.
      */
     @Override
     public CommitAnalysis analyze() throws Exception {

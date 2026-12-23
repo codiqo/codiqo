@@ -42,7 +42,7 @@ public interface LanguageStarter {
         };
     };
 
-    Languages start(RunArgs args, LogFactory logFactory);
+    Languages start(RunArgs args, LogFactory logFactory) throws IOException;
 
     /** What a run makes its language processors with, closed once the run has closed them. */
     interface Languages extends Closeable {

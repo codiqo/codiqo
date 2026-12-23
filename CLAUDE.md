@@ -1600,9 +1600,12 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   the run includes them, `.gitignore` respected; the developer's index, files, branches and stash untouched), authored
   by the developer's git identity, which the server attributes an uncommitted analysis by, with HEAD as its parent, or
   none in a repository with no commit yet. The analysis reads it through the commit path like any commit, so renames,
-  re-indents and line filters follow the same rules; never diff the working tree on a path of its own. When the goal
-  submits, `LocalReviewRun`, which runs the review of a submitted commit as well, reviews the same commit beside the
-  analysis. A review that fails fails the goal and sends nothing. The goal builds nothing: it analyses the reactor
+  re-indents and line filters follow the same rules; never diff the working tree on a path of its own. `UncommittedRun`
+  (`io.codiqo.submit.outcome`) is the one sequence of such a run: the identity, the working tree's commit, the check that
+  it changes a file the analysis reads, the modules, the login, the language server's download, and only then the review
+  a submitted run pays for, beside the analysis. It ends in an `UncommittedOutcome`, which the goal turns into its
+  success or failure, and it excludes and halts nothing, so keep it apart from `CommitRun`. A review that fails fails the
+  goal and sends nothing. The goal builds nothing: it analyses the reactor
   Maven built on its own Java, 25 or newer, and sets `codiqo.javaHome` aside, so a `<jdk>` profile that activates only
   on the project's own JDK is not part of its models. Never rebuild that reactor from its POMs: the session holds what
   they do not (the modules `-pl` selected, properties a build extension set, source roots a plugin added).

@@ -20,14 +20,11 @@ import lombok.experimental.UtilityClass;
  */
 @UtilityClass
 public class LocalReviewGuidance {
-    public String read(RunArgs args, Log log) throws IOException {
-        return ConventionGuidance.read(args, new MavenLogFactory(log).getLogger(LocalReviewGuidance.class));
-    }
     public String read(File directory, Log log) throws IOException {
         try (Repository repository = new FileRepositoryBuilder().findGitDir(directory).build()) {
             RunArgs args = new RunArgs();
             args.setGit(repository);
-            return read(args, log);
+            return ConventionGuidance.read(args, new MavenLogFactory(log).getLogger(LocalReviewGuidance.class));
         }
     }
 }
