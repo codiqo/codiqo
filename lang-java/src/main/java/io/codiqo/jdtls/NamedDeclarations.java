@@ -8,7 +8,7 @@ import com.google.common.collect.Lists;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-/** What codiqo-jdtls-extension's DeclarationsByName command answers, read from its JSON. */
+/** What codiqo-jdtls-extension's DeclarationsByName and OtherLanguageDeclarations commands answer, read from its JSON. */
 @Data
 @NoArgsConstructor
 public class NamedDeclarations {
@@ -27,12 +27,14 @@ public class NamedDeclarations {
         private String uri;
         private int line;
         private String member;
+        /** whether the class's source is in another language than Java, so that only its text can say where it declares anything */
+        private boolean otherLanguage;
 
         /** absent when a type is declared */
         public Optional<String> getMember() {
             return Optional.ofNullable(member);
         }
-        /** whether the class has sources, without which the server gives no line */
+        /** whether the class has Java sources, without which the server gives no line */
         public boolean hasSource() {
             return line >= 0;
         }

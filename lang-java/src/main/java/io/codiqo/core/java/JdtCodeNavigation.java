@@ -141,7 +141,7 @@ public class JdtCodeNavigation implements CodeNavigation {
     private CodeAnswer callersOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
         List<? extends Location> declared = declarations(at, path, symbol);
-        List<CallHierarchyItem> items = searched(await(jdt.prepareCallHierarchy(at)), path);
+        List<CallHierarchyItem> items = callHierarchyItems(at, path);
         if (items.stream().anyMatch(item -> BooleanUtils.negate(isAnyOf(new Location(item.getUri(), item.getSelectionRange()), declared)))) {
             throw new IllegalArgumentException("`" + symbol + "` on line " + (at.getRange().getStart().getLine() + 1) + " of " + path
                     + " is no method, constructor or field, so it has no callers: find_references lists where a type or a field is used");
@@ -169,6 +169,21 @@ public class JdtCodeNavigation implements CodeNavigation {
         }
         throw new IllegalArgumentException("the language server finds no caller of `" + symbol + "` from line " + (at.getRange().getStart().getLine() + 1) + " of " + path
                 + ", where it can miss callers: " + advice);
+    }
+    /**
+     * The symbols jdt.ls would search the callers of. Preparing them reads the source of the class that declares them,
+     * which can fail for a library written in another language than Java, so such a library's member is named by the
+     * extension's answer instead; a method stands for whatever it is, since the search starts from the position asked about.
+     */
+    private List<CallHierarchyItem> callHierarchyItems(Location at, String path) throws IOException {
+        List<NamedDeclarations.Declaration> otherLanguage = await(jdt.otherLanguageDeclarations(at)).getDeclarations();
+        if (otherLanguage.isEmpty()) {
+            return searched(await(jdt.prepareCallHierarchy(at)), path);
+        }
+        return otherLanguage.stream()
+                .map(declaration -> new CallHierarchyItem(declaration.getMember().orElseGet(() -> classFile(declaration.getUri())),
+                        declaration.getMember().isPresent() ? SymbolKind.Method : SymbolKind.Class, declaration.getUri(), CLASS_START, CLASS_START))
+                .toList();
     }
     /**
      * What jdt.ls searches the callers of: it takes the member at the item's position, which is not always the item's. A
@@ -256,6 +271,11 @@ public class JdtCodeNavigation implements CodeNavigation {
             return declaredByName(path, StringUtils.trimToEmpty(symbol), refused);
         }
 
+        NamedDeclarations otherLanguage = await(jdt.otherLanguageDeclarations(at));
+        if (CollectionUtils.isNotEmpty(otherLanguage.getDeclarations())) {
+            return answer(at, shownByName(otherLanguage));
+        }
+
         List<? extends Location> declared = declarations(at, path, symbol);
         List<CodeReference> toReturn = shown(at, declared);
 
@@ -315,9 +335,10 @@ public class JdtCodeNavigation implements CodeNavigation {
     }
     /** many overloads are shown with less code each, since OpenCode cuts a tool's output that is too long */
     private List<CodeReference> shownByName(NamedDeclarations found) throws IOException {
+        Map<String, List<String>> read = Maps.newHashMap();
         List<Pair<String, Integer>> places = Lists.newArrayList();
         for (NamedDeclarations.Declaration declaration : found.getDeclarations()) {
-            for (int line : declaredLines(declaration)) {
+            for (int line : declaredLines(declaration, read)) {
                 Pair<String, Integer> place = Pair.of(declaration.getUri(), line);
                 if (BooleanUtils.negate(places.contains(place))) {
                     places.add(place);
@@ -325,18 +346,30 @@ public class JdtCodeNavigation implements CodeNavigation {
             }
         }
 
+        if (places.isEmpty()) {
+            throw new IllegalArgumentException("It is declared in " + place(found.getDeclarations().iterator().next().getUri())
+                    + ", whose source is not Java and does not declare it by that name: the compiler of that language generates or renames it");
+        }
+
         int after = places.size() > MAX_SHOWN_WHOLE ? OVERLOAD_LINES_AFTER : DEFINITION_LINES_AFTER;
-        Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
         for (Pair<String, Integer> place : places) {
             toReturn.add(reference(place.getLeft(), place.getRight(), StringUtils.EMPTY, DEFINITION_LINES_BEFORE, after, read));
         }
         return toReturn;
     }
-    /** a class without sources is placed by its outline, as a definition's is (see {@link #declaredLines(Location, Location)}) */
-    private List<Integer> declaredLines(NamedDeclarations.Declaration declaration) throws IOException {
+    /**
+     * a class without sources is placed by its outline, as a definition's is (see {@link #declaredLines(Location, Location)}),
+     * and one written in another language by the text shown of it, which can leave the declaration out
+     */
+    private List<Integer> declaredLines(NamedDeclarations.Declaration declaration, Map<String, List<String>> read) throws IOException {
         if (declaration.hasSource()) {
             return List.of(declaration.getLine());
+        }
+        if (declaration.isOtherLanguage()) {
+            WrittenDeclarations written = new WrittenDeclarations(lines(declaration.getUri(), read));
+            String type = classFile(declaration.getUri());
+            return declaration.getMember().map(member -> written.linesOf(type, member)).orElseGet(() -> written.linesOf(type));
         }
 
         LibraryOutline outline = new LibraryOutline(CollectionUtils.emptyIfNull(await(jdt.documentSymbol(declaration.getUri()))));
@@ -385,9 +418,16 @@ public class JdtCodeNavigation implements CodeNavigation {
     /**
      * The declarations the name at the position resolves to, before anything is searched from it. jdt.ls finds nothing
      * from a name the compiler could not resolve (a type missing from the classpath, a module the import left out), and
-     * a search from there would tell the agent that nothing calls or implements code it could not look at.
+     * a search from there would tell the agent that nothing calls or implements code it could not look at. A library's
+     * class written in another language than Java is not asked of jdt.ls's own definition request, which can fail on its
+     * source, and is given at its start, as one without sources is.
      */
     private List<? extends Location> declarations(Location at, String path, String symbol) throws IOException {
+        List<NamedDeclarations.Declaration> otherLanguage = await(jdt.otherLanguageDeclarations(at)).getDeclarations();
+        if (CollectionUtils.isNotEmpty(otherLanguage)) {
+            return otherLanguage.stream().map(declaration -> new Location(declaration.getUri(), CLASS_START)).toList();
+        }
+
         List<? extends Location> toReturn = searched(await(jdt.definition(at)), path);
         if (toReturn.isEmpty()) {
             throw new IllegalArgumentException("`" + symbol + "` on line " + (at.getRange().getStart().getLine() + 1) + " of " + path

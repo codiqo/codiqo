@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import io.codiqo.api.review.CodeReference;
 import io.codiqo.jdtls.Lsp4jQuery;
+import io.codiqo.jdtls.NamedDeclarations;
 
 /**
  * jdt.ls downloads a library's source jar when its code is first asked for, and the jar can arrive while a question is
@@ -62,6 +63,7 @@ class LibrarySourcesArriveTest {
 
         Lsp4jQuery jdt = mock(Lsp4jQuery.class);
         doReturn(answer(new SemanticTokens(List.of(0, USE.indexOf("put"), "put".length(), 0, 0)))).when(jdt).semanticTokens(any());
+        doReturn(answer(new NamedDeclarations())).when(jdt).otherLanguageDeclarations(any());
         doReturn(answer(List.of(put))).when(jdt).prepareCallHierarchy(any());
         doReturn(answer(List.of(symbol("Vault", SymbolKind.Class, 2, 5, symbol("put()", SymbolKind.Method, DECOMPILED_LINE, 4))))).when(jdt).documentSymbol(VAULT_URI);
         doReturn(answer(SOURCE)).when(jdt).classFileContents(VAULT_URI);

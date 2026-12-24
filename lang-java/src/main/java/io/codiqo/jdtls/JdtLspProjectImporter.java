@@ -46,6 +46,7 @@ import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
+import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
 import org.eclipse.lsp4j.SemanticTokens;
@@ -92,6 +93,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     /** the codiqo-jdtls-extension command that finds a type or a member by its name, as code in a file would see it */
     private static final String DECLARATIONS_BY_NAME_COMMAND = "codiqo.declarations.byName";
+    /** the codiqo-jdtls-extension command that finds what a position's name declares in a library not written in Java */
+    private static final String OTHER_LANGUAGE_DECLARATIONS_COMMAND = "codiqo.declarations.otherLanguage";
     private static final Gson GSON = new Gson();
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
     /**
@@ -475,6 +478,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     @Override
     public CompletableFuture<NamedDeclarations> declarationsNamed(String uri, String name) {
         ExecuteCommandParams params = new ExecuteCommandParams(DECLARATIONS_BY_NAME_COMMAND, List.of(uri, name));
+        return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
+    }
+    @Override
+    public CompletableFuture<NamedDeclarations> otherLanguageDeclarations(Location location) {
+        Position at = location.getRange().getStart();
+        ExecuteCommandParams params = new ExecuteCommandParams(OTHER_LANGUAGE_DECLARATIONS_COMMAND, List.of(location.getUri(), at.getLine(), at.getCharacter()));
         return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
     }
     /**

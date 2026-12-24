@@ -40,16 +40,20 @@ import org.eclipse.jdt.ls.core.internal.JDTUtils;
  * types a type extends, where a member it inherits is found.
  */
 public class DeclarationsByName implements IDelegateCommandHandler {
+    /**
+     * the line of a declaration the Java model cannot place: in a class without sources, whose text only the server's
+     * decompiler writes, or in one written in another language (see {@link OtherLanguageDeclarations})
+     */
+    public static final int NO_LINE = -1;
     /** a type of the name is answered with its place only while so few share it; more are answered by their names alone */
     private static final int MAX_TYPES = 5;
-    /** the line of a declaration in a class without sources, whose text only the server's decompiler writes */
-    private static final int NO_SOURCE = -1;
 
     /**
      * The arguments are the file's URI and the name. Answers {@code types}, the full names of the types the name or its
      * qualifier stands for, {@code ambiguous}, whether those are too many to show, {@code
      * missing}, the types that are not on the classpath and so could not be looked at, and {@code declarations}, each with its {@code uri}, its {@code line} counted from 0 or
-     * {@link #NO_SOURCE}, and the {@code member}'s name, left out for a type; null for a file no project holds.
+     * {@link #NO_LINE}, whether its source is in an {@code otherLanguage} than Java, left out when it is not, and the
+     * {@code member}'s name, left out for a type; null for a file no project holds.
      */
     @Override
     public Object executeCommand(String commandId, List<Object> arguments, IProgressMonitor monitor) throws Exception {
@@ -221,8 +225,12 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         return toReturn;
     }
     private static Map<String, Object> declaration(IMember member) throws JavaModelException {
+        if (OtherLanguageDeclarations.isWrittenInAnotherLanguage(member)) {
+            return OtherLanguageDeclarations.declaration(member);
+        }
+
         String uri = JDTUtils.toUri(member.getTypeRoot());
-        int line = NO_SOURCE;
+        int line = NO_LINE;
         String source = member.getTypeRoot().getSource();
         if (Objects.nonNull(source)) {
             ISourceRange written = member.getNameRange();
