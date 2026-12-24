@@ -239,12 +239,6 @@ public class JdtCodeNavigation implements CodeNavigation {
         }
         return toReturn;
     }
-    /**
-     * jdt.ls downloads a library's source jar when its code is first asked for, so the sources can arrive between two
-     * requests of one answer, and a line of the decompiled class would then be shown in the source, where it is another
-     * one. A class keeps its sources once it has them, so declarations jdt.ls still places as it did before the code was
-     * read were shown from one text, and others are shown again.
-     */
     private CodeAnswer definitionsOf(String path, int line, String symbol) throws IOException {
         fileOf(path);
         nameOf(StringUtils.trimToEmpty(symbol));
@@ -256,14 +250,7 @@ public class JdtCodeNavigation implements CodeNavigation {
             return declaredByName(path, StringUtils.trimToEmpty(symbol), refused);
         }
 
-        List<? extends Location> declared = declarations(at, path, symbol);
-        List<CodeReference> toReturn = shown(at, declared);
-
-        List<? extends Location> now = declarations(at, path, symbol);
-        if (now.equals(declared)) {
-            return answer(at, toReturn);
-        }
-        return answer(at, shown(at, now));
+        return answer(at, shown(at, declarations(at, path, symbol)));
     }
     /**
      * The declarations of a name the file does not hold, as code in the file would see it (codiqo-jdtls-extension's
@@ -284,12 +271,7 @@ public class JdtCodeNavigation implements CodeNavigation {
             throw new IllegalArgumentException(refused.getMessage() + ". " + undeclared(name, found), refused);
         }
 
-        List<CodeReference> toReturn = shownByName(found);
-        NamedDeclarations now = await(jdt.declarationsNamed(uri, name));
-        if (now.equals(found)) {
-            return CodeAnswer.byName(toReturn);
-        }
-        return CodeAnswer.byName(shownByName(now));
+        return CodeAnswer.byName(shownByName(found));
     }
     private static String undeclared(String name, NamedDeclarations found) {
         List<String> types = found.getTypes();
@@ -303,7 +285,7 @@ public class JdtCodeNavigation implements CodeNavigation {
         if (found.isAmbiguous()) {
             return named(types) + " fit that name: write out the full name of the type you mean";
         }
-        return "Looked for by its name, `" + nameOf(name) + "` is written neither in " + named(types) + " nor in a type it extends or implements:"
+        return "Looked for by its name, `" + nameOf(name) + "` is neither written in " + named(types) + " nor inherited from a type it extends or implements:"
                 + " it does not exist there, or a tool such as Lombok or the compiler generates it";
     }
     private static String named(List<String> types) {

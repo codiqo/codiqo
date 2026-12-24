@@ -11,5 +11,12 @@
       <delegateCommandHandler class="io.codiqo.jdtls.extension.DeclarationsByName">
          <command id="codiqo.declarations.byName"/>
       </delegateCommandHandler>
+      <delegateCommandHandler class="io.codiqo.jdtls.extension.LibrarySources">
+         <command id="codiqo.librarySources.detach"/>
+      </delegateCommandHandler>
+   </extension>
+   <!-- jdt.ls asks the first that applies to a project, and its own Maven support has the order 400 -->
+   <extension point="org.eclipse.jdt.ls.core.buildSupport">
+      <buildSupport id="codiqoMavenBuildSupport" order="390" class="io.codiqo.jdtls.extension.MavenWithoutLibrarySources"/>
    </extension>
 </plugin>
