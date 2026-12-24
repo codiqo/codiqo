@@ -99,6 +99,9 @@ public enum NavigationTool {
         for (CodeReference place : places.subList(0, Math.min(places.size(), MAX_LISTED))) {
             String member = Optional.ofNullable(place.getMember()).filter(StringUtils::isNotBlank).map(name -> " in " + name).orElse(StringUtils.EMPTY);
             toReturn.add(place.getPlace() + ":" + place.getLine() + member);
+            if (StringUtils.isNotEmpty(place.getNote())) {
+                toReturn.add("Note: " + place.getNote() + ".");
+            }
             toReturn.add(place.getExcerpt());
         }
         if (places.size() > MAX_LISTED) {

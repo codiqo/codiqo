@@ -11,8 +11,8 @@
       <delegateCommandHandler class="io.codiqo.jdtls.extension.DeclarationsByName">
          <command id="codiqo.declarations.byName"/>
       </delegateCommandHandler>
-      <delegateCommandHandler class="io.codiqo.jdtls.extension.OtherLanguageDeclarations">
-         <command id="codiqo.declarations.otherLanguage"/>
+      <delegateCommandHandler class="io.codiqo.jdtls.extension.NonJavaDeclarations">
+         <command id="codiqo.declarations.nonJava"/>
       </delegateCommandHandler>
    </extension>
 </plugin>

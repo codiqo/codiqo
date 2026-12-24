@@ -93,8 +93,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     /** the codiqo-jdtls-extension command that finds a type or a member by its name, as code in a file would see it */
     private static final String DECLARATIONS_BY_NAME_COMMAND = "codiqo.declarations.byName";
-    /** the codiqo-jdtls-extension command that finds what a position's name declares in a library not written in Java */
-    private static final String OTHER_LANGUAGE_DECLARATIONS_COMMAND = "codiqo.declarations.otherLanguage";
+    /** the codiqo-jdtls-extension command that resolves the name at a position when its source is not Java */
+    private static final String NON_JAVA_DECLARATIONS_COMMAND = "codiqo.declarations.nonJava";
     private static final Gson GSON = new Gson();
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
     /**
@@ -481,9 +481,9 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
     }
     @Override
-    public CompletableFuture<NamedDeclarations> otherLanguageDeclarations(Location location) {
+    public CompletableFuture<NamedDeclarations> nonJavaDeclarations(Location location) {
         Position at = location.getRange().getStart();
-        ExecuteCommandParams params = new ExecuteCommandParams(OTHER_LANGUAGE_DECLARATIONS_COMMAND, List.of(location.getUri(), at.getLine(), at.getCharacter()));
+        ExecuteCommandParams params = new ExecuteCommandParams(NON_JAVA_DECLARATIONS_COMMAND, List.of(location.getUri(), at.getLine(), at.getCharacter()));
         return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
     }
     /**

@@ -313,6 +313,16 @@ class ReviewAnswersTest {
                 12: public abstract class AbstractJob {""", call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"AbstractJob\"}").getText());
     }
     @Test
+    void aNavigationCallCarriesThePlacesNote() throws Exception {
+        navigating(new FakeNavigation(List.of(new CodeReference("com.lib.Ticket (desk-1.jar)", 9, "", "9: class Ticket(val code: String) {").withNote("this is the class around it"))));
+
+        assertEquals("""
+                1 declarations of `code` at a/Refunds.java:7:
+                com.lib.Ticket (desk-1.jar):9
+                Note: this is the class around it.
+                9: class Ticket(val code: String) {""", call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"code\"}").getText());
+    }
+    @Test
     void aNavigationCallWithNothingFoundSaysSo() throws Exception {
         navigating(new FakeNavigation(List.of()));
 

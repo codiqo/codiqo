@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -63,7 +64,7 @@ class LibrarySourcesArriveTest {
 
         Lsp4jQuery jdt = mock(Lsp4jQuery.class);
         doReturn(answer(new SemanticTokens(List.of(0, USE.indexOf("put"), "put".length(), 0, 0)))).when(jdt).semanticTokens(any());
-        doReturn(answer(new NamedDeclarations())).when(jdt).otherLanguageDeclarations(any());
+        doReturn(answer(new NamedDeclarations())).when(jdt).nonJavaDeclarations(any());
         doReturn(answer(List.of(put))).when(jdt).prepareCallHierarchy(any());
         doReturn(answer(List.of(symbol("Vault", SymbolKind.Class, 2, 5, symbol("put()", SymbolKind.Method, DECOMPILED_LINE, 4))))).when(jdt).documentSymbol(VAULT_URI);
         doReturn(answer(SOURCE)).when(jdt).classFileContents(VAULT_URI);
@@ -75,6 +76,7 @@ class LibrarySourcesArriveTest {
         List<CodeReference> declared = navigation.definitions(FILE, 1, "vault.put").getPlaces();
 
         assertEquals(List.of(SOURCE_LINE + 1), declared.stream().map(CodeReference::getLine).toList());
+        verify(jdt).nonJavaDeclarations(any());
     }
     private static <T> CompletableFuture<T> answer(T value) {
         return CompletableFuture.completedFuture(value);
