@@ -107,7 +107,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.maven.surefire</groupId>
-            <artifactId>surefire-shared-utils</artifactId>
+            <artifactId>surefire-extensions-api</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
