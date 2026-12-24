@@ -355,6 +355,8 @@ measured.
   analysis; while the analysis asks it its own questions, the agents wait, so a commit's callers never depend on what
   its review asked. A question the server cannot answer yet comes back with the reason, and the agent reads the files
   instead. The review of uncommitted changes and the `review` goal run without these tools.
+- **Failing tests are explained.** When the commit's tests fail in the build, the review reads each failure and says
+  whether the commit caused it, beside the test counts on the commit page. It adds no bug to the commit.
 - **Bring your own model.** Requests go through a loopback relay to `codiqo.review.baseUrl`: Codiqo's model proxy by
   default, or any OpenAI-compatible endpoint, such as a local Ollama.
 - **Nothing is hidden.** Every review leaves a trace, `codiqo-review-trace-<sha>.json`, with each agent's messages and

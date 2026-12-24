@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import javax.inject.Inject;
 
@@ -24,6 +25,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.commons.lang3.reflect.MethodUtils;
 import org.gradle.api.GradleException;
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
@@ -54,6 +56,8 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
     private static final String SUBMIT_TASK = "codiqoSubmitAnalysis";
     private static final String INDEX_TASK = "codiqoIndexCommits";
     private static final String LOGIN_TASK = "codiqoLogin";
+    private static final String RETRY_EXTENSION = "retry";
+    private static final String DEVELOCITY_EXTENSION = "develocity";
     private static final String JACOCO_PLUGIN_ID = "jacoco";
 
     private static final String TIMEOUT_DEFAULT_KEY = "junit.jupiter.execution.timeout.default";
@@ -403,6 +407,45 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
          * legitimately has none. A project that turned the report off would make every module look test-less.
          */
         test.getReports().getJunitXml().getRequired().set(true);
+
+        /**
+         * Unmerged, the report lists every attempt of a retried test as a test case of its own, so the review would be
+         * asked why a test failed that passed when it was retried, and once for each attempt of one that never did.
+         * Merging goes by the test's name and marks a failure flaky when another case of that name passed, which hides
+         * the failing one of several same-named parameterised cases, so a task that retries nothing is left as it is.
+         */
+        if (retriesTests(test)) {
+            test.getReports().getJunitXml().getMergeReruns().set(true);
+        }
+    }
+    /**
+     * Whether a failed test of this task is run again. The test-retry plugin and Gradle Enterprise, which has the same
+     * retries built in, both add a {@code retry} extension to the task, and Develocity, its successor, holds the retries
+     * in one of its own. They are read by name, since their classes are on no class path of codiqo's, so an extension
+     * some other plugin gave one of these names is told apart by its shape: read as a retry setting, it would fail every
+     * build that runs a test.
+     */
+    @VisibleForTesting
+    public static boolean retriesTests(Test test) {
+        Optional<Object> own = Optional.ofNullable(test.getExtensions().findByName(RETRY_EXTENSION));
+        Optional<Object> develocity = Optional.ofNullable(test.getExtensions().findByName(DEVELOCITY_EXTENSION)).flatMap(extension -> read(extension, "getTestRetry"));
+        return Stream.of(own, develocity)
+                .flatMap(Optional::stream)
+                .flatMap(retry -> read(retry, "getMaxRetries").stream())
+                .anyMatch(retries -> retries instanceof Provider<?> provider && provider.getOrNull() instanceof Integer max && max > 0);
+    }
+    /** what the getter answers, or nothing when the object has no such getter */
+    private static Optional<Object> read(Object target, String getter) {
+        for (;;) {
+            try {
+                if (Objects.nonNull(MethodUtils.getAccessibleMethod(target.getClass(), getter))) {
+                    return Optional.ofNullable(MethodUtils.invokeMethod(target, getter));
+                }
+                return Optional.empty();
+            } catch (ReflectiveOperationException err) {
+                ExceptionUtils.wrapAndThrow(err);
+            }
+        }
     }
     /**
      * every task in the build except the codiqo analysis task itself, since naming itself would be a cycle.

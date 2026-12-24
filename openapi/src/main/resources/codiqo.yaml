@@ -1109,7 +1109,8 @@ components:
           type: string
           description: |
             A Markdown digest of the review for the commit page: the areas reviewed and their findings, the
-            observations, and the triage of the build's tool findings.
+            observations, the triage of the build's tool findings, and the build's test counts with why each
+            failed test failed.
 
     LocalAssessmentModel:
       type: object

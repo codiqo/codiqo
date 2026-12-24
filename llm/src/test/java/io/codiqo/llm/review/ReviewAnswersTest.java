@@ -62,7 +62,7 @@ class ReviewAnswersTest {
     void theAnswerToolsAreListedWithTheirSchemas() {
         List<ReviewAnswers.ListedTool> tools = answers.tools();
 
-        assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", ReviewAnswers.REVIEWS_TOOL),
+        assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", "submit_test_failures", ReviewAnswers.REVIEWS_TOOL),
                 tools.stream().map(ReviewAnswers.ListedTool::getName).toList());
         assertEquals(List.of("blocking", "major", "minor", "unitLabels", "observations", "notChecked"),
                 tools.getFirst().getInputSchema().path("required").valueStream().map(JsonNode::asString).toList());
@@ -274,7 +274,7 @@ class ReviewAnswersTest {
     void theNavigationToolsAreListedWhenTheReviewHasANavigation() {
         navigating(new FakeNavigation(List.of()));
 
-        assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", ReviewAnswers.REVIEWS_TOOL, "find_callers", "find_references", "find_implementations", "find_definition"),
+        assertEquals(List.of("submit_review", "submit_answer", "submit_labels", "submit_triage", "submit_test_failures", ReviewAnswers.REVIEWS_TOOL, "find_callers", "find_references", "find_implementations", "find_definition"),
                 answers.tools().stream().map(ReviewAnswers.ListedTool::getName).toList());
     }
     @Test

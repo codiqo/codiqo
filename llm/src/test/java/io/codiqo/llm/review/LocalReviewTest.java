@@ -32,6 +32,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.google.common.util.concurrent.Futures;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.testing.FailedTest;
 import io.codiqo.llm.NoopLog;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -434,7 +435,7 @@ class LocalReviewTest {
         args.setReviewTriageParallel(2);
 
         ReviewVerdict verdict = reviewer(args, new ScriptedAgents(coordinator(1), batch, batch))
-                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
+                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))), Optional.empty());
 
         FindingTriage triage = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTriage().orElseThrow();
         assertEquals(List.of(1, 2), triage.getVerdicts().stream().map(FindingVerdict::getLine).toList(), "the order of the batches, whichever turn ended first");
@@ -461,21 +462,71 @@ class LocalReviewTest {
         assertEquals("opencode is gone", error.getMessage());
         assertEquals(1, error.getSuppressed().length, "the other batch's failure is kept with it");
     }
+    /** every failed test is asked about in one fork, which names each by its id, and the outcome gives the test's own name */
+    @Test
+    void theFailedTestsAreExplainedOnceTheBuildHandsThemOver() throws Exception {
+        ScriptedAgents agents = new ScriptedAgents(
+                coordinator(1),
+                turn -> answered(turn, AnswerTool.TESTS, """
+                        {"failures":[{"id":"T2","cause":"other","reason":"no database"},{"id":"T1","cause":"commit","reason":"handle() rejects null"}]}"""));
+
+        ReviewVerdict verdict = reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.empty(),
+                Optional.of(() -> List.of(new FailedTest("a.ServiceTest#handles", "NullPointerException"), new FailedTest("a.StoreTest", "Connection refused"))));
+
+        TestFailures failures = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTestFailures().orElseThrow();
+        assertEquals(List.of("a.StoreTest", "a.ServiceTest#handles"), failures.getFailures().stream().map(TestFailures.TestFailure::getTest).toList());
+        assertTrue(agents.prompts.get(1).contains("T2 a.StoreTest\nConnection refused"), agents.prompts.get(1));
+        assertEquals(3, sessionsTraced().size(), "the coordinator, its reviewer and the fork");
+        agents.assertEveryStepRan();
+    }
+    /** the turns that follow the review share its caller's deadline, so the failed tests' turn waits for no triage batch */
+    @Test
+    void theFailedTestsAreExplainedBesideTheTriage() throws Exception {
+        CyclicBarrier bothRunning = new CyclicBarrier(2);
+        ScriptedAgents.Step followUp = turn -> {
+            try {
+                bothRunning.await(10, TimeUnit.SECONDS);
+            } catch (Exception err) {
+                throw new IOException("the other turn never started", err);
+            }
+            if (turn.prompt.contains("a.StoreTest")) {
+                return answered(turn, AnswerTool.TESTS, "{\"failures\":[{\"id\":\"T1\",\"cause\":\"other\",\"reason\":\"no database\"}]}");
+            }
+            return answered(turn, AnswerTool.TRIAGE, verdicts(1));
+        };
+
+        ReviewVerdict verdict = reviewer(args(), new ScriptedAgents(coordinator(1), followUp, followUp)).reviewThenFollowUp(repository, "HEAD", Optional.empty(),
+                Optional.of(() -> List.of(finding(1))), Optional.of(() -> List.of(new FailedTest("a.StoreTest", "Connection refused"))));
+
+        LocalReviewer.ReviewOutcome outcome = assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome();
+        assertEquals(1, outcome.getTriage().orElseThrow().getVerdicts().size());
+        assertEquals(1, outcome.getTestFailures().orElseThrow().getFailures().size());
+        assertEquals(4, sessionsTraced().size(), "the coordinator, its reviewer and both forks");
+    }
+    @Test
+    void aRunWithoutFailedTestsAsksNothing() throws Exception {
+        ScriptedAgents agents = new ScriptedAgents(coordinator(1));
+
+        ReviewVerdict verdict = reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.empty(), Optional.of(List::of));
+
+        assertEquals(Optional.empty(), assertInstanceOf(ReviewVerdict.Succeeded.class, verdict).getOutcome().getTestFailures());
+        assertEquals(1, agents.prompts.size());
+    }
     private ReviewVerdict triageTogether(ScriptedAgents.Step first, ScriptedAgents.Step second) {
         RunArgs args = args();
         args.setReviewTriageBatch(1);
         args.setReviewTriageParallel(2);
         return reviewer(args, new ScriptedAgents(coordinator(1), first, second))
-                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))));
+                .reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> List.of(finding(1), finding(2))), Optional.empty());
     }
     private ReviewVerdict triageInPairs(ScriptedAgents agents, List<StaticFinding> findings) {
         RunArgs args = args();
         args.setReviewTriageBatch(2);
         args.setReviewTriageParallel(1);
-        return reviewer(args, agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> findings));
+        return reviewer(args, agents).reviewThenFollowUp(repository, "HEAD", Optional.empty(), Optional.of(() -> findings), Optional.empty());
     }
     private ReviewVerdict review(ScriptedAgents agents) {
-        return reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.of(() -> List.of(UNIT)), Optional.of(() -> List.of(FINDING)));
+        return reviewer(args(), agents).reviewThenFollowUp(repository, "HEAD", Optional.of(() -> List.of(UNIT)), Optional.of(() -> List.of(FINDING)), Optional.empty());
     }
     private LocalReviewer reviewer(RunArgs args, ScriptedAgents agents) {
         return new LocalReviewer(args, provider.endpoint(), List.of(), List.of(), Optional.empty(), new NoopLog(), agents);

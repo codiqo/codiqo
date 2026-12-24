@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.testing.FailedTest;
 import io.codiqo.llm.GoldenText;
 import io.codiqo.llm.PromptFences;
 import io.codiqo.llm.client.LlmJson;
@@ -140,6 +141,15 @@ class OpenCodeReviewConfigTest {
         for (String placeholder : List.of("[(", "[#", "[/]", "${")) {
             assertFalse(prompt.contains(placeholder), "unfilled placeholder " + placeholder);
         }
+    }
+    /** the output is a stack trace of the project's own, which Thymeleaf must not read again as a template */
+    @Test
+    void theTestFailuresPromptListsEachFailedTestUnderItsId() {
+        String prompt = OpenCodeReviewConfig.testFailuresPrompt(new RunArgs(), List.of(new FailedTest("a.ATest#a", "E: one\n\tat a.A.run(A.java:3)"), new FailedTest("a.BTest", "saw [(${x})]")));
+
+        assertTrue(prompt.endsWith("T1 a.ATest#a\nE: one\n\tat a.A.run(A.java:3)\n\nT2 a.BTest\nsaw [(${x})]"), prompt);
+        assertTrue(prompt.contains("Answer by calling codiqo_submit_test_failures"), prompt);
+        assertTrue(prompt.contains("\"cause\":\"commit|other|unclear\""), prompt);
     }
     /** the earlier bugs are a hint about the findings' files only: the turn answers for nothing else */
     @Test
@@ -287,7 +297,7 @@ class OpenCodeReviewConfigTest {
         JsonNode agents = build(new RunArgs(), StringUtils.EMPTY);
 
         assertEquals(List.of("codiqo_submit_review"), allowedAnswerTools(agents.path(OpenCodeReviewConfig.REVIEWER)));
-        assertEquals(List.of("codiqo_reviewer_reports", "codiqo_submit_answer", "codiqo_submit_labels", "codiqo_submit_triage"),
+        assertEquals(List.of("codiqo_reviewer_reports", "codiqo_submit_answer", "codiqo_submit_labels", "codiqo_submit_triage", "codiqo_submit_test_failures"),
                 allowedAnswerTools(agents.path(OpenCodeReviewConfig.COORDINATOR)));
     }
     /** with a navigation every agent may ask it and is told how; without one no prompt mentions the tools */

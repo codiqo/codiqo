@@ -203,7 +203,7 @@ class UncommittedRunTest {
         LocalReviewModels.Task area = new LocalReviewModels.Task();
         area.setPaths(List.of(FOO));
         LocalReview review = new LocalReview("1a2b3c4d", new LlmScoringResponse.Bugs(), List.of(), Duration.ofSeconds(1), "{}", new LlmScoringResponse(), 1, List.of(), List.of(), List.of(area));
-        return new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty()));
+        return new ReviewVerdict.Succeeded(new LocalReviewer.ReviewOutcome(review, Optional.empty(), Optional.empty(), Optional.empty()));
     }
 
     /** the scripted language processors, with a download that never reaches the network */

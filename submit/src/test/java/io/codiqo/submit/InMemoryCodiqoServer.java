@@ -56,6 +56,7 @@ public final class InMemoryCodiqoServer implements CodiqoServer {
     public final List<AnalysisSubmissionModel> uncommitted = Lists.newArrayList();
     /** how scoring the uncommitted changes stands when the run stops waiting for it */
     public AnalysisResultModel.StatusEnum scoring = AnalysisResultModel.StatusEnum.COMPLETED;
+    public boolean hidesSource;
     /** the steps an uncommitted run asks of the server, for a test that reads them beside its other fakes' */
     private final List<String> steps;
 
@@ -122,6 +123,10 @@ public final class InMemoryCodiqoServer implements CodiqoServer {
     @Override
     public ReviewTags projectTags() {
         return ReviewTags.NONE;
+    }
+    @Override
+    public boolean hidesSource() {
+        return hidesSource;
     }
     @Override
     public List<PreviousFinding> previousFindings(String commitSha) {

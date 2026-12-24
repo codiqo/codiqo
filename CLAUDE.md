@@ -1821,7 +1821,7 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   project instead (the review verdict's reason, with the provider's failed answers whole at its end, is the halt's): it
   is no judgement of the commit, and an excluded commit would stay unscored for good. "Resume and retry" reviews it
   again. A review that failed on Codiqo's side halts the project too, and an interrupt is the run being stopped, which
-  halts nothing. A failed labelling or triage turn and a reviewer answer that is not JSON fail the review as well:
+  halts nothing. A failed labelling, triage or failed-tests turn and a reviewer answer that is not JSON fail the review as well:
   none of them falls back to a review that judges with less.
 - **A failed review names a failing provider.** `LlmRelay` counts every answer of the model's end point that was not
   a success, retried ones included, by status, and `LocalReviewer` appends them to the error of a review that fails
@@ -1896,7 +1896,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
 - **Every answer is a tool call** (`AnswerTool`), taken by `ReviewAnswers`, which OpenCode reaches through
   `OpenCodeAnswerServer`, a loopback MCP server beside `LlmRelay` (both are a `LoopbackServer`, each with a secret of
   its own): `codiqo_submit_review` (reviewers),
-  `codiqo_submit_answer` (the coordinator), `codiqo_submit_labels` and `codiqo_submit_triage` (the forks). The
+  `codiqo_submit_answer` (the coordinator), `codiqo_submit_labels`, `codiqo_submit_triage` and
+  `codiqo_submit_test_failures` (the forks). The
   coordinator reads its reviewers' reviews with `codiqo_reviewer_reports`, since the subagent tool hands it only the
   text of a reviewer's last message: each review with its session, and without its `unitLabels`, which come only with
   `unitLabels: true` (the labelling turn's starting point). OpenCode cuts a tool's output at 51,200 bytes by default,
@@ -1910,6 +1911,15 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `codemode: false`, as the review's does (checked on 2.1.1 and 2.1.2). The review waits until OpenCode lists the server
   as connected (`OpenCodeClient.awaitMcpConnected`, `GET /api/mcp`) before it starts, so a server OpenCode cannot reach
   costs nothing. The shared `answer-rules` are part of every answered prompt, the labelling and triage turns' included.
+- **The build's failed tests are explained in one fork beside the first triage round** (`LocalReviewer.triage`,
+  `TestFailuresAnswerKind`): `TestRuns` keeps the first `MAX_FAILED_TESTS` (30) failed tests with their output cut to
+  2,000 characters, its start and its last `Caused by:` lines kept, `CommitRun` hands them to `LocalReviewRun.attachTo` with the test run, and the turn gives
+  each a cause (`commit`, `other`, `unclear`) and a reason. No failed test, no turn, and none for a project that hides its source, which
+  sends no digest. It runs beside the batches because the GitHub Action's deadline leaves the follow-ups 30 minutes. The result is part of the digest,
+  after the run's counts, and never a bug: a test an intended change left behind fails as well as one that caught a
+  defect. The turn runs after the review, not as a tool the reviewers can ask, since the review usually ends before the
+  tests do. Reviewers are told the tests are the build's, so `notChecked` never says they were not run. The review of
+  uncommitted changes, the `review` goal and a commit whose build failed have no test run and get neither.
 - **The triage judges `RunArgs.reviewTriageBatch` (50) findings per turn, each batch in a fork of its own**, since a
   session gives one answer and one step's output ends at `reviewOutputLimit`: the one turn asked to judge the hundreds
   of findings of a commit that brought in generated code left findings without a verdict and excluded the commit.
@@ -1994,12 +2004,12 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   its prompt (`ANSWER FORMAT`), and overrides any format a task describes, so the coordinator's task prompts name paths and purpose, never an answer
   shape. It holds for a task that says it is not a review too, and the coordinator starts a subagent only to review an
   area: GLM-5.3 once started one with "Reply with the single word: done" after its reviewer had reported, and the
-  `done` it got back excluded a commit whose review was complete. `notChecked` holds up to three notes each on what a reviewer could not verify (an external artifact, a test it
-  could not run, a refused command), `[]` when it checked everything.
+  `done` it got back excluded a commit whose review was complete. `notChecked` holds up to three notes
+  each on what a reviewer could not verify (an external artifact, a refused command), `[]` when it checked everything.
 - The reviewers' `observations` and `notChecked` are collected from their own answers (`LocalReviewer.reviewerAnswers`,
   de-duplicated, capped by `RunArgs.reviewMaxObservations` / `reviewMaxNotChecked`), and `LocalReviewModels.toModel`
   writes a Markdown `reasoning` digest (the coordinator's areas, the
-  observations, **Not checked**, the triage) that the commit page shows. `notChecked` travels only in the digest.
+  observations, **Not checked**, the triage, the test run) that the commit page shows. `notChecked` travels only in the digest.
 - The agents run with the permissions of OpenCode's own built-in `explore` agent (`OpenCodeReviewConfig.EXPLORE_ALLOWED`,
   read from the 2.0.25 binary: deny all, then any shell command, the file tools, outside directories and fetching a web
   page), with `.env` reads denied instead of asked (an `ask`, and a call no rule matches, hangs a headless review),

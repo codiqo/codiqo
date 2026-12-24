@@ -17,6 +17,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.StopWatch;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
@@ -35,6 +36,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.api.review.ReviewLanguage;
+import io.codiqo.api.testing.FailedTest;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.util.JGit;
 import io.codiqo.util.ProgressStage;
@@ -101,21 +103,23 @@ public class LocalReviewer {
         this.agents = Objects.requireNonNull(agents);
     }
     public LocalReview review(Path directory, String commit) throws IOException {
-        return switch (reviewThenFollowUp(directory, commit, Optional.empty(), Optional.empty())) {
+        return switch (reviewThenFollowUp(directory, commit, Optional.empty(), Optional.empty(), Optional.empty())) {
             case ReviewVerdict.Succeeded succeeded -> succeeded.getOutcome().getReview();
             case ReviewVerdict.Failed failed -> throw new IOException(ReviewVerdict.REVIEW_FAILED + failed.getReason(), failed.getError());
         };
     }
     /**
-     * Reviews the commit, then labels the build's units and triages its findings once the build hands them over. Every
+     * Reviews the commit, then labels the build's units, triages its findings and finds the cause of its failed tests once
+     * the build hands them over. Every
      * failure is settled into the verdict where it happens, so nothing a review can fail with is thrown.
      */
-    public ReviewVerdict reviewThenFollowUp(Path directory, String commit, Optional<BuildSource<ReviewUnit>> units, Optional<BuildSource<StaticFinding>> findings) {
+    public ReviewVerdict reviewThenFollowUp(Path directory, String commit, Optional<BuildSource<ReviewUnit>> units, Optional<BuildSource<StaticFinding>> findings,
+            Optional<BuildSource<FailedTest>> failedTests) {
         try {
             ReviewTarget target = target(directory, commit);
             try (LlmRelay relay = LlmRelay.start(args, endpoint, log)) {
                 try {
-                    return runReview(target.getWorkTree(), target.getSha(), target.getNamingRules(), relay, new ReviewAnswers(args, navigation, agents::calledName, log), units, findings);
+                    return runReview(target.getWorkTree(), target.getSha(), target.getNamingRules(), relay, new ReviewAnswers(args, navigation, agents::calledName, log), units, findings, failedTests);
                 } catch (IOException | RuntimeException err) {
                     return ReviewVerdict.unexpected(err, relay.providerErrors());
                 }
@@ -158,7 +162,8 @@ public class LocalReviewer {
             LlmRelay relay,
             ReviewAnswers answers,
             Optional<BuildSource<ReviewUnit>> units,
-            Optional<BuildSource<StaticFinding>> findings) throws IOException {
+            Optional<BuildSource<StaticFinding>> findings,
+            Optional<BuildSource<FailedTest>> failedTests) throws IOException {
         StopWatch watch = StopWatch.createStarted();
         /** a reviewer's session exists only once the coordinator started it, so a review is taken from any session */
         answers.expectFromAnySession(new ReviewerAnswerKind());
@@ -169,7 +174,7 @@ public class LocalReviewer {
             List<String> forkIds = Lists.newArrayList();
             ReviewVerdict toReturn;
             try {
-                toReturn = review(sessions, answers, relay, sessionId, forkIds, sha, units, findings, watch);
+                toReturn = review(sessions, answers, relay, sessionId, forkIds, sha, units, findings, failedTests, watch);
             } catch (Throwable err) {
                 /**
                  * A failed review still leaves its trace, the record of what the agents did before it failed, an Error
@@ -212,13 +217,22 @@ public class LocalReviewer {
             String sha,
             Optional<BuildSource<ReviewUnit>> units,
             Optional<BuildSource<StaticFinding>> findings,
+            Optional<BuildSource<FailedTest>> failedTests,
             StopWatch watch) throws IOException {
         ReviewVerdict toReturn = coordinate(sessions, answers, relay, sessionId, sha, watch);
         if (toReturn instanceof ReviewVerdict.Succeeded reviewed && units.isPresent()) {
             toReturn = label(sessions, answers, relay, sessionId, forkIds, sha, reviewed.getOutcome(), awaitBuild(units.get(), "code units"));
         }
-        if (toReturn instanceof ReviewVerdict.Succeeded labelled && findings.isPresent()) {
-            toReturn = triage(sessions, answers, relay, sessionId, forkIds, labelled.getOutcome(), awaitBuild(findings.get(), "static-analysis findings"));
+        if (toReturn instanceof ReviewVerdict.Succeeded labelled) {
+            List<StaticFinding> found = List.of();
+            if (findings.isPresent()) {
+                found = awaitBuild(findings.get(), "static-analysis findings");
+            }
+            List<FailedTest> failed = List.of();
+            if (failedTests.isPresent()) {
+                failed = awaitBuild(failedTests.get(), "failed tests");
+            }
+            toReturn = triage(sessions, answers, relay, sessionId, forkIds, labelled.getOutcome(), found, failed);
         }
         if (toReturn instanceof ReviewVerdict.Succeeded) {
             toReturn = lateReviews(answers, relay, sessionId).orElse(toReturn);
@@ -273,7 +287,7 @@ public class LocalReviewer {
             stage.detail(progressDetail(review));
             stage.succeeded();
         }
-        return new ReviewVerdict.Succeeded(new ReviewOutcome(review, Optional.empty(), Optional.empty()));
+        return new ReviewVerdict.Succeeded(new ReviewOutcome(review, Optional.empty(), Optional.empty(), Optional.empty()));
     }
     private ReviewVerdict label(
             ReviewSessions sessions,
@@ -307,7 +321,7 @@ public class LocalReviewer {
             stage.detail(String.format("%d labels for %d units", labels.getLabels().size(), units.size()));
             stage.succeeded();
         }
-        return new ReviewVerdict.Succeeded(new ReviewOutcome(reviewed.getReview(), Optional.of(labels), reviewed.getTriage()));
+        return new ReviewVerdict.Succeeded(new ReviewOutcome(reviewed.getReview(), Optional.of(labels), reviewed.getTriage(), reviewed.getTestFailures()));
     }
     /**
      * Triages the findings {@link RunArgs#getReviewTriageBatch()} at a time, each batch in a fork of its own: a session
@@ -315,6 +329,13 @@ public class LocalReviewer {
      * batches run {@link RunArgs#getReviewTriageParallel()} at a time, so the provider's failures counted during one
      * batch's turn can be another's: a batch that lost its answer then counts as the provider's failure, which halts the
      * project instead of excluding the commit for good. A batch that fails fails the review.
+     *
+     * <p>
+     * The first round also asks why the build's tests failed, in one fork: the tests a commit breaks often share a cause,
+     * which a turn that sees them together finds once. The answer explains the test run on the commit page and is no bug
+     * of the commit, since a test left behind by an intended change fails as well as one that caught a defect. It runs
+     * beside the batches, not after them: the caller's deadline for the whole commit (the GitHub Action's) leaves the
+     * follow-ups a fixed margin after the review, and a run killed there halts the project.
      */
     private ReviewVerdict triage(
             ReviewSessions sessions,
@@ -323,18 +344,38 @@ public class LocalReviewer {
             String sessionId,
             List<String> forkIds,
             ReviewOutcome reviewed,
-            List<StaticFinding> findings) throws IOException {
-        if (CollectionUtils.isEmpty(findings)) {
+            List<StaticFinding> findings,
+            List<FailedTest> failedTests) throws IOException {
+        if (findings.isEmpty()) {
             log.info("no static-analysis findings on the commit's added lines; nothing to triage");
+        }
+        if (failedTests.isEmpty()) {
+            log.info("the build reported no failed test; nothing to explain");
+        }
+        if (BooleanUtils.and(new boolean[] { findings.isEmpty(), failedTests.isEmpty() })) {
             return new ReviewVerdict.Succeeded(reviewed);
         }
 
         FindingTriage triage = new FindingTriage();
         triage.setVerdicts(Lists.newArrayList());
         triage.setFindings(findings);
+        Optional<TestFailures> testFailures = Optional.empty();
+        List<List<List<StaticFinding>>> rounds = Lists.newArrayList(Lists.partition(Lists.partition(findings, args.getReviewTriageBatch()), args.getReviewTriageParallel()));
+        if (rounds.isEmpty()) {
+            rounds.add(List.of());
+        }
         try (ProgressStage stage = ProgressStage.start(args, "triage")) {
-            for (List<List<StaticFinding>> round : Lists.partition(Lists.partition(findings, args.getReviewTriageBatch()), args.getReviewTriageParallel())) {
+            for (List<List<StaticFinding>> round : rounds) {
                 List<Callable<Optional<ReviewVerdict>>> turns = Lists.newArrayList();
+                Optional<String> testsId = Optional.empty();
+                if (BooleanUtils.and(new boolean[] { testFailures.isEmpty(), CollectionUtils.isNotEmpty(failedTests) })) {
+                    String forkId = sessions.fork(sessionId);
+                    forkIds.add(forkId);
+                    testsId = Optional.of(forkId);
+                    log.info("finding the cause of %d failed tests in session %s, a fork of %s", failedTests.size(), forkId, sessionId);
+                    answers.expect(forkId, new TestFailuresAnswerKind(failedTests));
+                    turns.add(() -> ask(sessions, answers, relay, forkId, OpenCodeReviewConfig.testFailuresPrompt(args, failedTests), AnswerTool.TESTS));
+                }
                 List<String> roundIds = Lists.newArrayList();
                 for (List<StaticFinding> batch : round) {
                     String forkId = sessions.fork(sessionId);
@@ -355,11 +396,17 @@ public class LocalReviewer {
                     triage.getAnswers().add(answer.getAnswer());
                     triage.getUsages().add(answer.getUsage());
                 }
+                if (testsId.isPresent()) {
+                    ForkAnswer<TestFailures> answer = forkAnswer(sessions, answers, testsId.get(), TestFailures.class);
+                    answer.getParsed().setUsage(answer.getUsage());
+                    testFailures = Optional.of(answer.getParsed());
+                }
             }
-            stage.detail(String.format("%d verdicts on %d findings", triage.getVerdicts().size(), findings.size()));
+            stage.detail(String.format("%d verdicts on %d findings, %d failed tests", triage.getVerdicts().size(), findings.size(), failedTests.size()));
             stage.succeeded();
         }
-        return new ReviewVerdict.Succeeded(new ReviewOutcome(reviewed.getReview(), reviewed.getLabels(), Optional.of(triage)));
+        return new ReviewVerdict.Succeeded(new ReviewOutcome(
+                reviewed.getReview(), reviewed.getLabels(), Optional.of(triage).filter(done -> CollectionUtils.isNotEmpty(findings)), testFailures));
     }
     /**
      * Runs the turns at the same time, waits for all of them and settles them together ({@link ReviewSettlement#together}).
@@ -379,7 +426,7 @@ public class LocalReviewer {
             }
         } catch (InterruptedException err) {
             Thread.currentThread().interrupt();
-            InterruptedIOException toThrow = new InterruptedIOException("interrupted while the findings were triaged");
+            InterruptedIOException toThrow = new InterruptedIOException("interrupted while the findings were triaged and the failed tests explained");
             toThrow.initCause(err);
             throw toThrow;
         }
@@ -393,7 +440,7 @@ public class LocalReviewer {
                     .forEach(failed -> first.addSuppressed(failed.getError()));
             Throwables.throwIfInstanceOf(first, IOException.class);
             Throwables.throwIfUnchecked(first);
-            throw new IOException("a triage turn failed", first);
+            throw new IOException("a triage or test-failures turn failed", first);
         }
         return ReviewSettlement.together(failures);
     }
@@ -462,15 +509,16 @@ public class LocalReviewer {
     }
     /**
      * The longest a review can legitimately take, for a caller that waits for it: the startup, then the coordinator's
-     * review, the labelling and one triage turn per round of batches, every one a {@link ReviewSessions#awaitTurn}
+     * review, the labelling, one triage turn per round of batches, the first beside the failed tests' turn, every one a {@link ReviewSessions#awaitTurn}
      * bounded on its own by {@link RunArgs#getReviewTimeout()}. A caller that allowed only one review timeout failed the build while every turn
      * was still inside its own limit, for example a 28-minute review followed by a 6-minute triage.
      *
      * @param findings how many static-analysis findings the review is asked to triage
+     * @param failedTests how many failed tests the review is asked to explain
      */
-    public static Duration longestReview(RunArgs args, int findings) {
+    public static Duration longestReview(RunArgs args, int findings, int failedTests) {
         int triageRounds = Math.ceilDiv(Math.ceilDiv(findings, args.getReviewTriageBatch()), args.getReviewTriageParallel());
-        return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(2L + triageRounds));
+        return args.getReviewStartupTimeout().plus(args.getReviewTimeout().multipliedBy(2L + Math.max(triageRounds, Math.min(failedTests, 1))));
     }
     /**
      * The reviews with bugs submitted after the coordinator's answer, which the answer, the one carrier of the review's
@@ -527,18 +575,12 @@ public class LocalReviewer {
             return getRight();
         }
     }
-    public static final class ReviewOutcome extends ImmutableTriple<LocalReview, Optional<UnitLabels>, Optional<FindingTriage>> {
-        public ReviewOutcome(LocalReview review, Optional<UnitLabels> labels, Optional<FindingTriage> triage) {
-            super(review, labels, triage);
-        }
-        public LocalReview getReview() {
-            return getLeft();
-        }
-        public Optional<UnitLabels> getLabels() {
-            return getMiddle();
-        }
-        public Optional<FindingTriage> getTriage() {
-            return getRight();
-        }
+
+    @Value
+    public static class ReviewOutcome {
+        LocalReview review;
+        Optional<UnitLabels> labels;
+        Optional<FindingTriage> triage;
+        Optional<TestFailures> testFailures;
     }
 }

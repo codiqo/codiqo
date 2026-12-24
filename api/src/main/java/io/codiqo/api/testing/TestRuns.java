@@ -8,7 +8,9 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
@@ -20,10 +22,15 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.filefilter.FileFilterUtils;
 import org.apache.commons.io.filefilter.IOFileFilter;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.time.DateUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Joiner;
+import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.logging.Log;
@@ -33,10 +40,37 @@ import lombok.experimental.UtilityClass;
 @UtilityClass
 public class TestRuns {
     public static final int MAX_SKIPPED_TESTS = 100;
+    /**
+     * The failed tests named with their output, for the review to say why they failed. Each is asked about in one prompt
+     * and answered on its own, so the hundreds a broken fixture fails, which share one cause, must not all be listed.
+     */
+    public static final int MAX_FAILED_TESTS = 30;
+    /** the characters kept of a failure's output: its start, where the exception is, and its last causes (see {@link #shortened}) */
+    public static final int MAX_FAILURE_OUTPUT = 2_000;
+
+    /**
+     * The characters of a failure held from its end while its report is read, between one and two times this many, beside
+     * its first {@link #MAX_FAILURE_OUTPUT}: room for the deepest stack trace the JVM prints below a root cause, 1,024
+     * frames. A test that compares or dumps megabytes writes them all into its failure, which nothing else bounds.
+     */
+    @VisibleForTesting
+    public static final int MAX_FAILURE_TAIL = 256 * 1024;
 
     private static final String TEST_SUITE = "testsuite";
     private static final String TEST_CASE = "testcase";
     private static final String SKIPPED = "skipped";
+    /** what a test that failed holds; a rerun surefire made of it, or a flaky test's failed first run, is another element */
+    private static final Set<String> FAILED = Set.of("failure", "error");
+    private static final String OUTPUT_CUT = "\n[...]\n";
+    private static final String CAUSED_BY = "Caused by:";
+    private static final String NESTED_CAUSE = "\t" + CAUSED_BY;
+    /** the frames kept below a cause's own line, the innermost, which say where it was thrown */
+    private static final int CAUSE_FRAMES = 3;
+    /**
+     * A report's text arrives as either event: surefire writes a stack trace as CDATA, which Woodstox, on the class path
+     * of the Maven plugin, reports as an event of its own, for which {@code isCharacters()} is false.
+     */
+    private static final Set<Integer> TEXT = Set.of(XMLStreamConstants.CHARACTERS, XMLStreamConstants.CDATA);
     private static final IOFileFilter JUNIT_REPORTS = FileFilterUtils.and(
             FileFilterUtils.prefixFileFilter("TEST-"),
             FileFilterUtils.suffixFileFilter(FilenameUtils.EXTENSION_SEPARATOR_STR + "xml"));
@@ -60,8 +94,10 @@ public class TestRuns {
                 .failures(totals.failures)
                 .errors(totals.errors)
                 .skipped(totals.skipped)
+                .failedCases(totals.failedCases)
                 .testTime(Duration.ofMillis(Math.round(totals.seconds * DateUtils.MILLIS_PER_SECOND)))
                 .skippedTests(totals.skippedTests)
+                .failedTests(totals.failedTests)
                 .cutOff(TestRecords.cutOff(recordDirectories, log))
                 .build();
     }
@@ -106,6 +142,10 @@ public class TestRuns {
             XMLStreamReader xml = factory().createXMLStreamReader(in);
             int suiteDepth = 0;
             String testCase = null;
+            String failure = null;
+            /** a test's second failure, one of its clean-up, is left out */
+            boolean failed = false;
+            StringBuilder output = new StringBuilder();
             while (xml.hasNext()) {
                 int event = xml.next();
                 if (event == XMLStreamConstants.START_ELEMENT) {
@@ -118,15 +158,25 @@ public class TestRuns {
                         suiteDepth++;
                     } else if (TEST_CASE.equals(element)) {
                         testCase = xml.getAttributeValue(null, "classname") + "#" + xml.getAttributeValue(null, "name");
+                        failed = false;
                     } else if (SKIPPED.equals(element)) {
                         totals.skipped(testCase);
+                    } else if (BooleanUtils.and(new boolean[] { FAILED.contains(element), BooleanUtils.negate(failed) })) {
+                        failure = StringUtils.defaultString(xml.getAttributeValue(null, "message"));
+                        output.setLength(0);
                     }
+                } else if (BooleanUtils.and(new boolean[] { TEXT.contains(event), Objects.nonNull(failure) })) {
+                    append(output, text(xml));
                 } else if (event == XMLStreamConstants.END_ELEMENT) {
                     String element = xml.getLocalName();
                     if (TEST_SUITE.equals(element)) {
                         suiteDepth--;
                     } else if (TEST_CASE.equals(element)) {
                         testCase = null;
+                    } else if (BooleanUtils.and(new boolean[] { FAILED.contains(element), Objects.nonNull(failure) })) {
+                        totals.failed(testCase, StringUtils.defaultIfBlank(output.toString(), failure).strip());
+                        failure = null;
+                        failed = true;
                     }
                 }
             }
@@ -137,6 +187,83 @@ public class TestRuns {
             return Optional.empty();
         }
     }
+    /**
+     * Adds to a failure's output and drops its middle once it has grown past what {@link #shortened} can need of it. The
+     * last cause before the tail keeps its start, since a root cause with a message longer than the tail, or with as much
+     * suppressed below it, would otherwise be gone before {@link #shortened} looks for it; one that starts in the head
+     * moves the cut behind it instead. A suppressed exception's cause, which the JVM indents with a tab, is kept only
+     * when no other came before the tail, as {@link #shortened} shows one only in a trace that has no other.
+     */
+    @VisibleForTesting
+    public static void append(StringBuilder output, String text) {
+        output.append(text);
+        if (output.length() > 2 * MAX_FAILURE_TAIL) {
+            int tail = output.length() - MAX_FAILURE_TAIL;
+            int cause = output.lastIndexOf(StringUtils.LF + CAUSED_BY, tail);
+            if (cause < 0) {
+                cause = output.lastIndexOf(NESTED_CAUSE, tail);
+            }
+
+            int causeEnd = cause + MAX_FAILURE_OUTPUT / 2;
+            if (cause < MAX_FAILURE_OUTPUT) {
+                output.replace(Math.max(MAX_FAILURE_OUTPUT, causeEnd), tail, OUTPUT_CUT);
+            } else {
+                output.replace(MAX_FAILURE_OUTPUT, tail, OUTPUT_CUT + output.substring(cause, causeEnd) + OUTPUT_CUT);
+            }
+        }
+    }
+    /**
+     * The text of the event the parser is at. Woodstox reads it only here and wraps what is wrong with it, a CDATA
+     * section cut by a killed test JVM or a character XML does not allow, in an unchecked exception of its own. Left
+     * unchecked, it would pass the handling of an unreadable report and halt the project over one truncated file.
+     */
+    private static String text(XMLStreamReader xml) throws XMLStreamException {
+        try {
+            return xml.getText();
+        } catch (RuntimeException err) {
+            throw new XMLStreamException(err.getMessage(), err);
+        }
+    }
+    /**
+     * A failure's output within {@link #MAX_FAILURE_OUTPUT}: its start, and below it the causes the cut would lose, the
+     * last of them first in line for the room, since a wrapped exception's root cause is the one that explains it. A
+     * cut through the middle alone kept the root cause's last frames, the runner's, and lost the line that names it. A
+     * root cause too long for the room is cut to it rather than left out. The JVM indents the causes of a suppressed
+     * exception and prints one the root cause suppressed below the root cause, so an indented cause counts only in a
+     * trace that has no other: taken for the root, a long one left the real root cause out.
+     */
+    private static String shortened(String output) {
+        if (output.length() <= MAX_FAILURE_OUTPUT) {
+            return output;
+        }
+
+        int room = MAX_FAILURE_OUTPUT / 2;
+        List<String> lines = Splitter.on(CharUtils.LF).splitToList(output);
+        boolean nested = lines.stream().noneMatch(line -> line.startsWith(CAUSED_BY));
+        int start = output.length() + 1;
+        String causes = StringUtils.EMPTY;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            start -= lines.get(i).length() + 1;
+            if ((nested ? lines.get(i).strip() : lines.get(i)).startsWith(CAUSED_BY)) {
+                String cause = Joiner.on(StringUtils.LF).join(lines.subList(i, Math.min(lines.size(), i + 1 + CAUSE_FRAMES)));
+                boolean shownByTheStart = start + cause.length() <= MAX_FAILURE_OUTPUT - Math.max(causes.length(), OUTPUT_CUT.length());
+                if (BooleanUtils.and(new boolean[] { shownByTheStart, causes.isEmpty() })) {
+                    return output.substring(0, MAX_FAILURE_OUTPUT - OUTPUT_CUT.length()) + OUTPUT_CUT;
+                }
+                if (causes.isEmpty()) {
+                    cause = StringUtils.abbreviate(cause, room - OUTPUT_CUT.length());
+                }
+                if (BooleanUtils.or(new boolean[] { shownByTheStart, OUTPUT_CUT.length() + cause.length() + causes.length() > room })) {
+                    break;
+                }
+                causes = OUTPUT_CUT + cause + causes;
+            }
+        }
+        if (causes.isEmpty()) {
+            return StringUtils.abbreviateMiddle(output, OUTPUT_CUT, MAX_FAILURE_OUTPUT);
+        }
+        return output.substring(0, MAX_FAILURE_OUTPUT - causes.length()) + causes;
+    }
     /** reports are build output the analysed project controls, so they get no DTD and no external entities */
     private static XMLInputFactory factory() {
         XMLInputFactory toReturn = XMLInputFactory.newFactory();
@@ -146,10 +273,12 @@ public class TestRuns {
     }
     private static final class Totals {
         private final List<String> skippedTests = Lists.newArrayList();
+        private final List<FailedTest> failedTests = Lists.newArrayList();
         private int tests;
         private int failures;
         private int errors;
         private int skipped;
+        private int failedCases;
         private double seconds;
 
         private void add(XMLStreamReader suite) {
@@ -164,8 +293,17 @@ public class TestRuns {
             failures += other.failures;
             errors += other.errors;
             skipped += other.skipped;
+            failedCases += other.failedCases;
             seconds += other.seconds;
             other.skippedTests.forEach(this::skipped);
+            other.failedTests.stream().limit(MAX_FAILED_TESTS - failedTests.size()).forEach(failedTests::add);
+        }
+        /** surefire names a failed class set-up with no method */
+        private void failed(String testCase, String output) {
+            failedCases++;
+            if (StringUtils.isNotEmpty(testCase) && failedTests.size() < MAX_FAILED_TESTS) {
+                failedTests.add(new FailedTest(Strings.CS.removeEnd(testCase, "#"), shortened(output)));
+            }
         }
         private void skipped(String testCase) {
             if (StringUtils.isNotEmpty(testCase) && skippedTests.size() < MAX_SKIPPED_TESTS) {

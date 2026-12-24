@@ -141,7 +141,7 @@ public final class UncommittedRun {
     }
     private UncommittedOutcome judged(SubmissionContext ctx, Optional<LocalReviewRun> review) throws Exception {
         if (submit) {
-            if (review.isPresent() && review.get().attachTo(ctx) instanceof ReviewVerdict.Failed failed) {
+            if (review.isPresent() && review.get().attachTo(ctx, Optional.empty()) instanceof ReviewVerdict.Failed failed) {
                 return new UncommittedOutcome.ReviewFailed(failed);
             }
             AnalysisAcceptedModel accepted = server.submitUncommitted(ctx.getSubmissionModel());

@@ -1,6 +1,7 @@
 package io.codiqo.llm.review;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,6 +19,7 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.api.review.UnitName;
+import io.codiqo.api.testing.TestRun;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.BugModel;
 import io.codiqo.client.model.CodeUnitModel;
@@ -200,6 +202,48 @@ class LocalReviewModelsTest {
                 **Tool findings checked after the build**: 5 — 2 defects, 1 false positives, 1 harmless
                 - `NP_NULL_ON_SOME_PATH` at a/Service.java:7:\s
                 - `OS_OPEN_STREAM` at a/Service.java:19: read the code""", reasoning);
+    }
+    /**
+     * The build's tests close the digest: their counts, and why each failed one the review was asked about failed. The
+     * suites' totals count every attempt of a retried test, which the digest says, while the tests the review did not look
+     * into are counted by test case.
+     */
+    @Test
+    void theDigestSaysHowTheTestsEndedAndWhyTheyFailed() {
+        TestRun run = TestRun.builder().tests(40).failures(9).errors(1).failedCases(4).skipped(2).testTime(Duration.ZERO).build();
+        TestFailures failures = new TestFailures();
+        failures.setFailures(List.of(failure("a.LedgerTest#refunds", TestFailures.Cause.COMMIT, "refund() now rejects a zero amount"),
+                failure("a.StoreTest", TestFailures.Cause.OTHER, "no database answers on localhost:5432"),
+                failure("a.ClockTest#ticks", TestFailures.Cause.UNCLEAR, "the output names no line")));
+        failures.setUsage(new SessionUsage("ses_tests", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 10, 100, 2, 1));
+
+        LocalReviewModel model = LocalReviewModels.toModel(new LocalReviewer.ReviewOutcome(assessed(), Optional.empty(), Optional.empty(), Optional.of(failures)), Optional.of(run));
+
+        assertTrue(model.getReasoning().endsWith("""
+                **Tests run by the build**: 38 run, 10 failed, 2 skipped, counting every attempt of a retried test
+                - `a.LedgerTest#refunds` fails because of this commit: refund() now rejects a zero amount
+                - `a.StoreTest` fails for a reason outside this commit: no database answers on localhost:5432
+                - `a.ClockTest#ticks` fails for a reason the review could not tell: the output names no line
+                - and 1 more failed tests the review did not look into"""), model.getReasoning());
+        assertEquals(1, model.getSessions().size(), "the turn's usage is part of the review's cost");
+        assertTrue(model.getBugs().getBlocking().isEmpty() && model.getBugs().getMajor().isEmpty(), "a failed test explains the run and is no bug of the commit");
+    }
+    @Test
+    void theDigestOfAPassingRunHoldsItsCountsAlone() {
+        TestRun passing = TestRun.builder().tests(40).failures(0).errors(0).skipped(0).testTime(Duration.ZERO).build();
+        TestRun cut = passing.toBuilder().cutOff(Optional.of("a test JVM ended")).build();
+        LocalReviewer.ReviewOutcome reviewed = new LocalReviewer.ReviewOutcome(assessed(), Optional.empty(), Optional.empty(), Optional.empty());
+
+        assertTrue(LocalReviewModels.toModel(reviewed, Optional.of(passing)).getReasoning().endsWith("\n\n**Tests run by the build**: 40 run, 0 failed, 0 skipped"));
+        assertTrue(LocalReviewModels.toModel(reviewed, Optional.of(cut)).getReasoning().endsWith("0 skipped; the run was cut short, so some tests never finished"));
+        assertFalse(LocalReviewModels.toModel(reviewed, Optional.empty()).getReasoning().contains("Tests run"));
+    }
+    private static TestFailures.TestFailure failure(String test, TestFailures.Cause cause, String reason) {
+        TestFailures.TestFailure toReturn = new TestFailures.TestFailure();
+        toReturn.setTest(test);
+        toReturn.setCause(cause);
+        toReturn.setReason(reason);
+        return toReturn;
     }
     /** a review with nothing more than its areas digests to them alone; the triage's line follows when it ran */
     @Test
@@ -421,7 +465,7 @@ class LocalReviewModelsTest {
         triage.setUsages(List.of(new SessionUsage("ses_4", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 6, 700, 1, 0),
                 new SessionUsage("ses_5", OpenCodeReviewConfig.COORDINATOR, "coordinator-model", 8, 700, 1, 0)));
 
-        LocalReviewModel model = LocalReviewModels.toModel(review, Optional.of(labels), Optional.of(triage));
+        LocalReviewModel model = LocalReviewModels.toModel(new LocalReviewer.ReviewOutcome(review, Optional.of(labels), Optional.of(triage), Optional.empty()), Optional.empty());
 
         assertEquals(List.of(10L, 5L, 7L, 6L, 8L), model.getSessions().stream().map(LocalReviewSessionModel::getInputTokens).toList());
         assertEquals(List.of("coordinator-model", "reviewer-model", "coordinator-model", "coordinator-model", "coordinator-model"),
