@@ -301,6 +301,24 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    private static final String PRICE = """
+            package com.example;
+
+            public record Price(int cents, String label) {
+            }
+            """;
+    /** a class whose import and superclass come from a library the classpath does not have */
+    private static final String ADRIFT = """
+            package com.example;
+
+            import org.gone.StringUtils;
+
+            public class Adrift extends org.gone.Parent {
+                public int length() {
+                    return StringUtils.length("a");
+                }
+            }
+            """;
     /** one use of each of the library's declarations, a line each */
     private static final String SAFE = """
             package com.example;
@@ -427,6 +445,9 @@ class JdtCodeNavigationTest {
     private static final ReadWriteLock ASKING = new ReentrantReadWriteLock(true);
     /** the lines a definition's excerpt shows above the declaration */
     private static final int DEFINITION_CONTEXT = 3;
+    /** what a definition's refusal adds when no type has the name either */
+    private static final String NOT_BY_NAME = ". Looked for by its name, no type on the classpath of the file's module has it either;"
+            + " a member is found as `Type.member`";
 
     @TempDir
     static Path root;
@@ -457,6 +478,8 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Refill.java"), REFILL);
         Files.writeString(pkg.resolve("Receipt.java"), RECEIPT);
         Files.writeString(pkg.resolve("Account.java"), ACCOUNT);
+        Files.writeString(pkg.resolve("Price.java"), PRICE);
+        Files.writeString(pkg.resolve("Adrift.java"), ADRIFT);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -743,24 +766,25 @@ class JdtCodeNavigationTest {
     @Test
     void aQualifiedNameTheLineWritesOtherwiseIsRefusedWithItsForms() {
         String ask = ": ask about it as that line writes it";
+        String byName = ask + NOT_BY_NAME;
         assertEquals("`Prices.format` is not written on line 4 of " + SOURCES + "Prices.java, which has `format`" + ask,
-                assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Prices.java", 4, "Prices.format")).getMessage());
-        assertEquals("`this.value` is not written on line 10 of " + SOURCES + "Tally.java, which has `value`" + ask,
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Prices.java", 4, "Prices.format")).getMessage());
+        assertEquals("`this.value` is not written on line 10 of " + SOURCES + "Tally.java, which has `value`" + byName,
                 assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Tally.java", 10, "this.value")).getMessage());
-        assertEquals("`tally.label` is not written on line 21 of " + SOURCES + "Shelf.java, which has `subtally.label`" + ask,
+        assertEquals("`tally.label` is not written on line 21 of " + SOURCES + "Shelf.java, which has `subtally.label`" + byName,
                 assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 21, "tally.label")).getMessage());
         assertEquals("`Tally.label` is not written on line 8 of " + SOURCES + "Shelf.java, which has `subtally.label` and `tally.label`" + ask,
-                assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 8, "Tally.label")).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> navigation.callers(SOURCES + "Shelf.java", 8, "Tally.label")).getMessage());
     }
     /** a qualified name no line writes is refused with how to ask, and a line before the file's first is no line */
     @Test
     void aNameNoLineHasIsRefused() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 16, "nowhere.label"));
         assertEquals("`nowhere.label` is no name the compiler resolves in " + SOURCES + "Shelf.java; line 16 reads: public String ownLabel(Tally tally) {:"
-                + " no line writes it so; ask on a line that has the name, as that line writes it, or grep the repository for it", err.getMessage());
+                + " no line writes it so; ask on a line that has the name, as that line writes it, or grep the repository for it" + NOT_BY_NAME, err.getMessage());
 
         err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Shelf.java", 0, "nowhere"));
-        assertEquals("`nowhere` is no name the compiler resolves in " + SOURCES + "Shelf.java; it has 26 lines: grep the repository for it instead", err.getMessage());
+        assertEquals("`nowhere` is no name the compiler resolves in " + SOURCES + "Shelf.java; it has 26 lines: grep the repository for it instead" + NOT_BY_NAME, err.getMessage());
     }
     /**
      * a class without sources has no position jdt.ls could search a member's callers from, so the search starts from the
@@ -839,9 +863,117 @@ class JdtCodeNavigationTest {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions("../outside/Orders.java", 1, "Orders"));
         assertEquals("../outside/Orders.java is not a file of the repository", err.getMessage());
     }
+    /** an agent goes on from a library's class to one it names, which no file of the repository writes */
+    @Test
+    void aTypeTheFileDoesNotHoldIsFoundByItsName() throws Exception {
+        assertEquals(List.of("public class Vault<K extends Comparable<K>> {"), declaredByName("Vault"));
+        assertEquals(List.of("public static record Coin(int cents) {"), declaredByName("Coin"));
+        assertEquals(List.of("public static class Left {"), declaredByName("com.lib.Vault.Left"));
+        assertEquals(List.of("public static class Builder {"), declaredByName("Left.Builder"));
+        assertEquals(List.of("public @interface Mark {"), declaredByName("Vault.Mark"));
+
+        CodeAnswer own = navigation.definitions(SOURCES + "Orders.java", 4, "Tally");
+        assertTrue(own.isByName());
+        assertEquals(List.of(SOURCES + "Tally.java:5"), places(own.getPlaces()));
+
+        CodeReference jdk = navigation.definitions(SOURCES + "Orders.java", 4, "AbstractStringBuilder").getPlaces().getFirst();
+        assertTrue(jdk.getExcerpt().contains("class AbstractStringBuilder"), jdk.getExcerpt());
+    }
+    /** every overload is shown, since a name alone does not say which is meant, and only the named type's own members */
+    @Test
+    void aMemberTheFileDoesNotHoldIsFoundInTheTypeItNames() throws Exception {
+        assertEquals(List.of("public void put(String var1) {", "public void put(String var1, int var2) {", "public void put(K var1, List<String> var2) {"), declaredByName("Vault.put"));
+        assertEquals(List.of("public static final String NAME = \"vault\";"), declaredByName("com.lib.Vault.NAME"));
+        assertEquals(List.of("public Builder copy(Builder var1) {"), declaredByName("Right.Builder.copy"));
+
+        assertEquals(List.of(SOURCES + "Prices.java:4", SOURCES + "Prices.java:7"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Prices.format").getPlaces()));
+        assertEquals(List.of(SOURCES + "Tally.java:17"), places(navigation.definitions(SOURCES + "Shelf.java", 8, "Tally.label").getPlaces()));
+        assertTrue(navigation.definitions(SOURCES + "Orders.java", 4, "java.lang.CharSequence.charAt").getPlaces().getFirst().getExcerpt().contains("char charAt(int"));
+    }
+    /** a type's inherited member is shown where it is declared, so the agent need not walk up the types itself */
+    @Test
+    void anInheritedMemberIsFoundInTheTypeThatDeclaresIt() throws Exception {
+        assertEquals(List.of(SOURCES + "Account.java:11"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Joint.direct").getPlaces()));
+    }
+    /** HashSet names Set as well as extending AbstractSet, and only the class it inherits from has the method's code */
+    @Test
+    void aMemberInheritedFromBothIsFoundInTheSuperclass() throws Exception {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Orders.java", 4, "java.util.HashSet.containsAll").getPlaces();
+        assertEquals(1, found.size(), found.toString());
+        assertTrue(found.getFirst().getPlace().startsWith("java.util.AbstractCollection "), found.getFirst().getPlace());
+    }
+    @Test
+    void aRecordsComponentIsFoundInItsHeader() throws Exception {
+        assertEquals(List.of(SOURCES + "Price.java:3"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Price.cents").getPlaces()));
+    }
+    /** commons-lang3's StringUtils is on the classpath, but it is not the one the file imports */
+    @Test
+    void aNameFromALibraryTheClasspathLacksIsRefused() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "StringUtils.length"));
+        assertTrue(err.getMessage().contains("It may be declared in `org.gone.StringUtils`, which the classpath"), err.getMessage());
+
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Adrift.close"));
+        assertTrue(err.getMessage().contains("It may be declared in `org.gone.Parent`, which the classpath"), err.getMessage());
+    }
+    @Test
+    void aMemberTheNamedTypeDoesNotHaveIsRefused() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Vault.copy"));
+        assertTrue(err.getMessage().startsWith("`Vault.copy` is no name the compiler resolves in " + SOURCES + "Orders.java"), err.getMessage());
+        assertTrue(err.getMessage().endsWith(". Looked for by its name, `copy` is written neither in `com.lib.Vault` nor in a type it extends or implements:"
+                + " it does not exist there, or a tool such as Lombok or the compiler generates it"), err.getMessage());
+    }
+    /** what the compiler adds to a type is written nowhere, so the type itself is shown */
+    @Test
+    void aGeneratedMemberIsFoundAtItsType() throws Exception {
+        assertEquals(List.of("public static record Coin(int cents) {"), declaredByName("Coin.cents"));
+        assertEquals(List.of("public static enum Mode {"), declaredByName("Vault.Mode.values"));
+    }
+    /** a name dozens of types share would take the code of each to answer, so the agent chooses one of them */
+    @Test
+    void aNameManyTypesShareIsRefusedWithTheirFullNames() {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Builder"));
+        assertTrue(err.getMessage().endsWith(" fit that name: write out the full name of the type you mean"), err.getMessage());
+        assertTrue(err.getMessage().contains("`com.lib.Vault.Left.Builder`"), err.getMessage());
+    }
+    /** the file's own import decides which of the types of one name is meant, as it does for the compiler */
+    @Test
+    void aNameTheFileImportsIsTheImportedType() throws Exception {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Safe.java", 9, "List.removeIf").getPlaces();
+        assertEquals(1, found.size(), found.toString());
+        assertTrue(found.getFirst().getPlace().startsWith("java.util.Collection "), found.getFirst().getPlace());
+    }
+    /** java.search.scope is main for the analysis's sake, which must not hide test code from an agent */
+    @Test
+    void aTestTypeIsFoundByItsName() throws Exception {
+        assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:4"), places(navigation.definitions(TEST_SOURCES + "OrdersCheck.java", 5, "OrdersCheck.cancelsOneOrder").getPlaces()));
+        assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:3"), places(navigation.definitions(SOURCES + "Orders.java", 4, "OrdersCheck").getPlaces()));
+    }
+    /**
+     * A nested type has a class file of its own, while its library's source holds every type of the file: jdt.ls outlines
+     * the two differently, and either way the lines shown must be the nested type's own. Which of them it is depends on
+     * whether the library's source jar has been downloaded.
+     */
+    @Test
+    void aNestedTypeOfALibraryWithSourcesIsShownWhereItIsWritten() throws Exception {
+        assertTrue(shownLine("DurationFormatUtils.Token").contains("class Token"), shownLine("DurationFormatUtils.Token"));
+        assertTrue(shownLine("DurationFormatUtils.Token.getCount").contains("int getCount()"), shownLine("DurationFormatUtils.Token.getCount"));
+    }
+    private static String shownLine(String symbol) throws IOException {
+        List<CodeReference> found = navigation.definitions(SOURCES + "Orders.java", 4, symbol).getPlaces();
+        assertEquals(1, found.size(), found.toString());
+        return found.getFirst().getExcerpt().lines().filter(shown -> shown.startsWith(found.getFirst().getLine() + ": ")).findFirst().orElseThrow();
+    }
+    /** the line each declaration found by its name in the library is given at, as its excerpt shows it */
+    private static List<String> declaredByName(String symbol) throws IOException {
+        CodeAnswer found = navigation.definitions(SOURCES + "Orders.java", 4, symbol);
+        assertTrue(found.isByName());
+        return declaredInVault(found.getPlaces());
+    }
     /** the line each declaration of the library's symbol is given at, as its excerpt shows it */
     private static List<String> declaredInVault(int line, String symbol) throws IOException {
-        List<CodeReference> found = navigation.definitions(SOURCES + "Safe.java", line, symbol).getPlaces();
+        return declaredInVault(navigation.definitions(SOURCES + "Safe.java", line, symbol).getPlaces());
+    }
+    private static List<String> declaredInVault(List<CodeReference> found) {
         assertEquals(List.of("com.lib.Vault (vault-1.jar)"), found.stream().map(CodeReference::getPlace).distinct().toList());
         return found.stream()
                 .flatMap(place -> place.getExcerpt().lines().filter(shown -> shown.startsWith(place.getLine() + ": ")).map(shown -> StringUtils.substringAfter(shown, ": ").strip()))

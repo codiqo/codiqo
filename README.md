@@ -349,7 +349,9 @@ measured.
   tools: `codiqo_find_callers`,
   `codiqo_find_references`, `codiqo_find_implementations` and `codiqo_find_definition`. Each answers from the commit's
   resolved classpath, so overloads and calls through an interface are told apart, and a library class is read from the
-  version the build resolved instead of from a jar an agent unpacks. One server per commit serves the review and the
+  version the build resolved instead of from a jar an agent unpacks. `codiqo_find_definition` also finds a type, or a
+  type's member as `Type.member`, that the file does not name, so an agent can follow a library's class to the one it
+  extends. One server per commit serves the review and the
   analysis; while the analysis asks it its own questions, the agents wait, so a commit's callers never depend on what
   its review asked. A question the server cannot answer yet comes back with the reason, and the agent reads the files
   instead. The review of uncommitted changes and the `review` goal run without these tools.

@@ -11,7 +11,7 @@
     <artifactId>codiqo-jdtls-extension</artifactId>
     <packaging>jar</packaging>
     <name>Codiqo jdt.ls Extension</name>
-    <description>OSGi bundle loaded into the Eclipse JDT language server through its initializationOptions bundles: a delegate command that limits call hierarchy searches to the sources of the workspace's Java projects. Embedded in codiqo-lang-java, which extracts it next to the server it starts.</description>
+    <description>OSGi bundle loaded into the Eclipse JDT language server through its initializationOptions bundles: delegate commands that limit call hierarchy searches to the sources of the workspace's Java projects, wait for the workspace to be initialized, and find a declaration by its name. Embedded in codiqo-lang-java, which extracts it next to the server it starts.</description>
     <properties>
         <!-- loaded into the Eclipse JDT language server, whose JDK may be Java 21 for a server release before 1.62
              (LanguageServerJdk): a class file newer than that JDK fails to load there ("Unsupported class file major

@@ -60,6 +60,7 @@ import org.eclipse.lsp4j.services.TextDocumentService;
 import org.eclipse.lsp4j.services.WorkspaceService;
 
 import com.google.common.collect.Lists;
+import com.google.gson.Gson;
 import com.google.common.collect.Sets;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -89,6 +90,9 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String SOURCES_ONLY_CALLERS_COMMAND = "codiqo.callHierarchy.sourcesOnly";
     /** declared by codiqo-jdtls-extension's plugin.xml, as the command above */
     private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
+    /** the codiqo-jdtls-extension command that finds a type or a member by its name, as code in a file would see it */
+    private static final String DECLARATIONS_BY_NAME_COMMAND = "codiqo.declarations.byName";
+    private static final Gson GSON = new Gson();
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
     /**
      * How long into the import each of its thread dumps is taken. On some large Maven reactors the import went on for
@@ -467,6 +471,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             Validate.isTrue(BooleanUtils.isFalse(either.isRight()));
             return either.getLeft();
         });
+    }
+    @Override
+    public CompletableFuture<NamedDeclarations> declarationsNamed(String uri, String name) {
+        ExecuteCommandParams params = new ExecuteCommandParams(DECLARATIONS_BY_NAME_COMMAND, List.of(uri, name));
+        return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
     }
     /**
      * jdt.ls answers {@code java/classFileContents} with the class's source, whose jar it downloads when the local

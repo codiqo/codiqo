@@ -71,6 +71,18 @@ class LibraryOutlineTest {
 
         assertEquals(List.of(10), outline.linesOf("Vault$Coin", "cents() : int"));
     }
+    @Test
+    void aNameAloneTakesEveryOverloadOfItsTypeOnly() {
+        LibraryOutline outline = new LibraryOutline(List.of(
+                symbol("Vault", SymbolKind.Class, 0, 30,
+                        symbol("put(String)", SymbolKind.Method, 1, 2),
+                        symbol("putAll(List<String>)", SymbolKind.Method, 3, 4),
+                        symbol("put(String, int)", SymbolKind.Method, 5, 6)),
+                symbol("Left", SymbolKind.Class, 10, 18, symbol("put(String)", SymbolKind.Method, 11, 12))));
+
+        assertEquals(List.of(1, 5), outline.linesNamed("Vault", "put"));
+        assertEquals(List.of(0), outline.linesNamed("Vault", "values"), "a member the text does not write is declared by its type");
+    }
     /** jdt.ls lists nothing for a class it could not decompile */
     @Test
     void anEmptyOutlineDeclaresNothing() {

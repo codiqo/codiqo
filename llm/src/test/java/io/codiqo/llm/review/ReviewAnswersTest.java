@@ -302,6 +302,16 @@ class ReviewAnswersTest {
                 a/Orders.java:40 in cancel
                 40: refunds.refund(order);""", call("ses_reviewer", "find_callers", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"refund\"}").getText());
     }
+    /** the file asked about does not hold the symbol, so the answer names no line of it */
+    @Test
+    void aNavigationCallSaysWhenTheSymbolWasFoundByItsName() throws Exception {
+        navigating(new FakeNavigation(CodeAnswer.byName(List.of()).getLine(), List.of(new CodeReference("com.lib.AbstractJob (jobs-1.jar)", 12, "", "12: public abstract class AbstractJob {"))));
+
+        assertEquals("""
+                `AbstractJob` was not found as written at line 7 of a/Refunds.java, so it was looked for by its name on the classpath of that file's module: 1 declarations.
+                com.lib.AbstractJob (jobs-1.jar):12
+                12: public abstract class AbstractJob {""", call("ses_reviewer", "find_definition", "{\"path\":\"a/Refunds.java\",\"line\":7,\"symbol\":\"AbstractJob\"}").getText());
+    }
     @Test
     void aNavigationCallWithNothingFoundSaysSo() throws Exception {
         navigating(new FakeNavigation(List.of()));

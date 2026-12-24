@@ -60,6 +60,19 @@ public class LibraryOutline {
         }
         return toReturn;
     }
+    /**
+     * The lines, counted from 0, that declare the type's members of that name, every overload of a method; the type's own
+     * when the text declares none, as for a record's accessor
+     */
+    public List<Integer> linesNamed(String type, String member) {
+        List<Integer> toReturn = lines(types.get(type).stream()
+                .flatMap(declaring -> CollectionUtils.emptyIfNull(declaring.getChildren()).stream())
+                .filter(declared -> member.equals(StringUtils.substringBefore(declared.getName(), "("))));
+        if (toReturn.isEmpty()) {
+            return linesOf(type);
+        }
+        return toReturn;
+    }
     private static List<Integer> lines(Stream<DocumentSymbol> declarations) {
         return declarations.map(declared -> declared.getSelectionRange().getStart().getLine()).distinct().toList();
     }
