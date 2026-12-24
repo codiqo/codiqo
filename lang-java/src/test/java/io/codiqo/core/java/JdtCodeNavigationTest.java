@@ -436,6 +436,25 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    private static final String BASE = """
+            package com.other;
+
+            public class Base {
+                void hidden() {
+                }
+                protected void shown() {
+                }
+                public interface Named {
+                    void called();
+                }
+            }
+            """;
+    private static final String HEIR = """
+            package com.example;
+
+            public abstract class Heir extends com.other.Base implements com.other.Base.Named {
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
     private static final String TEST_SOURCES = "src/test/java/com/example/";
     /** long enough for a question the analysis's hold failed to stop to be answered */
@@ -480,6 +499,8 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Account.java"), ACCOUNT);
         Files.writeString(pkg.resolve("Price.java"), PRICE);
         Files.writeString(pkg.resolve("Adrift.java"), ADRIFT);
+        Files.writeString(pkg.resolve("Heir.java"), HEIR);
+        Files.writeString(Files.createDirectories(root.resolve("src/main/java/com/other")).resolve("Base.java"), BASE);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
@@ -895,6 +916,17 @@ class JdtCodeNavigationTest {
     void anInheritedMemberIsFoundInTheTypeThatDeclaresIt() throws Exception {
         assertEquals(List.of(SOURCES + "Account.java:11"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Joint.direct").getPlaces()));
     }
+    /** a member without an access modifier is not inherited in another package, but an interface's is public */
+    @Test
+    void aMemberOfAnotherPackageIsFoundOnlyWhenItIsInherited() throws Exception {
+        String base = "src/main/java/com/other/Base.java";
+        assertEquals(List.of(base + ":6"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Heir.shown").getPlaces()));
+        assertEquals(List.of(base + ":9"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Heir.called").getPlaces()));
+        assertEquals(List.of(base + ":4"), places(navigation.definitions(SOURCES + "Orders.java", 4, "Base.hidden").getPlaces()));
+
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Heir.hidden"));
+        assertTrue(err.getMessage().contains("`hidden` is neither written in `com.example.Heir` nor inherited from a type it extends or implements"), err.getMessage());
+    }
     /** HashSet names Set as well as extending AbstractSet, and only the class it inherits from has the method's code */
     @Test
     void aMemberInheritedFromBothIsFoundInTheSuperclass() throws Exception {
@@ -919,7 +951,7 @@ class JdtCodeNavigationTest {
     void aMemberTheNamedTypeDoesNotHaveIsRefused() {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Vault.copy"));
         assertTrue(err.getMessage().startsWith("`Vault.copy` is no name the compiler resolves in " + SOURCES + "Orders.java"), err.getMessage());
-        assertTrue(err.getMessage().endsWith(". Looked for by its name, `copy` is written neither in `com.lib.Vault` nor in a type it extends or implements:"
+        assertTrue(err.getMessage().endsWith(". Looked for by its name, `copy` is neither written in `com.lib.Vault` nor inherited from a type it extends or implements:"
                 + " it does not exist there, or a tool such as Lombok or the compiler generates it"), err.getMessage());
     }
     /** what the compiler adds to a type is written nowhere, so the type itself is shown */

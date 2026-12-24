@@ -336,7 +336,7 @@ public class JdtCodeNavigation implements CodeNavigation {
         if (found.isAmbiguous()) {
             return named(types) + " fit that name: write out the full name of the type you mean";
         }
-        return "Looked for by its name, `" + nameOf(name) + "` is written neither in " + named(types) + " nor in a type it extends or implements:"
+        return "Looked for by its name, `" + nameOf(name) + "` is neither written in " + named(types) + " nor inherited from a type it extends or implements:"
                 + " it does not exist there, or a tool such as Lombok or the compiler generates it";
     }
     private static String named(List<String> types) {

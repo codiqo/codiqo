@@ -176,7 +176,7 @@ public class DeclarationsByName implements IDelegateCommandHandler {
             for (IType declaring : inherited) {
                 if (toReturn.isEmpty()) {
                     for (IMember member : declared(declaring, name)) {
-                        if (!Flags.isPrivate(member.getFlags()) && !(member instanceof IMethod method && method.isConstructor())) {
+                        if (isInherited(member, type) && !(member instanceof IMethod method && method.isConstructor())) {
                             toReturn.add(member);
                         }
                     }
@@ -190,6 +190,17 @@ public class DeclarationsByName implements IDelegateCommandHandler {
             }
         }
         return toReturn;
+    }
+    /**
+     * Whether Java lets the type inherit the member of its supertype. A member without an access modifier stays in its
+     * package, except an interface's, which is public without saying so.
+     */
+    private static boolean isInherited(IMember member, IType type) throws JavaModelException {
+        IType declaring = member.getDeclaringType();
+        if (Flags.isPackageDefault(member.getFlags()) && !declaring.isInterface()) {
+            return declaring.getPackageFragment().getElementName().equals(type.getPackageFragment().getElementName());
+        }
+        return !Flags.isPrivate(member.getFlags());
     }
     /** the supertypes the type names that its hierarchy leaves out without a word, since they resolve to nothing */
     private static Set<String> missingSupertypes(IType type, ITypeHierarchy hierarchy) throws JavaModelException {

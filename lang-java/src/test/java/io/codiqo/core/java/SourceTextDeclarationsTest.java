@@ -233,7 +233,8 @@ class SourceTextDeclarationsTest {
         assertEquals(List.of(2), written.find("Answer", "code", Optional.of(2)).getLines());
         assertEquals(List.of(5), written.find("Answer", "-old_code", Optional.of(5)).getLines());
         assertEquals(List.of(6), written.find("Answer", "read", Optional.of(6)).getLines());
-        assertEquals(List.of(15), written.find("Answer", "told", Optional.of(15)).getLines());
+        assertEquals(List.of(14), written.find("Answer", "told", Optional.of(15)).getLines(), "the declaration, not the first line of its code");
+        assertEquals(List.of(14), written.find("Answer", "told", Optional.empty()).getLines());
         assertEquals(List.of(18), written.find("Answer", "of", Optional.of(18)).getLines());
         assertTrue(written.find("Answer", "of", Optional.of(18)).isExact());
 
@@ -243,6 +244,26 @@ class SourceTextDeclarationsTest {
 
         assertEquals(List.of(6), written.find("Answer", "read", Optional.of(16)).getLines().stream().limit(1).toList(), "a line of another file of that name");
         assertFalse(written.find("Answer", "gone", Optional.of(16)).isExact());
+
+        SourceTextDeclarations renamed = kotlin("""
+                @file:JvmName("Links")
+                package okay
+                class Link {
+                  /** once {@code JvmName("gone")} */
+                  @JvmName("uri") @Deprecated(message = "get()") fun toUri(): Uri {
+                    val uri = text
+                    return parse(uri)
+                  }
+                  val text: String
+                    @JvmName("plain") get() {
+                      return ""
+                    }
+                }
+                """);
+        assertEquals(List.of(4), renamed.find("Link", "uri", Optional.of(5)).getLines());
+        assertEquals(List.of(8), renamed.find("Link", "plain", Optional.of(10)).getLines());
+        assertFalse(renamed.find("Link", "gone", Optional.empty()).isExact());
+        assertFalse(renamed.find("Link", "Links", Optional.empty()).isExact());
 
         SourceTextDeclarations local = kotlin("""
                 package okay

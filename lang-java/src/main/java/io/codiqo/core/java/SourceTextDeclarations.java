@@ -4,8 +4,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -22,6 +23,8 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
+import com.google.common.collect.ArrayListMultimap;
+import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Queues;
 
@@ -64,8 +67,11 @@ public class SourceTextDeclarations {
     private static final String MEMBER_START = "(?:<[^\\n(){}=]*?>\\h*)?(?:[\\w.]+(?:<[^\\n(){}=]*?>)?\\??\\.)?`?";
     /** the name before a dot is the type a Kotlin function extends, not the function's */
     private static final String MEMBER_END = "`?(?![\\w$]|\\??\\.|<[^\\n(){}=]*>\\??\\.)";
-    /** the name a Kotlin declaration has for Java */
-    private static final Pattern JVM_NAME = Pattern.compile("JvmName\\(\\s*\"([^\"]+)\"");
+    /** the name a Kotlin declaration has for Java; the one of a file is the name of a class */
+    private static final Pattern JVM_NAME = Pattern.compile("(?<!file:)\\bJvmName\\(\\s*\"([^\"]+)\"");
+    /** what such a name is given to: the function or property that follows, or the property before its own accessor */
+    private static final Pattern NAMED = Pattern.compile(FUNCTION + "|" + VALUE + "|\\b(?<accessor>[gs]et)\\b\\h*\\(");
+    private static final Pattern ANY_VALUE = Pattern.compile(VALUE);
     private static final Pattern ANY_FUNCTION = Pattern.compile(FUNCTION);
     private static final Pattern ANY_DECLARATION = Pattern.compile(FUNCTION + "|" + VALUE + "|" + TYPE + "\\w");
     /** how Kotlin names the accessors of a property for Java, except the getter of {@code isOpen}, which keeps that name */
@@ -94,8 +100,8 @@ public class SourceTextDeclarations {
     private final int[] closing;
     /** for each closing bracket, its opening one */
     private final int[] opening;
-    /** the names Kotlin's {@code @JvmName} gives in this file */
-    private final Set<String> renamed;
+    /** the offsets of the declarations by the name Kotlin's {@code @JvmName} gives them for Java */
+    private final ListMultimap<String, Integer> renamed = ArrayListMultimap.create();
 
     public SourceTextDeclarations(String sourceFile, List<String> text) {
         String joined = Joiner.on(StringUtils.LF).join(text);
@@ -106,8 +112,10 @@ public class SourceTextDeclarations {
         enclosing = new int[code.length() + 1];
         closing = new int[code.length() + 1];
         opening = new int[code.length() + 1];
-        renamed = JVM_NAME.matcher(joined).results().map(match -> match.group(1)).collect(Collectors.toSet());
         matchBrackets();
+        JVM_NAME.matcher(joined).results()
+                .filter(match -> code.startsWith("JvmName", match.start()))
+                .forEach(match -> named(match.end()).ifPresent(at -> renamed.put(match.group(1), at)));
     }
     /**
      * Finds the type of that binary name without its package, {@code Book$Page}. A Scala class and its companion object
@@ -132,10 +140,9 @@ public class SourceTextDeclarations {
                 .orElseGet(() -> search(type, member));
     }
     /**
-     * The line that declares the method whose code starts at the line: a declaration of the name that encloses the code,
-     * or the code's own line when the file gives the name with {@code @JvmName}. The line is not taken for any other name.
-     * Compilers place what they generate or inherit at the class, and a multiplatform library can hold two files of the
-     * same name, whose lines differ.
+     * The line that declares the method whose code starts at the line: a declaration of the name that encloses the code.
+     * Without one the line says nothing. Compilers place what they generate or inherit at the class, and a multiplatform
+     * library can hold two files of the same name, whose lines differ.
      *
      * <p>
      * A declaration encloses the code when none that is indented as little or less stands between them, a type's included:
@@ -148,8 +155,18 @@ public class SourceTextDeclarations {
                 .filter(line -> IntStream.rangeClosed(line + 1, codeLine)
                         .filter(between -> ANY_DECLARATION.matcher(lines.get(between)).find())
                         .allMatch(between -> indentation(between) > indentation(line)))
-                .max(Comparator.<Integer>comparingInt(line -> ANY_FUNCTION.matcher(lines.get(line)).find() ? 1 : -indentation(line)).thenComparing(Comparator.naturalOrder()))
-                .or(() -> Optional.of(codeLine).filter(line -> renamed.contains(member)));
+                .max(Comparator.<Integer>comparingInt(line -> ANY_FUNCTION.matcher(lines.get(line)).find() ? 1 : -indentation(line)).thenComparing(Comparator.naturalOrder()));
+    }
+    /** the offset of the declaration that an annotation ending at the offset belongs to */
+    private Optional<Integer> named(int annotationEnd) {
+        Matcher next = NAMED.matcher(code);
+        if (next.find(annotationEnd)) {
+            if (Objects.isNull(next.group("accessor"))) {
+                return Optional.of(next.start());
+            }
+            return ANY_VALUE.matcher(code).region(0, annotationEnd).results().map(MatchResult::start).reduce((first, second) -> second);
+        }
+        return Optional.empty();
     }
     private Found search(String type, String member) {
         Types types = types(type);
@@ -170,7 +187,7 @@ public class SourceTextDeclarations {
         return new Found(find(type).getLines(), false);
     }
     private List<Integer> memberOffsets(String name) {
-        List<Integer> toReturn = Lists.newArrayList();
+        List<Integer> toReturn = Lists.newArrayList(renamed.get(name));
         if (BooleanUtils.negate(JAVA.equals(language))) {
             toReturn.addAll(offsets(Pattern.compile("(?:" + FUNCTION + "|" + VALUE + ")" + MEMBER_START + "(?<name>" + Pattern.quote(name) + ")" + MEMBER_END)));
             Matcher accessor = ACCESSOR.matcher(name);
