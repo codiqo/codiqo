@@ -548,8 +548,7 @@ class JdtCodeNavigationTest {
     }
     /**
      * A library's class has no file in the work tree: it is named by its class and the jar the build resolved, and its
-     * code comes from the language server, the source when a source jar sits in the local repository and the decompiled
-     * class otherwise, which both name the method.
+     * code comes from the language server, which decompiles the class.
      */
     @Test
     void aLibraryMethodsDefinitionComesWithItsCode() throws Exception {
@@ -559,7 +558,7 @@ class JdtCodeNavigationTest {
         assertTrue(declared.getFirst().getExcerpt().contains("leftPad("), declared.getFirst().getExcerpt());
     }
     /**
-     * jdt.ls decompiles a class without a source jar and points every definition in it at the first line, so the member is
+     * jdt.ls decompiles a library's class and points every definition in it at the first line, so the member is
      * placed by its signature: one overload of three, a parameter of a type variable or a nested type, and a method two
      * nested types of one name both declare
      */
@@ -981,12 +980,11 @@ class JdtCodeNavigationTest {
         assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:3"), places(navigation.definitions(SOURCES + "Orders.java", 4, "OrdersCheck").getPlaces()));
     }
     /**
-     * A nested type has a class file of its own, while its library's source holds every type of the file: jdt.ls outlines
-     * the two differently, and either way the lines shown must be the nested type's own. Which of them it is depends on
-     * whether the library's source jar has been downloaded.
+     * a nested type has a class file of its own, but is decompiled with the class around it, and the lines shown must be
+     * the nested type's own
      */
     @Test
-    void aNestedTypeOfALibraryWithSourcesIsShownWhereItIsWritten() throws Exception {
+    void aNestedTypeOfALibraryIsShownWhereItIsWritten() throws Exception {
         assertTrue(shownLine("DurationFormatUtils.Token").contains("class Token"), shownLine("DurationFormatUtils.Token"));
         assertTrue(shownLine("DurationFormatUtils.Token.getCount").contains("int getCount()"), shownLine("DurationFormatUtils.Token.getCount"));
     }

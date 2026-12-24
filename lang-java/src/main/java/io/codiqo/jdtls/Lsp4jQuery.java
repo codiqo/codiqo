@@ -26,8 +26,6 @@ public interface Lsp4jQuery {
     CompletableFuture<List<CallHierarchyOutgoingCall>> callHierarchyOutgoingCalls(CallHierarchyItem item);
     /** what the name, a type's or {@code Type.member}, declares for code in the file, which need not write it; null for a file no project holds */
     CompletableFuture<NamedDeclarations> declarationsNamed(String uri, String name);
-    /** the declaration of the name at the place when its source is not Java, such as Scala or Kotlin; no declarations for any other name */
-    CompletableFuture<NamedDeclarations> nonJavaDeclarations(Location location);
     /** the source of a class the build reads from a library, named by the {@code jdt://contents/...} URI a query returned */
     CompletableFuture<String> classFileContents(String uri);
 }

@@ -8,7 +8,7 @@ import com.google.common.collect.Lists;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-/** What codiqo-jdtls-extension's DeclarationsByName and NonJavaDeclarations commands answer, read from its JSON. */
+/** What codiqo-jdtls-extension's DeclarationsByName command answers, read from its JSON. */
 @Data
 @NoArgsConstructor
 public class NamedDeclarations {
@@ -27,23 +27,13 @@ public class NamedDeclarations {
         private String uri;
         private int line;
         private String member;
-        /** the name of the source file, given only when it is not Java: then only its text can say where it declares anything */
-        private String nonJavaSource;
-        /** the line of that file, counted from 0, where the compiler placed the start of a method's code */
-        private Integer codeLine;
 
         /** absent when a type is declared */
         public Optional<String> getMember() {
             return Optional.ofNullable(member);
         }
-        public Optional<String> getNonJavaSource() {
-            return Optional.ofNullable(nonJavaSource);
-        }
-        public Optional<Integer> getCodeLine() {
-            return Optional.ofNullable(codeLine);
-        }
-        /** whether the server knows the line, which it does only for a class with Java source */
-        public boolean hasLine() {
+        /** whether the class has sources, without which the server gives no line */
+        public boolean hasSource() {
             return line >= 0;
         }
     }

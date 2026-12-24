@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -41,31 +40,16 @@ import org.eclipse.jdt.ls.core.internal.JDTUtils;
  * types a type extends, where a member it inherits is found.
  */
 public class DeclarationsByName implements IDelegateCommandHandler {
-    /**
-     * The line of a declaration the Java model cannot place. Its class either has no source, and only the server's
-     * decompiler writes a text for it, or was compiled from a source that is not Java (see {@link NonJavaDeclarations}).
-     */
-    public static final int NO_LINE = -1;
     /** a type of the name is answered with its place only while so few share it; more are answered by their names alone */
     private static final int MAX_TYPES = 5;
+    /** the line of a declaration in a class without sources, whose text only the server's decompiler writes */
+    private static final int NO_SOURCE = -1;
 
     /**
-     * The arguments are the file's URI and the name. The answer is null for a file no project holds. Otherwise it has:
-     * <ul>
-     * <li>{@code types}: the full names of the types the name or its qualifier stands for;</li>
-     * <li>{@code ambiguous}: whether those are too many to show;</li>
-     * <li>{@code missing}: the types that are not on the classpath and so could not be looked at;</li>
-     * <li>{@code declarations}: what was found.</li>
-     * </ul>
-     *
-     * Each declaration has:
-     * <ul>
-     * <li>{@code uri}: the file or the class that holds it;</li>
-     * <li>{@code line}: counted from 0, or {@link #NO_LINE};</li>
-     * <li>{@code nonJavaSource}: the name of the source file, only when that file is not Java;</li>
-     * <li>{@code codeLine}: the line where the compiler placed the start of a method's code, only for such a source;</li>
-     * <li>{@code member}: the member's name, only when it is not a type.</li>
-     * </ul>
+     * The arguments are the file's URI and the name. Answers {@code types}, the full names of the types the name or its
+     * qualifier stands for, {@code ambiguous}, whether those are too many to show, {@code
+     * missing}, the types that are not on the classpath and so could not be looked at, and {@code declarations}, each with its {@code uri}, its {@code line} counted from 0 or
+     * {@link #NO_SOURCE}, and the {@code member}'s name, left out for a type; null for a file no project holds.
      */
     @Override
     public Object executeCommand(String commandId, List<Object> arguments, IProgressMonitor monitor) throws Exception {
@@ -248,13 +232,8 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         return toReturn;
     }
     private static Map<String, Object> declaration(IMember member) throws JavaModelException {
-        Optional<String> nonJavaSource = NonJavaDeclarations.nonJavaSource(member);
-        if (nonJavaSource.isPresent()) {
-            return NonJavaDeclarations.declaration(member, nonJavaSource.get());
-        }
-
         String uri = JDTUtils.toUri(member.getTypeRoot());
-        int line = NO_LINE;
+        int line = NO_SOURCE;
         String source = member.getTypeRoot().getSource();
         if (Objects.nonNull(source)) {
             ISourceRange written = member.getNameRange();

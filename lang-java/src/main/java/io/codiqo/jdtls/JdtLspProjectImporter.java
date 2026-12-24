@@ -46,7 +46,6 @@ import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
-import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
 import org.eclipse.lsp4j.SemanticTokens;
@@ -93,8 +92,8 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     /** the codiqo-jdtls-extension command that finds a type or a member by its name, as code in a file would see it */
     private static final String DECLARATIONS_BY_NAME_COMMAND = "codiqo.declarations.byName";
-    /** the codiqo-jdtls-extension command that resolves the name at a position when its source is not Java */
-    private static final String NON_JAVA_DECLARATIONS_COMMAND = "codiqo.declarations.nonJava";
+    /** the codiqo-jdtls-extension command that takes the source jars off the libraries */
+    private static final String DETACH_LIBRARY_SOURCES_COMMAND = "codiqo.librarySources.detach";
     private static final Gson GSON = new Gson();
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
     /**
@@ -144,6 +143,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             try {
                 importWorkTree();
                 detachShadowingProjects(modules);
+                detachLibrarySources();
                 limitCallerSearchesToSources();
                 return;
             } catch (Throwable err) {
@@ -180,6 +180,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                             throw named(err, "jdt.ls did not report the work tree imported within " + args.getImportTimeout());
                         }
                         awaitWorkspaceInitialization();
+                        detachLibrarySources();
                         limitCallerSearchesToSources();
                     } finally {
                         /**
@@ -314,6 +315,16 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
             return;
         }
         throw new TimeoutException("jdt.ls did not finish initializing the imported workspace within " + args.getImportTimeout());
+    }
+    /**
+     * Has the server decompile every library class, since it reads a source jar's Scala or Kotlin as Java and fails on it
+     * (see codiqo-jdtls-extension's LibrarySources). Sent once the workspace is initialized, because the import is what
+     * attaches the source jars, and again once the shadowing projects are gone, because m2e then configures the modules
+     * below them again and attaches the jars a second time.
+     */
+    private void detachLibrarySources() throws Exception {
+        Number libraries = (Number) executeCommand(DETACH_LIBRARY_SOURCES_COMMAND, List.of(), args.getImportTimeout());
+        log.info("took the source archives off %d classpath entries", libraries.intValue());
     }
     /**
      * Restricts the server's call hierarchy searches to the workspace's own source folders (SourcesOnlyCallerSearch in
@@ -478,12 +489,6 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     @Override
     public CompletableFuture<NamedDeclarations> declarationsNamed(String uri, String name) {
         ExecuteCommandParams params = new ExecuteCommandParams(DECLARATIONS_BY_NAME_COMMAND, List.of(uri, name));
-        return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
-    }
-    @Override
-    public CompletableFuture<NamedDeclarations> nonJavaDeclarations(Location location) {
-        Position at = location.getRange().getStart();
-        ExecuteCommandParams params = new ExecuteCommandParams(NON_JAVA_DECLARATIONS_COMMAND, List.of(location.getUri(), at.getLine(), at.getCharacter()));
         return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
     }
     /**

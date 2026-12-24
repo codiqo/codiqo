@@ -40,8 +40,8 @@ public enum NavigationTool {
             + " are listed, then how many were left out.", CodeNavigation::implementations,
             "implementations", "nothing implements or overrides it"),
     DEFINITION("find_definition", "Shows where the symbol named `symbol` on line `line` of `path` is declared, with the code around the declaration."
-            + " For a library's class it shows that class's code at the version the build uses (decompiled when the library has no source"
-            + " jar), so there is no need to look for jars. A symbol `path` does not have is looked for by its name on the classpath of that file's"
+            + " For a library's class it shows that class's code at the version the build uses (decompiled to Java from its class"
+            + " file, so without comments), so there is no need to look for jars. A symbol `path` does not have is looked for by its name on the classpath of that file's"
             + " module, its libraries and test code included: a type as `Type` or by its full name, a member as `Type.member`,"
             + " inherited when the type itself declares none of that name,"
             + " such as the class a library's class extends or another of its methods; `path` is then any source file of the module that uses it.", CodeNavigation::definitions, "declarations", "the compiler's model has no declaration for it");
@@ -99,9 +99,6 @@ public enum NavigationTool {
         for (CodeReference place : places.subList(0, Math.min(places.size(), MAX_LISTED))) {
             String member = Optional.ofNullable(place.getMember()).filter(StringUtils::isNotBlank).map(name -> " in " + name).orElse(StringUtils.EMPTY);
             toReturn.add(place.getPlace() + ":" + place.getLine() + member);
-            if (StringUtils.isNotEmpty(place.getNote())) {
-                toReturn.add("Note: " + place.getNote() + ".");
-            }
             toReturn.add(place.getExcerpt());
         }
         if (places.size() > MAX_LISTED) {

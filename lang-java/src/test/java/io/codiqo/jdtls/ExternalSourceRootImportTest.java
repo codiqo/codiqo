@@ -2,6 +2,7 @@ package io.codiqo.jdtls;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.lang.reflect.InvocationHandler;
@@ -12,11 +13,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 
+import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
@@ -36,6 +39,8 @@ import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.review.CodeReference;
+import io.codiqo.core.java.JdtCodeNavigation;
 import io.codiqo.util.Fetch;
 
 /**
@@ -67,6 +72,7 @@ class ExternalSourceRootImportTest {
     private static final int HELPER_NAME_START = 22;
     private static final int HELPER_NAME_END = 28;
     private static final int HELPER_LAST_LINE = 5;
+    private static final int SECONDS_FOR_A_REFRESH = 4;
 
     @TempDir
     Path root;
@@ -75,6 +81,32 @@ class ExternalSourceRootImportTest {
     void mavenModuleDeclaringSourcesOutsideItsDirectoryResolvesCallersWithoutRebuildingTheClasses() throws Exception {
         writeMavenBuild();
         importAndVerify(BuildTool.MAVEN, root.resolve("main/target/classes"));
+    }
+    /**
+     * m2e configures the module again a second after the aggregator's project was deleted, and then attached the source
+     * jars once more, so the library is asked about only when that would be over. A local repository without the source
+     * jar of commons-lang3 cannot show it.
+     */
+    @Test
+    void mavenModuleDeclaringSourcesOutsideItsDirectoryHasItsLibrariesDecompiled() throws Exception {
+        writeMavenBuild();
+        writeSources();
+
+        RunArgs args = new RunArgs();
+        args.setBuildTool(BuildTool.MAVEN);
+        args.setJavaHome(new File(System.getProperty("java.home")));
+
+        try (Git git = Git.init().setDirectory(root.toFile()).call();
+                Fetch fetch = new Fetch(args);
+                JdtLspProjectImporter importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch)) {
+            args.setGit(git.getRepository());
+            importer.load(ModuleSet.of(module(root.resolve("main"), root.resolve("src"), root.resolve("main/target/classes"))));
+            TimeUnit.SECONDS.sleep(SECONDS_FOR_A_REFRESH);
+
+            JdtCodeNavigation navigation = new JdtCodeNavigation(importer, root, args.getLspQueryTimeout(), new ReentrantLock());
+            CodeReference declared = navigation.definitions("src/com/example/Caller.java", 1, "org.apache.commons.lang3.StringUtils.isBlank").getPlaces().getFirst();
+            assertTrue(declared.getExcerpt().contains(declared.getLine() + ":    public static boolean isBlank(CharSequence cs) {"), declared.getExcerpt());
+        }
     }
     @Test
     void gradleProjectDeclaringSourcesOutsideItsDirectoryResolvesCallersWithoutRebuildingTheClasses() throws Exception {
@@ -132,11 +164,18 @@ class ExternalSourceRootImportTest {
                         <version>1</version>
                     </parent>
                     <artifactId>lib</artifactId>
+                    <dependencies>
+                        <dependency>
+                            <groupId>org.apache.commons</groupId>
+                            <artifactId>commons-lang3</artifactId>
+                            <version>%s</version>
+                        </dependency>
+                    </dependencies>
                     <build>
                         <sourceDirectory>../src</sourceDirectory>
                     </build>
                 </project>
-                """);
+                """.formatted(Path.of(StringUtils.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getParent().getFileName()));
     }
     /**
      * the wrapper names the distribution so Buildship uses it rather than one it picks itself; no wrapper jar is
