@@ -30,10 +30,10 @@ public class OpenAIClientWrapper {
 
         try (StreamResponse<ChatCompletionChunk> stream = client.chat().completions().createStreaming(params)) {
             stream.stream().forEach(chunk -> {
-                if (CollectionUtils.isNotEmpty(chunk.choices())) {
-                    ChatCompletionChunk.Choice choice = chunk.choices().iterator().next();
+                if (CollectionUtils.isNotEmpty(chunk.choicesOrThrow())) {
+                    ChatCompletionChunk.Choice choice = chunk.choicesOrThrow().iterator().next();
                     choice.finishReason().ifPresent(reason -> result.setFinishReason(reason.toString()));
-                    ChatCompletionChunk.Choice.Delta delta = choice.delta();
+                    ChatCompletionChunk.Choice.Delta delta = choice.deltaOrThrow();
 
                     delta.content().ifPresent(content -> {
                         result.appendContent(content);
@@ -42,7 +42,7 @@ public class OpenAIClientWrapper {
 
                     delta.toolCalls().ifPresent(toolCalls -> {
                         for (ChatCompletionChunk.Choice.Delta.ToolCall tc : toolCalls) {
-                            AccumulatedToolCall accumulated = toolCallMap.computeIfAbsent(tc.index(), idx -> new AccumulatedToolCall((int) (long) idx));
+                            AccumulatedToolCall accumulated = toolCallMap.computeIfAbsent(tc.indexOrThrow(), idx -> new AccumulatedToolCall((int) (long) idx));
                             tc.id().ifPresent(accumulated::setId);
                             tc.function().ifPresent(fn -> {
                                 fn.name().ifPresent(accumulated::setName);
@@ -53,10 +53,10 @@ public class OpenAIClientWrapper {
                 }
 
                 chunk.usage().ifPresent(usage -> {
-                    result.setPromptTokens((int) usage.promptTokens());
+                    result.setPromptTokens((int) usage.promptTokensOrThrow());
                     usage.promptTokensDetails().flatMap(CompletionUsage.PromptTokensDetails::cachedTokens).ifPresent(cached -> result.setCachedPromptTokens((int) (long) cached));
-                    result.setCompletionTokens((int) usage.completionTokens());
-                    result.setTotalTokens((int) usage.totalTokens());
+                    result.setCompletionTokens((int) usage.completionTokensOrThrow());
+                    result.setTotalTokens((int) usage.totalTokensOrThrow());
                 });
             });
         }

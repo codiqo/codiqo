@@ -39,8 +39,7 @@ import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
 import org.apache.maven.plugin.descriptor.PluginDescriptor;
 import org.apache.maven.project.MavenProject;
-import org.apache.maven.surefire.shared.utils.cli.CommandLineException;
-import org.apache.maven.surefire.shared.utils.cli.CommandLineUtils;
+import org.apache.maven.surefire.extensions.util.Commandline;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -1226,14 +1225,14 @@ class JacocoAgentInjectorTest {
     /**
      * the arguments a test JVM gets for an argLine's text: Maven's parameter evaluator reads the text when the test mojo
      * runs, and surefire 3 makes each whitespace character of the result a space (its stripWhitespace) and splits it
-     * with the translateCommandline of the maven-shared-utils it shades, the copy this calls; empty where surefire
-     * refuses it with a quote never closed
+     * with the translateCommandline of surefire-extensions-api (since 3.7.0, before that the maven-shared-utils copy it
+     * shaded), the method this calls; empty where surefire refuses it with a quote never closed
      */
     private static Optional<List<String>> testJvmArguments(MavenProject project, String argLine) {
         String evaluated = StringUtils.defaultString(evaluated(project, argLine)).replaceAll("\\s", StringUtils.SPACE);
         try {
-            return Optional.of(List.of(CommandLineUtils.translateCommandline(evaluated)));
-        } catch (CommandLineException err) {
+            return Optional.of(List.of(Commandline.translateCommandline(evaluated)));
+        } catch (IllegalArgumentException err) {
             return Optional.empty();
         }
     }
