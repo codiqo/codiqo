@@ -211,12 +211,16 @@ public class MavenProjects {
                 BooleanUtils.negate(Maven.POM_FILE.equals(pom.getFileName().toString())),
                 codePomsByDirectory.get(pom.getParent()).stream().anyMatch(not(pom::equals)) });
     }
+    /**
+     * Deletes the source jars of the excluded groups and tells whether there were any. The caller then drops the shared
+     * index with {@link #invalidateSharedIndex}, unless a language server is already running on it.
+     */
     @SuppressWarnings("deprecation")
-    public void purgeNonJavaSourceJars(Log log, MavenSession mavenSession, File localRepository, String jdtSourceExclusions, RunArgs args, Collection<MavenProject> projects) throws IOException {
+    public boolean purgeNonJavaSourceJars(Log log, MavenSession mavenSession, File localRepository, String jdtSourceExclusions, Collection<MavenProject> projects) {
+        AtomicInteger purged = new AtomicInteger();
         List<String> exclusions = Splitter.on(',').trimResults().omitEmptyStrings().splitToList(StringUtils.defaultString(jdtSourceExclusions));
         if (CollectionUtils.isNotEmpty(exclusions)) {
             LocalRepositoryManager localRepoManager = mavenSession.getRepositorySession().getLocalRepositoryManager();
-            AtomicInteger purged = new AtomicInteger();
 
             for (MavenProject prj : projects) {
                 prj.getArtifacts().forEach(artifact -> {
@@ -251,13 +255,19 @@ public class MavenProjects {
 
             if (purged.get() > 0) {
                 log.info("purged " + purged.get() + " non-Java source JARs from local repository");
-
-                File sharedIndex = RunArgs.JDT_SHARED_INDEX.resolve(args.effectiveJdtlsVersion()).toFile();
-                if (sharedIndex.exists()) {
-                    FileUtils.deleteDirectory(sharedIndex);
-                    log.info("invalidated JDT shared index cache: " + sharedIndex.getAbsolutePath());
-                }
             }
+        }
+        return purged.get() > 0;
+    }
+    /**
+     * Only for a run whose language server has not started: a running one searches this index, and with it gone it finds
+     * no library class by its simple name any more, so it told the reviewers that classes on the classpath do not exist.
+     */
+    public void invalidateSharedIndex(Log log, RunArgs args) throws IOException {
+        File sharedIndex = RunArgs.JDT_SHARED_INDEX.resolve(args.effectiveJdtlsVersion()).toFile();
+        if (sharedIndex.exists()) {
+            FileUtils.deleteDirectory(sharedIndex);
+            log.info("invalidated JDT shared index cache: " + sharedIndex.getAbsolutePath());
         }
     }
     public boolean isCode(MavenProject project) {

@@ -74,11 +74,7 @@ class SourceJarPurgeTest {
         MavenProject project = new MavenProject();
         project.setArtifacts(Set.of(new DefaultArtifact("org.scala-lang", "scala-library", "2.13.16", Artifact.SCOPE_COMPILE, "jar", null, new DefaultArtifactHandler("jar"))));
 
-        /** a purge drops the JDT shared index of the version it names: a version of its own keeps this machine's index */
-        RunArgs args = mock(RunArgs.class);
-        when(args.effectiveJdtlsVersion()).thenReturn("source-jar-purge-test-" + UUID.randomUUID());
-
-        MavenProjects.purgeNonJavaSourceJars(new SystemStreamLog(), session, privateRepository.toFile(), "org.scala-lang", args, List.of(project));
+        assertTrue(MavenProjects.purgeNonJavaSourceJars(new SystemStreamLog(), session, privateRepository.toFile(), "org.scala-lang", List.of(project)));
 
         assertFalse(Files.exists(inPrivate), "the source jar the language server would read is gone");
         assertTrue(Files.exists(inSession), "the session's repository, which the language server does not read, is left alone");
@@ -114,29 +110,45 @@ class SourceJarPurgeTest {
             maven.requests.stream().findFirst().map(request -> request.getLocalRepositoryDirectory(null)).ifPresent(FileUtils::deleteQuietly);
         }
     }
+    /**
+     * The analysis readies the work tree a second time while the server runs and the review asks it, and a source jar can
+     * have been downloaded since the first. The shared index is what the running server finds library classes in.
+     */
+    @Test
+    void aSourceJarThatArrivesAfterTheImportLeavesTheRunningServersIndex() throws Exception {
+        RunArgs args = args(false);
+        Path sharedIndex = args.sharedIndexDir();
+
+        try {
+            Path downloadedAgain = readiedTwice(args);
+            assertFalse(Files.exists(downloadedAgain), "a source jar the test run downloaded is gone before the server loads again");
+            assertTrue(Files.exists(sharedIndex), "the index the running server searches is still there");
+        } finally {
+            FileUtils.deleteQuietly(sharedIndex.toFile());
+        }
+    }
+    private Path readiedTwice(RunArgs args) throws Exception {
+        Path sessionRepository = tempDir.resolve("session");
+        MavenSession session = session(sessionRepository);
+        try (MavenFork fork = fork(session, new ScriptedMaven(request -> 0))) {
+            MavenCommitBuild build = build(args, fork, session);
+            assertTrue(build.compile() instanceof BuildVerdict.Passed);
+            assertTrue(build.modules() instanceof BuildVerdict.Passed);
+
+            build.importable().close();
+            Path toReturn = sourceJar(sessionRepository);
+            build.importable().close();
+            return toReturn;
+        }
+    }
     /** compiles the commit, walks its modules and readies the import, as a commit's run does */
     private void assertPurgedFromTheLanguageServersRepository(RunArgs args, ScriptedMaven maven) throws Exception {
         Path sessionRepository = tempDir.resolve("session");
         Path inSession = sourceJar(sessionRepository);
 
-        MavenProject project = scalaProject();
         MavenSession session = session(sessionRepository);
-        MavenReactorWalk walk = mock(MavenReactorWalk.class);
-        when(walk.buildAndCollectModules(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
-            call.<Collection<MavenProject>>getArgument(REACTORS_ARGUMENT).add(project);
-            return Optional.empty();
-        });
-
-        MavenFork.Extensions extensions = new MavenFork.Extensions(List.of(tempDir.resolve("time-machine.jar").toFile()), null, null, null, null);
-        try (MavenFork fork = new MavenFork(session, extensions, null, maven.invoker, new SystemStreamLog())) {
-            MavenCommitBuild build = MavenCommitBuild.builder()
-                    .args(args)
-                    .fork(fork)
-                    .walk(walk)
-                    .mavenSession(session)
-                    .jdtSourceExclusions("org.scala-lang")
-                    .log(new SystemStreamLog())
-                    .build();
+        try (MavenFork fork = fork(session, maven)) {
+            MavenCommitBuild build = build(args, fork, session);
 
             assertTrue(build.compile() instanceof BuildVerdict.Passed);
             assertTrue(build.modules() instanceof BuildVerdict.Passed);
@@ -149,6 +161,27 @@ class SourceJarPurgeTest {
                 assertFalse(Files.exists(inSession), "the source jar the language server would read is gone");
             }
         }
+    }
+    private MavenFork fork(MavenSession session, ScriptedMaven maven) {
+        MavenFork.Extensions extensions = new MavenFork.Extensions(List.of(tempDir.resolve("time-machine.jar").toFile()), null, null, null, null);
+        return new MavenFork(session, extensions, null, maven.invoker, new SystemStreamLog());
+    }
+    private static MavenCommitBuild build(RunArgs args, MavenFork fork, MavenSession session) throws Exception {
+        MavenProject project = scalaProject();
+        MavenReactorWalk walk = mock(MavenReactorWalk.class);
+        when(walk.buildAndCollectModules(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            call.<Collection<MavenProject>>getArgument(REACTORS_ARGUMENT).add(project);
+            return Optional.empty();
+        });
+
+        return MavenCommitBuild.builder()
+                .args(args)
+                .fork(fork)
+                .walk(walk)
+                .mavenSession(session)
+                .jdtSourceExclusions("org.scala-lang")
+                .log(new SystemStreamLog())
+                .build();
     }
     private RunArgs args(boolean timeMachine) throws Exception {
         Path workTree = tempDir.resolve("work");

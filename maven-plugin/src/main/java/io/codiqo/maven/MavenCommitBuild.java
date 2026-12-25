@@ -12,6 +12,7 @@ import java.util.Optional;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.StopWatch;
@@ -98,6 +99,8 @@ public final class MavenCommitBuild implements CommitBuild {
     private MavenProject compiledProject;
     /** the clone's POMs relaxed for the import, given back after it and, whatever is left, before the tests */
     private final OutOfModuleResources outOfModuleResources;
+    /** whether the work tree was readied before, so that a language server may be running (see {@link #importable()}) */
+    private boolean readied;
 
     @Builder
     private MavenCommitBuild(RunArgs args, MavenFork fork, MavenReactorWalk walk, MavenSession mavenSession, MavenProject project, String jdtSourceExclusions, Log log) {
@@ -276,8 +279,15 @@ public final class MavenCommitBuild implements CommitBuild {
          * and its settings file names: the private repository when the time machine pinned the build's snapshots, the
          * session's otherwise. Purged from another, the jars the fork downloaded stay, and the server hangs on the very
          * source jar jdtSourceExclusions names.
+         *
+         * <p>Every readying purges, since the test run can download such a jar again, but only the first drops the shared
+         * index: the analysis readies the work tree again while the server runs and the review still asks it.
          */
-        MavenProjects.purgeNonJavaSourceJars(log, mavenSession, fork.buildRepository(), jdtSourceExclusions, args, reactors);
+        boolean purged = MavenProjects.purgeNonJavaSourceJars(log, mavenSession, fork.buildRepository(), jdtSourceExclusions, reactors);
+        if (BooleanUtils.and(new boolean[] { purged, BooleanUtils.isFalse(readied) })) {
+            MavenProjects.invalidateSharedIndex(log, args);
+        }
+        readied = true;
         return outOfModuleResources.relax(args.getGit().getWorkTree());
     }
     /**
