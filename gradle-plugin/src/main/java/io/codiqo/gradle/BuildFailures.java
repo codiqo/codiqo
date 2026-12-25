@@ -193,6 +193,10 @@ public class BuildFailures {
     public static boolean readsTheTestRuns(Task task) {
         return IGNORED_FAILURES.stream().anyMatch(type -> type.isInstance(task));
     }
+    /** whether every part of the failure reports a module no repository has, rather than one that could not be downloaded */
+    public static boolean isMissing(Throwable failure) {
+        return parts(failure).stream().allMatch(part -> part.stream().anyMatch(BuildFailures::isNotFound));
+    }
     /**
      * Whether one failure is the environment's: every part of it, judged on its own, except the parts that report a
      * module left without a version ({@link #VERSIONLESS_SUFFIX}), which follow the others and make the failure the

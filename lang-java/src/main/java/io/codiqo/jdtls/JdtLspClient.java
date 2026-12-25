@@ -414,7 +414,15 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         java.put("typeHierarchy", Map.of("lazyLoad", false));
         java.put("templates", Map.of("fileHeader", List.of(), "typeComment", List.of()));
         java.put("symbols", Map.of("includeSourceMethodDeclarations", false));
-        java.put("search", Map.of("scope", "main"));
+        /**
+         * Callers and references are searched in the sources of the workspace's projects only. With any other value, and on
+         * a server older than 1.64.0 with every value, jdt.ls searches the callers in the library jars and the JDK too: a
+         * caller there is outside the analysed project, and one class file JDT cannot resolve fails the search, as
+         * scala-library 2.13's Ordering$$anon$1 did with its self-bounded type variable for every one-argument apply(..)
+         * lookup (eclipse-jdt/eclipse.jdt.core#5561). The scope holds the test folders, so JdtCodeNavigation leaves the
+         * tests out of the references itself.
+         */
+        java.put("search", Map.of("scope", "projectOnly"));
         /**
          * jdt.ls searches the text of decompiled classes unless it is told not to. Where it places a library's member there is
          * wrong for some (see LibraryOutline, which places them all), and only the review's questions read it: the analysis's
@@ -509,8 +517,8 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         /**
          * Without classFileContentsSupport jdt.ls leaves out of a definition every place that lies in a class file (a JDK
          * or library class), since a client that cannot ask for its contents could not open it; the review's agents ask
-         * for that code through java/classFileContents. The analysis's caller searches cover project sources only
-         * (SourcesOnlyCallerSearch), so no class file reaches them either way.
+         * for that code through java/classFileContents. The callers are the project's own either way (see
+         * JdtLspProjectImporter.callHierarchyIncomingCalls).
          */
         Map<String, Serializable> toApply = Map.<String, Serializable>of("bundles", (Serializable) List.of(extensionBundle.toString()), "settings", (Serializable) Map.of("java", java),
                 "extendedClientCapabilities", (Serializable) Map.of("classFileContentsSupport", true));

@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 
+import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
@@ -106,6 +107,60 @@ class ExternalSourceRootImportTest {
             JdtCodeNavigation navigation = new JdtCodeNavigation(importer, root, args.getLspQueryTimeout(), new ReentrantLock());
             CodeReference declared = navigation.definitions("src/com/example/Caller.java", 1, "org.apache.commons.lang3.StringUtils.isBlank").getPlaces().getFirst();
             assertTrue(declared.getExcerpt().contains(declared.getLine() + ":    public static boolean isBlank(CharSequence cs) {"), declared.getExcerpt());
+        }
+    }
+    /**
+     * Asked during the build, before load took the aggregator's project away, the server cannot place a file of ../src, so
+     * it cannot say whether it is a test: the file is listed as one that may be, and the others of the answer with it.
+     */
+    @Test
+    void aReferenceInAFileTheServerCannotPlaceIsListed() throws Exception {
+        writeMavenBuild();
+        writeSources();
+        Path app = Files.createDirectories(root.resolve("app/src/main/java/com/app"));
+        Files.writeString(root.resolve("pom.xml"), Files.readString(root.resolve("pom.xml")).replace("<module>main</module>", "<module>main</module><module>app</module>"));
+        Files.writeString(root.resolve("app/pom.xml"), """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                    <modelVersion>4.0.0</modelVersion>
+                    <parent>
+                        <groupId>com.example</groupId>
+                        <artifactId>parent</artifactId>
+                        <version>1</version>
+                    </parent>
+                    <artifactId>app</artifactId>
+                    <dependencies>
+                        <dependency>
+                            <groupId>com.example</groupId>
+                            <artifactId>lib</artifactId>
+                            <version>1</version>
+                        </dependency>
+                    </dependencies>
+                </project>
+                """);
+        Files.writeString(app.resolve("App.java"), """
+                package com.app;
+
+                public class App {
+                    public int run() {
+                        return com.example.Util.helper();
+                    }
+                }
+                """);
+
+        RunArgs args = new RunArgs();
+        args.setBuildTool(BuildTool.MAVEN);
+        args.setJavaHome(new File(System.getProperty("java.home")));
+
+        try (Git git = Git.init().setDirectory(root.toFile()).call();
+                Fetch fetch = new Fetch(args);
+                JdtLspProjectImporter importer = new JdtLspProjectImporter(StdoutLog.FACTORY, args, fetch)) {
+            args.setGit(git.getRepository());
+            importer.importWorkTree();
+
+            JdtCodeNavigation navigation = new JdtCodeNavigation(importer, root, args.getLspQueryTimeout(), new ReentrantLock());
+            assertEquals(List.of("App.java:5", "Caller.java:5 a file that may be a test"),
+                    navigation.references("app/src/main/java/com/app/App.java", 5, "helper").getPlaces().stream()
+                            .map(place -> StringUtils.trim(FilenameUtils.getName(place.getPlace()) + ":" + place.getLine() + " " + place.getMember())).sorted().toList());
         }
     }
     @Test

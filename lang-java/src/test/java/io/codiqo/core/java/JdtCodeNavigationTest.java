@@ -455,6 +455,21 @@ class JdtCodeNavigationTest {
             public abstract class Heir extends com.other.Base implements com.other.Base.Named {
             }
             """;
+    private static final String DESK = """
+            package com.example;
+
+            public class Desk {
+                @lombok.experimental.Delegate
+                private final Comparable<String> name = "desk";
+
+                public String open() {
+                    return "open";
+                }
+                public String reopen() {
+                    return open();
+                }
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
     private static final String TEST_SOURCES = "src/test/java/com/example/";
     /** long enough for a question the analysis's hold failed to stop to be answered */
@@ -500,13 +515,14 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Price.java"), PRICE);
         Files.writeString(pkg.resolve("Adrift.java"), ADRIFT);
         Files.writeString(pkg.resolve("Heir.java"), HEIR);
+        Files.writeString(pkg.resolve("Desk.java"), DESK);
         Files.writeString(Files.createDirectories(root.resolve("src/main/java/com/other")).resolve("Base.java"), BASE);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
         RunArgs args = new RunArgs();
         args.setBuildTool(BuildTool.MAVEN);
         args.setJavaHome(new File(System.getProperty("java.home")));
-        args.getAgents().add(lombok);
+        args.getAgents().add(new File(System.getProperty("codiqo.test.lombokAgent")));
         git = Git.init().setDirectory(root.toFile()).call();
         args.setGit(git.getRepository());
         fetch = new Fetch(args);
@@ -637,8 +653,13 @@ class JdtCodeNavigationTest {
     void aMethodsCallersIncludeItsTests() throws Exception {
         assertEquals(List.of(TEST_SOURCES + "OrdersCheck.java:5"), places(navigation.callers(SOURCES + "Orders.java", 4, "cancel").getPlaces()));
     }
+    /** a lombok that calls a method the server's compiler no longer has fails every lookup in a class with a delegate */
+    @Test
+    void aClassWithADelegateHasItsCallers() throws Exception {
+        assertEquals(List.of(SOURCES + "Desk.java:11"), places(navigation.callers(SOURCES + "Desk.java", 7, "open").getPlaces()));
+    }
     /**
-     * References leave the tests out (java.search.scope main), since a type is named in every test of it, and the
+     * References leave the tests out, since a type is named in every test of it, and the
      * declaration, which would make a symbol nothing uses read as used once: only a test names Orders.
      */
     @Test

@@ -43,6 +43,7 @@ import io.codiqo.submit.outcome.CommitBuild;
 import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.submit.outcome.CompileFailures;
 import io.codiqo.submit.outcome.ModuleBuild;
+import io.codiqo.util.DownloadFailedException;
 
 /**
  * The commit's build as Gradle ran it: Gradle builds and tests the commit before the analysis worker starts, so every
@@ -98,8 +99,16 @@ public final class GradleCommitBuild implements CommitBuild {
                     compileFailure);
         }
 
+        /**
+         * A failed download halts nothing: the jar's host may only be down, and a halt would keep every Gradle project from
+         * its next run until an administrator resumed it. A jar no repository has is missing on the next run too, which
+         * would build and test the same commit again, so that one halts with its reason.
+         */
         if (StringUtils.isNotBlank(request.getLombokAgentError())) {
-            throw new IllegalStateException(request.getLombokAgentError());
+            if (request.isLombokAgentMissing()) {
+                throw new IllegalStateException(request.getLombokAgentError());
+            }
+            throw new DownloadFailedException(request.getLombokAgentError());
         }
 
         if (BooleanUtils.negate(args.isIgnoreCoverage())) {

@@ -217,9 +217,9 @@ public class RunArgs {
      * the snapshots channel still come from download.eclipse.org. Upgrading the default means uploading the new build to
      * a release of its own and changing all three constants; the Maven and Gradle defaults follow the version.
      */
-    public static final String JDTLS_MIRRORED_VERSION = "1.63.0";
-    public static final String JDTLS_MIRRORED_ARCHIVE = "jdt-language-server-1.63.0-202610191322.tar.gz";
-    public static final String JDTLS_MIRRORED_SHA256 = "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4";
+    public static final String JDTLS_MIRRORED_VERSION = "1.64.0";
+    public static final String JDTLS_MIRRORED_ARCHIVE = "jdt-language-server-1.64.0-202612071418.tar.gz";
+    public static final String JDTLS_MIRRORED_SHA256 = "3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd";
     private static final Pattern JDTLS_ARCHIVE_VERSION = Pattern.compile("jdt-language-server-(\\d+\\.\\d+\\.\\d+)-");
     private static final Pattern JDTLS_ARCHIVE_NAME = Pattern.compile("jdt-language-server-\\d+\\.\\d+\\.\\d+-\\d{12}\\.tar\\.gz");
     private static final String JDTLS_LATEST = "latest.txt";

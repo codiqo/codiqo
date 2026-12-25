@@ -69,12 +69,20 @@ whether the "new" code was moved from elsewhere. Codiqo builds the commit first,
 <details open>
 <summary><b>Maven</b></summary>
 
-Enable the snapshot repository once, for example in a `~/.m2/settings.xml` profile:
+<a id="snapshot-repositories"></a>**Snapshot repositories.** While Codiqo is a snapshot, it uses snapshots of its own dependencies where a fix is not
+released yet: at present Lombok's [edge build](https://projectlombok.org/download-edge), which only the language server runs
+with. Enable both repositories once, for example in a `~/.m2/settings.xml` profile:
 
 ```xml
 <pluginRepository>
   <id>central-snapshots</id>
   <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+  <releases><enabled>false</enabled></releases>
+  <snapshots><enabled>true</enabled></snapshots>
+</pluginRepository>
+<pluginRepository>
+  <id>lombok-edge</id>
+  <url>https://projectlombok.org/edge-releases</url>
   <releases><enabled>false</enabled></releases>
   <snapshots><enabled>true</enabled></snapshots>
 </pluginRepository>
@@ -115,8 +123,8 @@ mvn io.codiqo:codiqo-maven-plugin:1.0-SNAPSHOT:analyze-uncommitted-changes
 <summary><b>Gradle</b></summary>
 
 Codiqo applies to a Gradle build through an init script, with no change to your build files. Start from
-[`gradle-plugin/codiqo.init.gradle`](gradle-plugin/codiqo.init.gradle), add the snapshot repository above to its
-`initscript` repositories, then run:
+[`gradle-plugin/codiqo.init.gradle`](gradle-plugin/codiqo.init.gradle), add the first snapshot repository above to
+its `initscript` repositories (it already has the second), then run:
 
 ```bash
 ./gradlew --init-script codiqo.init.gradle --continue \
@@ -314,7 +322,7 @@ submitted value, then organisation override, then project override.
 | `codiqo.firstParentOnly`, `codiqo.excludeRevertedCommits` | `true`, `true` | Which commits of the history count |
 | `codiqo.ignoreCoverage`, `codiqo.ignoreCpd` | `false`, `false` | Skip a measurement for projects that cannot run it |
 | `codiqo.pmdRules`, `codiqo.pmdMinPriority` | PMD's best practices, design, error-prone, performance and multithreading rules plus Codiqo's code style; `HIGH` | The PMD rules applied and the lowest priority reported |
-| `codiqo.jdtlsVersion` | `1.63.0` | The Eclipse JDT LS milestone that resolves callers and answers the review agents' code navigation; a new version rebuilds the shared dependency index once. The default build is downloaded from Codiqo's own GitHub release and checked against its SHA-256; any other version comes from download.eclipse.org |
+| `codiqo.jdtlsVersion` | `1.64.0` | The Eclipse JDT LS milestone that resolves callers and answers the review agents' code navigation; a new version rebuilds the shared dependency index once. The default build is downloaded from Codiqo's own GitHub release and checked against its SHA-256; any other version comes from download.eclipse.org. Before 1.64.0 the server searches callers in the library jars as well, which is slower and fails for some methods when a Scala library is on the classpath |
 | `codiqo.jdtlsJavaHome` | `codiqo.javaHome` | The JDK the Eclipse JDT LS runs on, Java 25 or newer for 1.62.0 and later. Set it when the analysed commit must build on an older JDK: the build keeps `codiqo.javaHome`, and only the language server moves |
 
 **The scoring settings that move the number most:**

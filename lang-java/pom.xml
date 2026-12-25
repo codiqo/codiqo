@@ -207,7 +207,34 @@
                             <outputDirectory>${project.build.outputDirectory}/jdtls</outputDirectory>
                         </configuration>
                     </execution>
+                    <!--
+                        the lombok the language server runs with in the tests, put in the local repository from the edge
+                        repository only this execution knows: a <repository> in this POM would be published with it and
+                        asked by every build that uses codiqo
+                    -->
+                    <execution>
+                        <id>fetch-lombok-agent</id>
+                        <phase>process-test-resources</phase>
+                        <goals>
+                            <goal>get</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${skipTests}</skip>
+                            <artifact>org.projectlombok:lombok:${lombok.agent.version}</artifact>
+                            <remoteRepositories>lombok-edge::default::https://projectlombok.org/edge-releases</remoteRepositories>
+                            <transitive>false</transitive>
+                        </configuration>
+                    </execution>
                 </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <codiqo.test.lombokAgent>${settings.localRepository}/org/projectlombok/lombok/edge-SNAPSHOT/lombok-${lombok.agent.version}.jar</codiqo.test.lombokAgent>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
         </plugins>
     </build>

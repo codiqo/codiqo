@@ -22,6 +22,7 @@ import org.gradle.api.Project;
 import org.gradle.api.artifacts.ArtifactCollection;
 import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.ResolveException;
+import org.gradle.api.initialization.dsl.ScriptHandler;
 import org.gradle.api.artifacts.component.ComponentIdentifier;
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier;
 import org.gradle.api.artifacts.result.DependencyResult;
@@ -36,6 +37,7 @@ import org.gradle.api.tasks.testing.Test;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 
@@ -300,10 +302,11 @@ public class GradleModelCollector {
     }
     /**
      * The lombok jar the Maven goal attaches to the language server as well, at the version pinned in this plugin's
-     * codiqo.versions. It is resolved as Gradle's jacoco plugin resolves the JaCoCo agent codiqo pins, from the
-     * repositories of a project that applies the Java plugin: a root that only holds subprojects often declares no
-     * repository of its own, and resolving there failed every Gradle analysis of such a build. The first Java project
-     * that resolves it wins.
+     * codiqo.versions. The root's buildscript repositories are asked first: the init script that applies codiqo can add one
+     * there, for a lombok only a snapshot repository serves, without changing where the build's own dependencies come from.
+     * Then it is resolved as Gradle's jacoco plugin resolves the JaCoCo agent codiqo pins, from the repositories of a
+     * project that applies the Java plugin: a root that only holds subprojects often declares no repository of its own, and
+     * resolving there failed every Gradle analysis of such a build. The first that resolves it wins.
      *
      * <p>When none does, the reason travels to the worker instead of failing here, before the build: an excluded or
      * build-failed commit never starts the language server and must still be reported, while a full analysis fails
@@ -311,22 +314,32 @@ public class GradleModelCollector {
      * hierarchy at every member lombok generates in a project that uses it, and nothing would say so.
      */
     private static void resolveLombokAgent(Project root, AnalysisRequest request) {
-        String coordinate = Joiner.on(':').join(LOMBOK_MODULE, pinnedVersion("lombok.version"));
-        String failure = "no project of the build applies the Java plugin";
+        String coordinate = Joiner.on(':').join(LOMBOK_MODULE, pinnedVersion("lombok.agent.version"));
+        ScriptHandler buildscript = root.getBuildscript();
+        Map<String, Configuration> candidates = Maps.newLinkedHashMap();
+        candidates.put("the root's buildscript", buildscript.getConfigurations().detachedConfiguration(buildscript.getDependencies().create(coordinate)));
         for (Project project : root.getAllprojects()) {
             if (Objects.nonNull(project.getExtensions().findByType(JavaPluginExtension.class))) {
-                Configuration config = project.getConfigurations().detachedConfiguration(project.getDependencies().create(coordinate));
-                config.setTransitive(false);
-                try {
-                    request.setLombokAgentJar(config.getSingleFile().getAbsolutePath());
-                    return;
-                } catch (ResolveException err) {
-                    failure = project.getPath() + ": " + ExceptionUtils.getRootCauseMessage(err);
-                }
+                candidates.put(project.getPath(), project.getConfigurations().detachedConfiguration(project.getDependencies().create(coordinate)));
             }
         }
-        request.setLombokAgentError(String.format("codiqo attaches %s to the language server and no Java project of the build could resolve it (%s): "
-                + "declare a repository that serves it, or set codiqo.jdtLombokAgent=false for a project that does not use lombok", coordinate, failure));
+
+        List<String> failures = Lists.newArrayList();
+        boolean missing = true;
+        for (Map.Entry<String, Configuration> candidate : candidates.entrySet()) {
+            Configuration config = candidate.getValue();
+            config.setTransitive(false);
+            try {
+                request.setLombokAgentJar(config.getSingleFile().getAbsolutePath());
+                return;
+            } catch (ResolveException err) {
+                failures.add(candidate.getKey() + ": " + ExceptionUtils.getRootCauseMessage(err));
+                missing &= BuildFailures.isMissing(err);
+            }
+        }
+        request.setLombokAgentMissing(missing);
+        request.setLombokAgentError(String.format("codiqo attaches %s to the language server and neither the root's buildscript nor a Java project of the build could resolve it (%s): "
+                + "declare a repository that serves it (codiqo's README, \"Snapshot repositories\"), or set codiqo.jdtLombokAgent=false for a project that does not use lombok", coordinate, Joiner.on("; ").join(failures)));
     }
     private static String pinnedVersion(String key) {
         for (;;) {

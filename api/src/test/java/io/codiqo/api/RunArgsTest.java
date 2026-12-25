@@ -158,7 +158,7 @@ class RunArgsTest {
     void jdtlsBaseUrlDefaultsToVersionedMilestones() {
         RunArgs args = new RunArgs();
 
-        assertEquals("https://download.eclipse.org/jdtls/milestones/1.63.0", args.jdtlsBaseUrl().build().toString());
+        assertEquals("https://download.eclipse.org/jdtls/milestones/1.64.0", args.jdtlsBaseUrl().build().toString());
     }
     @Test
     void jdtlsBaseUrlUsesFlatSnapshotsWhenSnapshotsEnabled() {
@@ -179,7 +179,7 @@ class RunArgsTest {
         RunArgs args = new RunArgs();
         args.setJdtlsArchiveName("unexpected-name.tar.gz");
 
-        assertEquals("1.63.0", args.effectiveJdtlsVersion());
+        assertEquals("1.64.0", args.effectiveJdtlsVersion());
     }
     /** the cache-key file the GitHub Action reads before restoring its language-server download cache */
     @Test
@@ -188,7 +188,7 @@ class RunArgsTest {
 
         new RunArgs().writeIndexMetadata(file);
 
-        assertEquals(List.of("jdtlsVersion=1.63.0"), nonCommentLines(file));
+        assertEquals(List.of("jdtlsVersion=1.64.0"), nonCommentLines(file));
     }
     @Test
     void indexMetadataReportsAnOverriddenVersion(@TempDir Path dir) throws Exception {

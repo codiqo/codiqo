@@ -2,9 +2,6 @@
 <?eclipse version="3.4"?>
 <plugin>
    <extension point="org.eclipse.jdt.ls.core.delegateCommandHandler">
-      <delegateCommandHandler class="io.codiqo.jdtls.extension.SourcesOnlyCallerSearch">
-         <command id="codiqo.callHierarchy.sourcesOnly"/>
-      </delegateCommandHandler>
       <delegateCommandHandler class="io.codiqo.jdtls.extension.WorkspaceInitialization">
          <command id="codiqo.workspace.awaitInitialization"/>
       </delegateCommandHandler>

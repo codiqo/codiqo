@@ -30,6 +30,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Validate;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.time.DurationFormatUtils;
 import org.apache.commons.lang3.time.StopWatch;
@@ -86,12 +87,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final long DETACH_TIMEOUT_SECONDS = 60;
     private static final long DETACH_POLL_MILLIS = 250;
     private static final String JAVA_EXTENSION = "java";
+    private static final String FILE_URI_PREFIX = "file:";
     /** declared by codiqo-jdtls-extension's plugin.xml; renaming it there without here fails every analysis at import */
-    private static final String SOURCES_ONLY_CALLERS_COMMAND = "codiqo.callHierarchy.sourcesOnly";
-    /** declared by codiqo-jdtls-extension's plugin.xml, as the command above */
     private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     /** the codiqo-jdtls-extension command that finds a type or a member by its name, as code in a file would see it */
     private static final String DECLARATIONS_BY_NAME_COMMAND = "codiqo.declarations.byName";
+    private static final String IS_TEST_FILE_COMMAND = "java.project.isTestFile";
     /** the codiqo-jdtls-extension command that takes the source jars off the libraries */
     private static final String DETACH_LIBRARY_SOURCES_COMMAND = "codiqo.librarySources.detach";
     private static final Gson GSON = new Gson();
@@ -133,9 +134,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     /**
      * The import, then the projects the build described: those are known only once the build's tests ran (a module's
      * coverage file among them), while the import reads only the work tree, so a build can import before its tests
-     * and the analysis reuses that import here. The caller search is limited again once the shadowing projects are
-     * gone, since the extension builds its scope from the projects present when it runs; the import's own limit is
-     * what the review's questions are answered with until then.
+     * and the analysis reuses that import here.
      */
     @Override
     public void load(ModuleSet modules) {
@@ -144,7 +143,6 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                 importWorkTree();
                 detachShadowingProjects(modules);
                 detachLibrarySources();
-                limitCallerSearchesToSources();
                 return;
             } catch (Throwable err) {
                 ExceptionUtils.wrapAndThrow(err);
@@ -181,7 +179,6 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                         }
                         awaitWorkspaceInitialization();
                         detachLibrarySources();
-                        limitCallerSearchesToSources();
                     } finally {
                         /**
                          * A dump in progress is waited for, so that none runs on after the import has ended, or
@@ -321,29 +318,19 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
      * (see codiqo-jdtls-extension's LibrarySources). Sent once the workspace is initialized, because the import is what
      * attaches the source jars, and again once the shadowing projects are gone, because m2e then configures the modules
      * below them again and attaches the jars a second time.
+     *
+     * <p>It is given the import's time limit, not a query's. jdt.ls withholds every workspace command that is not one of its
+     * hardcoded index-independent ones until its index has settled (JDTLanguageServer.executeCommand waits in
+     * IndexManager.waitForIndex), and on loaded CI runners indexing a freshly imported workspace outlasted a query's 30
+     * seconds by a wide margin, which failed the whole import.
+     *
+     * <p>It is sent twice. The first one waits for m2e to configure the modules again, which can give the index new work, and
+     * nothing would wait for that but the first question, with a query's limit. The second one waits for it with the import's.
      */
     private void detachLibrarySources() throws Exception {
         Number libraries = (Number) executeCommand(DETACH_LIBRARY_SOURCES_COMMAND, List.of(), args.getImportTimeout());
+        executeCommand(DETACH_LIBRARY_SOURCES_COMMAND, List.of(), args.getImportTimeout());
         log.info("took the source archives off %d classpath entries", libraries.intValue());
-    }
-    /**
-     * Restricts the server's call hierarchy searches to the workspace's own source folders (SourcesOnlyCallerSearch in
-     * codiqo-jdtls-extension). Its default scope is every library jar and the JDK too, and a class file JDT cannot
-     * resolve failed the search: scala-library 2.13 on a test classpath turned every one-argument apply(..) lookup
-     * into a StackOverflowError. Sent after the shadowing projects are gone, because the scope covers the projects
-     * present when it is built. A server that does not know the command fails the import here, before any lookup.
-     *
-     * <p>This one command goes in with the import budget, not the query budget. jdt.ls withholds every workspace
-     * command that is not one of its hardcoded index-independent ones (java.project.list, java.project.getAll, ...)
-     * until the index manager settles — JDTLanguageServer.executeCommand blocks on IndexManager.waitForIndex before
-     * dispatching — and this call is sent exactly when the manager is grinding through the freshly imported workspace.
-     * Waited on with lspQueryTimeout, it timed out on loaded CI runners whose indexing outlasted 30 seconds by a wide
-     * margin, failing the whole import. The command itself answers instantly once dispatched, so once the larger wait
-     * ends, an unknown command still fails the import here — after the index wait instead of before it.
-     */
-    private void limitCallerSearchesToSources() throws Exception {
-        Number projects = (Number) executeCommand(SOURCES_ONLY_CALLERS_COMMAND, List.of(), args.getImportTimeout());
-        log.info("call hierarchy searches limited to the sources of %d Java project(s)", projects.intValue());
     }
     /**
      * A server that is gone has no threads to show, and its exit is already logged. jcmd finds the server by its pid,
@@ -432,11 +419,21 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         CallHierarchyPrepareParams params = new CallHierarchyPrepareParams(new TextDocumentIdentifier(location.getUri()), location.getRange().getStart());
         return service.prepareCallHierarchy(params);
     }
+    /**
+     * The callers in the project's own files. A server older than 1.64.0, which codiqo.jdtlsVersion can name, searches the
+     * libraries whatever java.search.scope says and names a caller there by a jdt:// URI: it is no code of the project, and
+     * no file the submission could read, which would fail it. Null, a search that did not run, stays null.
+     */
     @Override
     public CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item) {
         TextDocumentService service = getLangServer().getTextDocumentService();
         CallHierarchyIncomingCallsParams params = new CallHierarchyIncomingCallsParams(item);
-        return service.callHierarchyIncomingCalls(params);
+        return read(service.callHierarchyIncomingCalls(params), found -> {
+            if (Objects.isNull(found)) {
+                return found;
+            }
+            return found.stream().filter(call -> Strings.CS.startsWith(call.getFrom().getUri(), FILE_URI_PREFIX)).toList();
+        });
     }
     @Override
     public CompletableFuture<List<CallHierarchyOutgoingCall>> callHierarchyOutgoingCalls(CallHierarchyItem item) {
@@ -490,6 +487,11 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     public CompletableFuture<NamedDeclarations> declarationsNamed(String uri, String name) {
         ExecuteCommandParams params = new ExecuteCommandParams(DECLARATIONS_BY_NAME_COMMAND, List.of(uri, name));
         return read(getLangServer().getWorkspaceService().executeCommand(params), found -> GSON.fromJson(GSON.toJsonTree(found), NamedDeclarations.class));
+    }
+    @Override
+    public CompletableFuture<Boolean> isTestFile(String uri) {
+        ExecuteCommandParams params = new ExecuteCommandParams(IS_TEST_FILE_COMMAND, List.of(uri));
+        return read(getLangServer().getWorkspaceService().executeCommand(params), Boolean.class::cast);
     }
     /**
      * jdt.ls answers {@code java/classFileContents} with the class's source, whose jar it downloads when the local

@@ -26,8 +26,20 @@ initscript {
     }
 }
 
+// The lombok codiqo's language server runs with is an edge build while no release fits it. It is offered to codiqo alone:
+// the build's own dependencies never come from here, and it is added once the build script has been read, so the plugins the
+// build applies are looked up as before.
 rootProject {
     apply plugin: io.codiqo.gradle.CodiqoGradlePlugin
+    afterEvaluate {
+        buildscript.repositories {
+            maven {
+                url = uri('https://projectlombok.org/edge-releases')
+                mavenContent { snapshotsOnly() }
+                content { includeModule('org.projectlombok', 'lombok') }
+            }
+        }
+    }
 }
 
 allprojects { project ->
