@@ -466,7 +466,7 @@ class JdtCodeNavigationTest {
     private static final int DEFINITION_CONTEXT = 3;
     /** what a definition's refusal adds when no type has the name either */
     private static final String NOT_BY_NAME = ". Looked for by its name, no type on the classpath of the file's module has it either;"
-            + " a member is found as `Type.member`";
+            + " a member is found as `Type.member`, and a type not found by its simple name may still be found by its full name";
 
     @TempDir
     static Path root;

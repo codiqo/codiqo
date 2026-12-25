@@ -153,7 +153,9 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
     /** the language servers, on a local repository and settings readied for their import of the reactor this session built */
     private LanguageStarter.Languages startLanguages(RunArgs args, LogFactory logFactory) throws IOException {
         File localRepository = mavenSession.getRepositorySession().getLocalRepositoryManager().getRepository().getBasedir();
-        MavenProjects.purgeNonJavaSourceJars(getLog(), mavenSession, localRepository, jdtSourceExclusions, args, reactors);
+        if (MavenProjects.purgeNonJavaSourceJars(getLog(), mavenSession, localRepository, jdtSourceExclusions, reactors)) {
+            MavenProjects.invalidateSharedIndex(getLog(), args);
+        }
 
         /** before the settings are written: a start that failed after would leave their server credentials on disk */
         LanguageStarter.Languages local = LanguageStarter.LOCAL.start(args, logFactory);
