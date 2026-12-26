@@ -18,7 +18,30 @@
              version"), so this module stays on Java 21, as its Bundle-RequiredExecutionEnvironment says -->
         <maven.compiler.release>21</maven.compiler.release>
     </properties>
+    <repositories>
+        <!-- org.eclipse.jdt.ls.core is not on Maven Central. Codiqo's users never need this repository: codiqo-lang-java
+             embeds this module's jar, and no published module has it as a transitive dependency -->
+        <repository>
+            <id>eclipse-jdtls</id>
+            <url>https://repo.eclipse.org/content/repositories/jdtls-releases</url>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
     <dependencies>
+        <!-- the server's own code, which the server provides at run time; its dependencies are the server's as well -->
+        <dependency>
+            <groupId>org.eclipse.jdt.ls</groupId>
+            <artifactId>org.eclipse.jdt.ls.core</artifactId>
+            <scope>provided</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <dependency>
             <groupId>org.eclipse.jdt</groupId>
             <artifactId>org.eclipse.jdt.core</artifactId>
@@ -67,10 +90,6 @@
                     </execution>
                 </executions>
                 <configuration>
-                    <!-- the language server provides org.eclipse.jdt.ls.core; the copy in this module only compiles against it -->
-                    <excludes>
-                        <exclude>org/eclipse/**</exclude>
-                    </excludes>
                     <archive>
                         <manifestEntries>
                             <Bundle-ManifestVersion>2</Bundle-ManifestVersion>
