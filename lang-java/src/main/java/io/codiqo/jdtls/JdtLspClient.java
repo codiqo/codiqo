@@ -567,23 +567,27 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         log.info("message request:" + params.getMessage());
         return CompletableFuture.completedFuture(null);
     }
+    /**
+     * The server's text is an argument, never the format: it names Java elements by keys such as {@code {key=La/B;}}, whose
+     * brace the logger reads as a placeholder and fails on, which put a stack trace in the log instead of the message.
+     */
     @Override
     public void logMessage(MessageParams params) {
         switch (params.getType()) {
             case Error: {
-                log.error(params.getMessage());
+                log.error("%s", params.getMessage());
                 break;
             }
             case Warning: {
-                log.warn(params.getMessage());
+                log.warn("%s", params.getMessage());
                 break;
             }
             case Info: {
-                log.info(params.getMessage());
+                log.info("%s", params.getMessage());
                 break;
             }
             case Log: {
-                log.log(Level.DEBUG, params.getMessage());
+                log.log(Level.DEBUG, "%s", params.getMessage());
                 break;
             }
             default: {

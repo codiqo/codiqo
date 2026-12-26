@@ -8,6 +8,9 @@
       <delegateCommandHandler class="io.codiqo.jdtls.extension.DeclarationsByName">
          <command id="codiqo.declarations.byName"/>
       </delegateCommandHandler>
+      <delegateCommandHandler class="io.codiqo.jdtls.extension.IncomingCalls">
+         <command id="codiqo.callHierarchy.incomingCalls"/>
+      </delegateCommandHandler>
       <delegateCommandHandler class="io.codiqo.jdtls.extension.LibrarySources">
          <command id="codiqo.librarySources.detach"/>
       </delegateCommandHandler>

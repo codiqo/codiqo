@@ -101,6 +101,8 @@
         <ecj.version>3.47.0</ecj.version>
         <jdt-core.version>3.48.0</jdt-core.version>
         <jdt-manipulation.version>1.26.0</jdt-manipulation.version>
+        <!-- the release of RunArgs.JDTLS_MIRRORED_VERSION, which the jdtls-extension runs in: upgrade both together -->
+        <jdtls-core.version>1.64.0.20261207143421</jdtls-core.version>
         <eclipse-resources.version>3.25.0</eclipse-resources.version>
         <eclipse-common.version>3.21.100</eclipse-common.version>
         <eclipse-jobs.version>3.15.900</eclipse-jobs.version>
@@ -870,6 +872,11 @@
                 <groupId>org.eclipse.jdt</groupId>
                 <artifactId>org.eclipse.jdt.core.manipulation</artifactId>
                 <version>${jdt-manipulation.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jdt.ls</groupId>
+                <artifactId>org.eclipse.jdt.ls.core</artifactId>
+                <version>${jdtls-core.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.eclipse.platform</groupId>

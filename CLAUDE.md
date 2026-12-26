@@ -1772,7 +1772,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `JdtlsDownload.archive` downloads it from the release `jdtls-<version>` on codiqo/codiqo and checks its SHA-256 before
   it enters the cache (a file that differs is a failed download). Upgrading the default means uploading the new
   build, unmodified, to a release of its own (EPL-2.0 permits it; the release notes name the source and the licence)
-  and changing the three constants; neither plugin declares a default of its own. Any other `jdtlsVersion`, and the snapshots channel, still come from
+  and changing the three constants, and `jdtls-core.version` in the root POM, the server's jar the extension compiles
+  against, to the same release; neither plugin declares a default of its own. Any other `jdtlsVersion`, and the snapshots channel, still come from
   download.eclipse.org: a pinned milestone already in the download cache (`~/.cache/fetch`, which the action caches)
   is used without asking (`RunArgs.pinnedJdtlsArchiveName`), and `latest.txt` must name exactly one archive
   (`RunArgs.jdtlsArchiveName`).

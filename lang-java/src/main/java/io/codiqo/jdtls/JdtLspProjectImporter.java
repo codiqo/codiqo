@@ -10,7 +10,9 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -47,14 +49,17 @@ import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.ImplementationParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
+import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
 import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.SemanticTokensParams;
+import org.eclipse.lsp4j.SymbolKind;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TypeDefinitionParams;
 import org.eclipse.lsp4j.WorkspaceSymbol;
 import org.eclipse.lsp4j.WorkspaceSymbolParams;
+import org.eclipse.lsp4j.jsonrpc.json.MessageJsonHandler;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.LanguageServer;
 import org.eclipse.lsp4j.services.TextDocumentService;
@@ -67,6 +72,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.reflect.TypeToken;
 
 import io.codiqo.api.LanguageServerProjectImporter;
 import io.codiqo.api.ModuleSet;
@@ -92,10 +98,16 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     private static final String AWAIT_INITIALIZATION_COMMAND = "codiqo.workspace.awaitInitialization";
     /** the codiqo-jdtls-extension command that finds a type or a member by its name, as code in a file would see it */
     private static final String DECLARATIONS_BY_NAME_COMMAND = "codiqo.declarations.byName";
+    /** the codiqo-jdtls-extension command that finds the callers of a method the server's own search fails for */
+    private static final String INCOMING_CALLS_COMMAND = "codiqo.callHierarchy.incomingCalls";
     private static final String IS_TEST_FILE_COMMAND = "java.project.isTestFile";
     /** the codiqo-jdtls-extension command that takes the source jars off the libraries */
     private static final String DETACH_LIBRARY_SOURCES_COMMAND = "codiqo.librarySources.detach";
     private static final Gson GSON = new Gson();
+    /** reads LSP's own types, whose enums travel as numbers: {@link #GSON} reads a caller's kind and tags as null */
+    private static final Gson LSP_GSON = new MessageJsonHandler(Map.of()).getGson();
+    private static final TypeToken<List<CallHierarchyIncomingCall>> INCOMING_CALLS = new TypeToken<>() {};
+    private static final EnumSet<SymbolKind> TYPE_KINDS = EnumSet.of(SymbolKind.Class, SymbolKind.Enum, SymbolKind.Interface);
     private static final Set<String> TYPELESS_SOURCES = Set.of("package-info.java", "module-info.java");
     /**
      * How long into the import each of its thread dumps is taken. On some large Maven reactors the import went on for
@@ -422,13 +434,31 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
     /**
      * The callers in the project's own files. A server older than 1.64.0, which codiqo.jdtlsVersion can name, searches the
      * libraries whatever java.search.scope says and names a caller there by a jdt:// URI: it is no code of the project, and
-     * no file the submission could read, which would fail it. Null, a search that did not run, stays null.
+     * no file the submission could read, which would fail it.
+     *
+     * <p>
+     * The server answers null both for a search it could not start and for one that failed, and one caller its model of the
+     * file does not have, such as one in an anonymous class inside a lambda, fails it for every caller of the method. The
+     * extension, whose search takes such a caller, is asked then. Its null, for a file no project holds or a position
+     * without a member, stays null.
      */
     @Override
     public CompletableFuture<List<CallHierarchyIncomingCall>> callHierarchyIncomingCalls(CallHierarchyItem item) {
-        TextDocumentService service = getLangServer().getTextDocumentService();
-        CallHierarchyIncomingCallsParams params = new CallHierarchyIncomingCallsParams(item);
-        return read(service.callHierarchyIncomingCalls(params), found -> {
+        CompletableFuture<List<CallHierarchyIncomingCall>> asked = getLangServer().getTextDocumentService()
+                .callHierarchyIncomingCalls(new CallHierarchyIncomingCallsParams(item));
+        AtomicReference<CompletableFuture<List<CallHierarchyIncomingCall>>> running = new AtomicReference<>(asked);
+        CompletableFuture<List<CallHierarchyIncomingCall>> answered = asked.thenCompose(found -> {
+            if (Objects.isNull(found)) {
+                running.set(extensionIncomingCalls(item));
+            }
+            return running.get();
+        });
+        answered.whenComplete((_, _) -> {
+            if (answered.isCancelled()) {
+                running.get().cancel(true);
+            }
+        });
+        return read(answered, found -> {
             if (Objects.isNull(found)) {
                 return found;
             }
@@ -542,6 +572,15 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
                 }
             }
         }
+    }
+    /** asks at the position the server's own search starts from: a type's name, any other item's whole declaration */
+    private CompletableFuture<List<CallHierarchyIncomingCall>> extensionIncomingCalls(CallHierarchyItem item) {
+        Position at = item.getRange().getStart();
+        if (TYPE_KINDS.contains(item.getKind())) {
+            at = item.getSelectionRange().getStart();
+        }
+        ExecuteCommandParams params = new ExecuteCommandParams(INCOMING_CALLS_COMMAND, List.of(item.getUri(), at.getLine(), at.getCharacter()));
+        return read(getLangServer().getWorkspaceService().executeCommand(params), found -> LSP_GSON.fromJson(LSP_GSON.toJsonTree(found), INCOMING_CALLS));
     }
     private JdtLspClient getClient() {
         for (;;) {

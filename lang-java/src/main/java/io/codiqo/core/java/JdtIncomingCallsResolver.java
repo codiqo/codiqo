@@ -6,7 +6,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -82,7 +84,15 @@ public class JdtIncomingCallsResolver implements IncomingCallsResolver {
                                         item.getRange().getStart().getCharacter(),
                                         item.getRange().getEnd().getLine(),
                                         item.getRange().getEnd().getCharacter());
-                                List<CallHierarchyIncomingCall> calls = jdt.callHierarchyIncomingCalls(item).get(lspTimeout, TimeUnit.SECONDS);
+                                CompletableFuture<List<CallHierarchyIncomingCall>> asked = jdt.callHierarchyIncomingCalls(item);
+                                List<CallHierarchyIncomingCall> calls;
+                                try {
+                                    calls = asked.get(lspTimeout, TimeUnit.SECONDS);
+                                } catch (TimeoutException err) {
+                                    /** left running, the search would keep jdt.ls busy while the next symbols' queries wait behind it */
+                                    asked.cancel(true);
+                                    throw err;
+                                }
 
                                 if (Objects.nonNull(calls)) {
                                     resolved.incrementAndGet();
@@ -109,10 +119,11 @@ public class JdtIncomingCallsResolver implements IncomingCallsResolver {
                                     }
                                 } else {
                                     /**
-                                     * jdt.ls never returns null to mean "no callers" — an empty list means that. null means
-                                     * the search never ran: most often the item URI did not map to a usable compilation unit
-                                     * because the workspace project failed to import (observed in CI as "Project build error:
-                                     * Non-resolvable parent POM"), and less often a JavaModelException or a cancelled monitor
+                                     * null never means "no callers", an empty list does. It means the search never ran, neither
+                                     * jdt.ls's own nor the extension's asked after it: most often the item URI did not map to a
+                                     * usable compilation unit because the workspace project failed to import (observed in CI as
+                                     * "Project build error: Non-resolvable parent POM"), and less often there is no member at the
+                                     * item's position
                                      */
                                     unresolved.incrementAndGet();
                                     firstUnresolvedUri.compareAndSet(null, item.getUri());
@@ -160,7 +171,7 @@ public class JdtIncomingCallsResolver implements IncomingCallsResolver {
                 failed.get());
 
         if (unresolved.get() > 0) {
-            log.warn("JDT LS returned no call hierarchy for %d/%d symbols — those files did not map to an imported workspace project, so their callers were never searched and blast radius is understated; first unresolved uri: %s",
+            log.warn("JDT LS returned no call hierarchy for %d/%d symbols — no imported workspace project holds their file, or there is no member at their position, so their callers were never searched and blast radius is understated; first unresolved uri: %s",
                     unresolved.get(),
                     total.get(),
                     firstUnresolvedUri.get());
