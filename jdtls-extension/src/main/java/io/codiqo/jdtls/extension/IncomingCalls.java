@@ -123,7 +123,12 @@ public class IncomingCalls implements IDelegateCommandHandler {
     }
     /** a JSON number arrives as whatever type the server's reader gives it */
     private static int number(Object argument) {
-        return (int) Double.parseDouble(String.valueOf(argument));
+        String text = String.valueOf(argument);
+        try {
+            return (int) Double.parseDouble(text);
+        } catch (NumberFormatException err) {
+            throw new IllegalArgumentException("the line and the column must be numbers, not `" + text + "`", err);
+        }
     }
 
     /** a search in a scope of its own: CallHierarchyCore keeps one for the whole server, which other requests read */
