@@ -35,7 +35,7 @@ import org.eclipse.jdt.ls.core.internal.JDTUtils;
  *
  * <p>
  * The server's own workspace/symbol cannot answer this. It searches every project at once, so a library two modules use
- * in different versions is found in both; it leaves the test classpath out, since java.search.scope is main for the
+ * in different versions is found in both; it leaves the libraries out, since java.search.scope is projectOnly for the
  * analysis's sake; and it knows no members. The Java model resolves the name as the compiler does and also knows the
  * types a type extends, where a member it inherits is found.
  */

@@ -31,7 +31,7 @@ class JdtlsArchiveTest {
         RunArgs args = new RunArgs();
 
         assertEquals(RunArgs.JDTLS_MIRRORED_ARCHIVE, args.resolveJdtlsArchiveName());
-        assertEquals("https://github.com/codiqo/codiqo/releases/download/jdtls-1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz",
+        assertEquals("https://github.com/codiqo/codiqo/releases/download/jdtls-1.64.0/jdt-language-server-1.64.0-202612071418.tar.gz",
                 args.jdtlsArchiveUrl().toString());
         assertEquals(Optional.of(RunArgs.JDTLS_MIRRORED_SHA256), args.jdtlsArchiveSha256());
         assertEquals(RunArgs.JDTLS_MIRRORED_VERSION, args.effectiveJdtlsVersion());
@@ -77,7 +77,9 @@ class JdtlsArchiveTest {
         Files.createFile(cache.resolve("jdt-language-server-1.63.0-202610201200.tar.gz.tmp"));
         Files.createFile(cache.resolve("jdt-language-server-1.62.0-202610301200.tar.gz"));
 
-        assertEquals(ARCHIVE, new RunArgs().pinnedJdtlsArchiveName(cache));
+        RunArgs args = new RunArgs();
+        args.setJdtlsVersion("1.63.0");
+        assertEquals(ARCHIVE, args.pinnedJdtlsArchiveName(cache));
     }
     private static URL latest() throws Exception {
         return new RunArgs().jdtlsBaseUrl().addPathSegment("latest.txt").build().url();

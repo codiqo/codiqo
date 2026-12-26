@@ -320,7 +320,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
             }
             versions.load(stream);
             if (args.isJdtLombokAgent()) {
-                args.getAgents().addAll(resolve(new DefaultArtifact(LOMBOK_GROUP_ID, LOMBOK_ARTIFACT_ID, JAR_EXTENSION, requiredVersion(versions, "lombok.version"))));
+                args.getAgents().addAll(resolve(new DefaultArtifact(LOMBOK_GROUP_ID, LOMBOK_ARTIFACT_ID, JAR_EXTENSION, requiredVersion(versions, "lombok.agent.version"))));
             }
         } catch (IOException err) {
             throw new MojoExecutionException(err);

@@ -295,6 +295,15 @@ class BuildFailuresTest {
         assertFalse(failure.getDetail().contains("jacocoTestReport"), failure.getDetail());
     }
     @Test
+    void aModuleIsMissingOnlyWhenNoPartOfTheFailureIsADownload() {
+        Throwable notFound = new ModuleVersionNotFoundException("Could not find com.example:agent:1.0.");
+        Throwable download = new IllegalStateException("Could not GET 'https://repo.example/agent-1.0.pom'.", new IllegalStateException("Received status code 503 from server"));
+
+        assertTrue(BuildFailures.isMissing(new Unresolved("Could not resolve all files for configuration 'agent'.", List.of(notFound))));
+        assertFalse(BuildFailures.isMissing(new Unresolved("Could not resolve all files for configuration 'agent'.", List.of(download))));
+        assertFalse(BuildFailures.isMissing(new Unresolved("Could not resolve all files for configuration 'agent'.", List.of(notFound, download))));
+    }
+    @Test
     void noTaskFailedNoFailure() {
         assertEquals(Optional.empty(), BuildFailures.classify(Map.of(), Map.of()));
     }

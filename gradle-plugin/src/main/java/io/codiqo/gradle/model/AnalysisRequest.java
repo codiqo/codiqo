@@ -58,6 +58,8 @@ public class AnalysisRequest implements Serializable {
 
     private String lombokAgentJar;
     private String lombokAgentError;
+    /** no repository that was asked has the jar, which the next run would find just the same */
+    private boolean lombokAgentMissing;
 
     /** the daemon's JDK and the toolchain arguments it was given, for the language server's import of the build */
     private String gradleJavaHome;

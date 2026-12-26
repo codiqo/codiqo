@@ -42,6 +42,7 @@ import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.SymbolKind;
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
 
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
@@ -63,8 +64,7 @@ import lombok.RequiredArgsConstructor;
  * hierarchy, implementation and definition queries resolve a name through the compiler's bindings, so an overload, a
  * call through an interface or a superclass and a method reference are told apart, and a library type resolves to the
  * jar the build resolved. Callers come from the workspace's own sources, its tests included, the scope the analysis counts
- * its callers in (codiqo-jdtls-extension's sources-only caller search); references leave the tests out
- * ({@code java.search.scope} main).
+ * its callers in ({@code java.search.scope} projectOnly); references leave the tests out.
  */
 @RequiredArgsConstructor
 public class JdtCodeNavigation implements CodeNavigation {
@@ -74,6 +74,8 @@ public class JdtCodeNavigation implements CodeNavigation {
      */
     private static final String LIBRARY_PREFIX = "jdt://contents/";
     private static final String FILE_URI_PREFIX = "file:";
+    /** what a reference is said to lie in when the server cannot tell whether its file is a test */
+    private static final String UNPLACED_FILE = "a file that may be a test";
     /** where jdt.ls points every definition in a class it has no source for */
     private static final Range CLASS_START = new Range(new Position(0, 0), new Position(0, 0));
     /** the types the call hierarchy names, which are no member to look for: an enum can have a constant of its own name */
@@ -190,7 +192,8 @@ public class JdtCodeNavigation implements CodeNavigation {
      * searches every library on the classpath as well, which ships its sources (the JDK always does): asked for
      * StringBuilder in a project of four classes, it took six seconds and listed hundreds of the JDK's own lines, and a
      * widely used type in a large project would run past the query timeout. Where the repository uses a library's symbol
-     * is a text search for its name, which grep does well.
+     * is a text search for its name, which grep does well. The search covers the test folders as well, so each file it
+     * names is looked up once and a test's lines are left out.
      */
     private CodeAnswer referencesOf(String path, int line, String symbol) throws IOException {
         Location at = locate(path, line, symbol);
@@ -202,12 +205,35 @@ public class JdtCodeNavigation implements CodeNavigation {
 
         Map<String, List<String>> read = Maps.newHashMap();
         List<CodeReference> toReturn = Lists.newArrayList();
+        Map<String, Optional<Boolean>> tests = Maps.newHashMap();
         for (Location found : searched(await(jdt.references(at)), path)) {
             if (Strings.CS.startsWith(found.getUri(), FILE_URI_PREFIX)) {
-                toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), StringUtils.EMPTY, 0, 0, read));
+                Optional<Boolean> test = isTest(found.getUri(), tests);
+                if (BooleanUtils.isFalse(test.orElse(false))) {
+                    String member = test.isPresent() ? StringUtils.EMPTY : UNPLACED_FILE;
+                    toReturn.add(reference(found.getUri(), found.getRange().getStart().getLine(), member, 0, 0, read));
+                }
             }
         }
         return answer(at, toReturn);
+    }
+    /**
+     * Empty for a file jdt.ls refuses to answer for, whose lines are listed as possibly a test's. It cannot place one that a
+     * module reads from outside its own directory while the aggregator's project still hides it (see ShadowingProjects),
+     * which is so for every question asked before the build is known, and one such file failed the whole question.
+     */
+    private Optional<Boolean> isTest(String uri, Map<String, Optional<Boolean>> tests) throws IOException {
+        if (BooleanUtils.isFalse(tests.containsKey(uri))) {
+            try {
+                tests.put(uri, Optional.of(await(jdt.isTestFile(uri))));
+            } catch (IOException err) {
+                if (ExceptionUtils.indexOfType(err, ResponseErrorException.class) < 0) {
+                    throw err;
+                }
+                tests.put(uri, Optional.empty());
+            }
+        }
+        return tests.get(uri);
     }
     /**
      * Only the repository's own implementations are listed, the symbol's own declaration left out. jdt.ls also lists

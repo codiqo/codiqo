@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -49,12 +50,14 @@ import io.codiqo.gradle.model.AnalysisRequest;
 import io.codiqo.gradle.model.ModuleBuildData;
 import io.codiqo.gradle.model.ModuleData;
 import io.codiqo.submit.CommitBuildFailedException;
+import io.codiqo.submit.ProjectHalts;
 import io.codiqo.submit.SubmissionAssembly;
 import io.codiqo.submit.auth.CredentialStore;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitOutcome;
 import io.codiqo.submit.outcome.CompileFailure;
 import io.codiqo.submit.outcome.ModuleBuild;
+import io.codiqo.util.DownloadFailedException;
 import org.apache.commons.collections4.CollectionUtils;
 
 /** a build-failed commit is routed as on Maven */
@@ -330,6 +333,20 @@ class AnalysisEngineDegradedTest {
         args.setSkipOnBuildFailure(true);
         BuildVerdict.Failed tolerated = assertInstanceOf(BuildVerdict.Failed.class, new GradleCommitBuild(request, args, LOGS).compile());
         assertEquals(1, tolerated.getCompileFailure().getErrors().size(), "the same build, tolerated, sends them");
+    }
+    /** a lombok that could not be downloaded leaves the project to its next run, one no repository has halts it */
+    @Test
+    void onlyALombokNoRepositoryHasHaltsTheProject() throws Exception {
+        RevCommit commit = commit(APP_SOURCE, "package p.app;\n\nclass App {\n}\n");
+        AnalysisRequest request = request();
+        request.setBuildFailureDetail(null);
+        request.setLombokAgentError("codiqo could not resolve lombok");
+
+        GradleCommitBuild build = new GradleCommitBuild(request, args(commit), LOGS);
+        assertTrue(ProjectHalts.haltsNothing(assertThrows(DownloadFailedException.class, build::compile)));
+
+        request.setLombokAgentMissing(true);
+        assertFalse(ProjectHalts.haltsNothing(assertThrows(IllegalStateException.class, build::compile)));
     }
     /** a build whose projects were not read, as when a classpath did not resolve, sends no compile errors */
     @Test
