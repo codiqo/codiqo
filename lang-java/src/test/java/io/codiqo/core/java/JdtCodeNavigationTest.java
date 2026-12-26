@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -19,6 +20,7 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.stream.Collectors;
 
 import javax.tools.ToolProvider;
 
@@ -26,6 +28,12 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.lsp4j.CallHierarchyIncomingCall;
+import org.eclipse.lsp4j.CallHierarchyItem;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.SymbolKind;
+import org.eclipse.lsp4j.SymbolTag;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -470,6 +478,46 @@ class JdtCodeNavigationTest {
                 }
             }
             """;
+    private static final String ALARM = """
+            package com.example;
+
+            public class Alarm {
+                public void ring(String why) {
+                }
+                interface Bell { void strike(); }
+                public Bell later() {
+                    return () -> {
+                        ring("lambda");
+                        new Bell() {
+                            @Deprecated
+                            public void strike() {
+                                ring("anonymous class in a lambda");
+                                Bell last = () -> ring("lambda in it");
+                            }
+                        }.strike();
+                    };
+                }
+                public void now() {
+                    ring("method");
+                }
+            }
+            """;
+    private static final String SIREN = """
+            package com.example;
+
+            public class Siren {
+                protected Siren() {
+                }
+                static class Loud extends Siren {
+                    static final String NAME = String.valueOf(1);
+                }
+                static class Quiet extends Siren {
+                    Quiet() {
+                        super();
+                    }
+                }
+            }
+            """;
     private static final String SOURCES = "src/main/java/com/example/";
     private static final String TEST_SOURCES = "src/test/java/com/example/";
     /** long enough for a question the analysis's hold failed to stop to be answered */
@@ -516,6 +564,8 @@ class JdtCodeNavigationTest {
         Files.writeString(pkg.resolve("Adrift.java"), ADRIFT);
         Files.writeString(pkg.resolve("Heir.java"), HEIR);
         Files.writeString(pkg.resolve("Desk.java"), DESK);
+        Files.writeString(pkg.resolve("Alarm.java"), ALARM);
+        Files.writeString(pkg.resolve("Siren.java"), SIREN);
         Files.writeString(Files.createDirectories(root.resolve("src/main/java/com/other")).resolve("Base.java"), BASE);
         Files.writeString(Files.createDirectories(root.resolve(TEST_SOURCES)).resolve("OrdersCheck.java"), ORDERS_CHECK);
 
@@ -657,6 +707,38 @@ class JdtCodeNavigationTest {
     @Test
     void aClassWithADelegateHasItsCallers() throws Exception {
         assertEquals(List.of(SOURCES + "Desk.java:11"), places(navigation.callers(SOURCES + "Desk.java", 7, "open").getPlaces()));
+    }
+    /**
+     * The server's own search names the method of an anonymous class in a lambda by a place its model of the file does not
+     * have, and one such caller failed the search for all of them.
+     */
+    @Test
+    void aCallerInAnAnonymousClassInALambdaIsListedWithTheOthers() throws Exception {
+        List<CodeReference> callers = navigation.callers(SOURCES + "Alarm.java", 4, "ring").getPlaces();
+
+        assertEquals(List.of(SOURCES + "Alarm.java:13", SOURCES + "Alarm.java:14", SOURCES + "Alarm.java:20", SOURCES + "Alarm.java:9"), places(callers));
+        assertEquals(List.of("now() : void", "strike() : void", "strike() : void", "strike() : void"), callers.stream().map(CodeReference::getMember).sorted().toList());
+        assertEquals(places(callers), places(navigation.callers(SOURCES + "Alarm.java", 20, "ring").getPlaces()));
+    }
+    /** the kind and the tags travel as numbers, which a plain Gson reads as null without a word */
+    @Test
+    void theExtensionsCallersKeepTheirKindAndTags() throws Exception {
+        Range ring = new Range(new Position(3, 4), new Position(4, 5));
+        CallHierarchyItem item = new CallHierarchyItem("ring(String)", SymbolKind.Method, root.resolve(SOURCES + "Alarm.java").toUri().toString(), ring, ring);
+
+        List<CallHierarchyItem> callers = importer.callHierarchyIncomingCalls(item).get(ANSWER_SECONDS, TimeUnit.SECONDS).stream()
+                .map(CallHierarchyIncomingCall::getFrom).toList();
+
+        assertEquals(Set.of(SymbolKind.Method), callers.stream().map(CallHierarchyItem::getKind).collect(Collectors.toSet()));
+        assertEquals(List.of("strike() : void"), callers.stream().filter(from -> List.of(SymbolTag.Deprecated).equals(from.getTags())).map(CallHierarchyItem::getName).toList());
+    }
+    /** a class without a constructor calls its superclass's from code no file has, which failed the search as well */
+    @Test
+    void aClassWithoutAConstructorCallsItsSuperclassesOnce() throws Exception {
+        List<CodeReference> callers = navigation.callers(SOURCES + "Siren.java", 4, "Siren").getPlaces();
+
+        assertEquals(List.of(SOURCES + "Siren.java:11", SOURCES + "Siren.java:6"), places(callers));
+        assertEquals(List.of("Loud", "Quiet()"), callers.stream().map(CodeReference::getMember).sorted().toList());
     }
     /**
      * References leave the tests out, since a type is named in every test of it, and the

@@ -11,7 +11,7 @@
     <artifactId>codiqo-jdtls-extension</artifactId>
     <packaging>jar</packaging>
     <name>Codiqo jdt.ls Extension</name>
-    <description>OSGi bundle loaded into the Eclipse JDT language server through its initializationOptions bundles: delegate commands that limit call hierarchy searches to the sources of the workspace's Java projects, wait for the workspace to be initialized, find a declaration by its name, and keep source jars off the libraries. Embedded in codiqo-lang-java, which extracts it next to the server it starts.</description>
+    <description>OSGi bundle loaded into the Eclipse JDT language server through its initializationOptions bundles: delegate commands that find a method's callers where the server's own search fails, wait for the workspace to be initialized, find a declaration by its name, and keep source jars off the libraries. Embedded in codiqo-lang-java, which extracts it next to the server it starts.</description>
     <properties>
         <!-- loaded into the Eclipse JDT language server, whose JDK may be Java 21 for a server release before 1.62
              (LanguageServerJdk): a class file newer than that JDK fails to load there ("Unsupported class file major
@@ -44,6 +44,11 @@
             <artifactId>org.eclipse.core.jobs</artifactId>
             <scope>provided</scope>
         </dependency>
+        <dependency>
+            <groupId>org.eclipse.lsp4j</groupId>
+            <artifactId>org.eclipse.lsp4j</artifactId>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>
@@ -73,7 +78,7 @@
                             <Bundle-SymbolicName>io.codiqo.jdtls.extension;singleton:=true</Bundle-SymbolicName>
                             <Bundle-Version>1.0.0</Bundle-Version>
                             <Bundle-RequiredExecutionEnvironment>JavaSE-21</Bundle-RequiredExecutionEnvironment>
-                            <Require-Bundle>org.eclipse.core.runtime,org.eclipse.core.resources,org.eclipse.jdt.core,org.eclipse.jdt.core.manipulation,org.eclipse.jdt.ls.core</Require-Bundle>
+                            <Require-Bundle>org.eclipse.core.runtime,org.eclipse.core.resources,org.eclipse.jdt.core,org.eclipse.jdt.core.manipulation,org.eclipse.jdt.ls.core,org.eclipse.lsp4j</Require-Bundle>
                         </manifestEntries>
                     </archive>
                 </configuration>
