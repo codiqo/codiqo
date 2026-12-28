@@ -204,14 +204,14 @@ public class CoordinatorAnswerKind implements AnswerKind<CoordinatorAnswerKind.C
     }
 
     /**
-     * The coordinator's blastRadiusAnalysis as its prompt asks for it. Only these fields are taken from the review; the
-     * caller counts are the analysis's own. The nested object written the old way fails the read: its "signatureChanges"
-     * is not a list. The signature fields stay null when the answer leaves them out, so a blastRadiusAnalysis without any
-     * of them carries no signature changes at all rather than a judgment of none, as an answer without the nested object
-     * did. One that names only some of them gets the defaults the nested object gave a left-out field: not breaking, no
-     * signatures. Both answers that failed on the nested object left one out, one of them hasBreakingChanges beside a
-     * breakingChangeType while its explanation said no caller breaks; requiring the field would fail such answers, and
-     * reading its absence as breaking would charge the breaking-change penalty the explanation rules out.
+     * The coordinator's moduleImpact as its prompt asks for it. Only these fields are taken from the review; the caller
+     * counts are the analysis's own. The nested object written the old way fails the read: its "signatureChanges" is not a
+     * list. The signature fields stay null when the answer leaves them out, so a moduleImpact without any of them carries
+     * no signature changes at all rather than a judgment of none, as an answer without the nested object did. One that
+     * names only some of them gets the defaults the nested object gave a left-out field: not breaking, no signatures. Both
+     * answers that failed on the nested object left one out, one of them hasBreakingChanges beside a breakingChangeType
+     * while its explanation said no caller breaks; requiring the field would fail such answers, and reading its absence as
+     * breaking would charge the breaking-change penalty the explanation rules out.
      */
     @Data
     @NoArgsConstructor
