@@ -1,6 +1,7 @@
 package io.codiqo.core.java;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -337,6 +338,18 @@ class JdtCodeNavigationTest {
             import org.gone.Outer.Inner;
             import module java.sql;
             import static org.gone.Vault.seal;
+            import static org.gone.Rack.Slot;
+            import static com.lib.Vault.Vanished;
+            import static com.lib.Vault.NAME;
+            import static com.lib.Vault.Annex.Coin;
+            import static com.example.Adrift.CLOSED;
+            import static com.example.Account.getTotal;
+            import static org.gone.Factories.Shelf;
+            import static com.lib.Vault;
+            import static com.example.Heir.Fields;
+            import static com.example.Heir.Keys.total;
+            import static com.example.Siren.Muted;
+            import static com.example.Siren.Distant.Fields;
             import static Unfinished;
 
             public class Adrift extends org.gone.Parent {
@@ -478,7 +491,7 @@ class JdtCodeNavigationTest {
     private static final String HEIR = """
             package com.example;
 
-            public abstract class Heir extends com.other.Base implements com.other.Base.Named {
+            @lombok.experimental.FieldNameConstants public abstract class Heir extends com.other.Base implements com.other.Base.Named {
             }
             """;
     private static final String DESK = """
@@ -523,7 +536,7 @@ class JdtCodeNavigationTest {
     private static final String SIREN = """
             package com.example;
 
-            public class Siren {
+            @Deprecated public class Siren {
                 protected Siren() {
                 }
                 static class Loud extends Siren {
@@ -533,6 +546,8 @@ class JdtCodeNavigationTest {
                     Quiet() {
                         super();
                     }
+                }
+                abstract static class Distant extends Heir {
                 }
             }
             """;
@@ -1064,13 +1079,34 @@ class JdtCodeNavigationTest {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "StringUtils.length"));
         assertTrue(err.getMessage().contains("It may be declared in `org.gone.StringUtils`, which the classpath"), err.getMessage());
 
-        Map<String, String> missing = Map.of("org.gone.StringUtils.length", "org.gone.StringUtils", "org.gone.Outer.run", "org.gone.Outer.Inner", "org.gone.Vault.put", "org.gone.Vault");
+        Map<String, String> missing = Map.ofEntries(
+                Map.entry("org.gone.StringUtils.length", "org.gone.StringUtils"),
+                Map.entry("org.gone.Outer.run", "org.gone.Outer.Inner"),
+                Map.entry("org.gone.Vault.put", "org.gone.Vault"),
+                Map.entry("org.gone.Rack.Slot.run", "org.gone.Rack"),
+                Map.entry("Slot.run", "org.gone.Rack"),
+                Map.entry("Rack.Slot.run", "org.gone.Rack"),
+                Map.entry("Outer.Inner.run", "org.gone.Outer.Inner"),
+                Map.entry("CLOSED.run", "org.gone.Parent"),
+                Map.entry("Muted.run", "com.example.Siren.Muted"),
+                Map.entry("Shelf.vanished", "org.gone.Factories"),
+                Map.entry("com.lib.Vault.Vanished.run", "com.lib.Vault.Vanished"),
+                Map.entry("Vanished.run", "com.lib.Vault.Vanished"));
         missing.forEach((asked, imported) -> {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, asked));
-            assertTrue(refused.getMessage().contains("It may be declared in `" + imported + "`, which the classpath"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("It may be declared in `" + imported + "`, which the classpath"), asked + ": " + refused.getMessage());
         });
         err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "java.sql.Connection.unwrapAll"));
         assertTrue(err.getMessage().contains("`unwrapAll` is neither written in `java.sql.Connection`"), err.getMessage());
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "com.lib.Vault.NAME.length"));
+        assertTrue(err.getMessage().contains("no type on the classpath of the file's module has it either"), err.getMessage());
+        for (String generated : List.of("getTotal.length", "Fields.total", "total.length")) {
+            err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, generated));
+            assertFalse(err.getMessage().contains("It may be declared in"), err.getMessage());
+        }
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "Vault.copy"));
+        assertTrue(err.getMessage().contains("`copy` is neither written in `com.lib.Vault`"), err.getMessage());
+        assertEquals(1, navigation.definitions(SOURCES + "Adrift.java", 7, "Coin.cents").getPlaces().size());
         assertEquals(3, navigation.definitions(SOURCES + "Adrift.java", 7, "Vault.put").getPlaces().size());
 
         err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Adrift.close"));

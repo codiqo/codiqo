@@ -9,6 +9,7 @@ import java.util.TreeSet;
 
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.jdt.core.Flags;
+import org.eclipse.jdt.core.IAnnotation;
 import org.eclipse.jdt.core.ICompilationUnit;
 import org.eclipse.jdt.core.IField;
 import org.eclipse.jdt.core.IImportDeclaration;
@@ -44,6 +45,8 @@ public class DeclarationsByName implements IDelegateCommandHandler {
     private static final int MAX_TYPES = 5;
     /** the line of a declaration in a class without sources, whose text only the server's decompiler writes */
     private static final int NO_SOURCE = -1;
+    /** Lombok's annotations that add a nested type to the class: its builder, or the names of its fields */
+    private static final Set<String> GENERATES_TYPE = Set.of("Builder", "SuperBuilder", "FieldNameConstants");
 
     /**
      * The arguments are the file's URI and the name. Answers {@code types}, the full names of the types the name or its
@@ -223,18 +226,16 @@ public class DeclarationsByName implements IDelegateCommandHandler {
             return toReturn;
         }
 
-        String outermost = name.indexOf('.') < 0 ? name : name.substring(0, name.indexOf('.'));
         for (IImportDeclaration imported : file.getImports()) {
-            String type = imported.getElementName();
-            boolean isStatic = Flags.isStatic(imported.getFlags());
-            /** a static import names a member, and does not let the file write the member's type by its simple name */
-            if (isStatic) {
-                type = type.substring(0, Math.max(0, type.lastIndexOf('.')));
+            Set<String> absent = Set.of();
+            if (Flags.isStatic(imported.getFlags())) {
+                absent = absentFromStatic(project, imported, name, monitor);
+            } else if (!imported.isOnDemand() && !Flags.isModule(imported.getFlags()) && isAskedOf(name, imported.getElementName())
+                    && Objects.isNull(project.findType(imported.getElementName(), monitor))) {
+                absent = Set.of(imported.getElementName());
             }
-            boolean asked = !isStatic && type.endsWith("." + outermost) || (name + ".").startsWith(type + ".")
-                    || isTypeName(name.substring(name.lastIndexOf('.') + 1)) && type.startsWith(name + ".");
-            if ((isStatic || !imported.isOnDemand()) && !Flags.isModule(imported.getFlags()) && asked && Objects.isNull(project.findType(type, monitor))) {
-                missing.add(type);
+            if (!absent.isEmpty()) {
+                missing.addAll(absent);
                 return toReturn;
             }
         }
@@ -246,6 +247,85 @@ public class DeclarationsByName implements IDelegateCommandHandler {
             }
         }
         return toReturn;
+    }
+    /**
+     * Whether the name is what is imported, or something inside it, by its full name or by as many of its last segments
+     * as the name writes ({@code Entry} or {@code Map.Entry}), or is the type around it.
+     */
+    private static boolean isAskedOf(String name, String imported) {
+        String written = imported;
+        while (!written.isEmpty()) {
+            if ((name + ".").startsWith(written + ".")) {
+                return true;
+            }
+            int next = written.indexOf('.');
+            written = next < 0 ? "" : written.substring(next + 1);
+        }
+        return isTypeName(name.substring(name.lastIndexOf('.') + 1)) && imported.startsWith(name + ".");
+    }
+    /**
+     * What a static import the name is asked of needs and the classpath does not have. The import says no more than a
+     * type and a name in it, which can be a field's, a method's or a nested type's. So the type is what is missing when
+     * it is not there, whichever of these the name is, and the import itself only when the type is there without
+     * anything of that name, inherited or its own. Nothing is said to be missing that can be generated (see {@link
+     * #canBeGenerated}). When one of its supertypes is not there either, the name can be that
+     * one's, which is then what is missing.
+     */
+    private static Set<String> absentFromStatic(IJavaProject project, IImportDeclaration imported, String name, IProgressMonitor monitor) throws JavaModelException {
+        String full = imported.getElementName();
+        int nameAt = full.lastIndexOf('.');
+        /** a type of a package cannot be imported this way, but a file that does so by mistake still names one that is there */
+        if (nameAt < 0 || Objects.nonNull(project.findType(full, monitor))) {
+            return Set.of();
+        }
+
+        String declaringName = full.substring(0, nameAt);
+        IType declaring = project.findType(declaringName, monitor);
+        if (Objects.isNull(declaring)) {
+            int declaringAt = declaringName.lastIndexOf('.');
+            IType outer = declaringAt < 0 ? null : project.findType(declaringName.substring(0, declaringAt), monitor);
+            if (Objects.nonNull(outer) && canBeGenerated(outer, declaringName.substring(declaringAt + 1), monitor)) {
+                return Set.of();
+            }
+
+            boolean inside = (name + ".").startsWith(declaringName + ".");
+            return inside || isAskedOf(name, full) ? Set.of(declaringName) : Set.of();
+        }
+
+        Set<String> toReturn = new TreeSet<>();
+        if (!imported.isOnDemand() && isAskedOf(name, full) && !declaringName.equals(name)) {
+            String simple = full.substring(nameAt + 1);
+            boolean isThere = !members(declaring, simple, toReturn, monitor).isEmpty();
+            for (IType type : lineage(declaring, declaring.newSupertypeHierarchy(monitor))) {
+                isThere |= type.getType(simple).exists();
+            }
+            if (isThere) {
+                return Set.of();
+            }
+            if (toReturn.isEmpty() && !canBeGenerated(declaring, simple, monitor)) {
+                toReturn.add(full);
+            }
+        }
+        return toReturn;
+    }
+    /**
+     * Whether the type can have, or inherit, a member of the name that the Java model does not know. A class file has
+     * them all, but the model of a source leaves out what the compiler adds, such as an enum's {@code values}, and what
+     * Lombok does. A nested type is only ever Lombok's, asked for by an annotation on the type or on one of its methods.
+     */
+    private static boolean canBeGenerated(IType type, String member, IProgressMonitor monitor) throws JavaModelException {
+        for (IType declaring : lineage(type, type.newSupertypeHierarchy(monitor))) {
+            if (!declaring.isBinary()) {
+                List<IAnnotation> annotations = new ArrayList<>(List.of(declaring.getAnnotations()));
+                for (IMethod method : declaring.getMethods()) {
+                    annotations.addAll(List.of(method.getAnnotations()));
+                }
+                if (!isTypeName(member) || annotations.stream().map(IAnnotation::getElementName).anyMatch(name -> GENERATES_TYPE.contains(name.substring(name.lastIndexOf('.') + 1)))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
     /** the full names of the types on the project's classpath that are the name or end with it */
     private static Set<String> fullNames(IJavaProject project, String name, IProgressMonitor monitor) throws JavaModelException {
