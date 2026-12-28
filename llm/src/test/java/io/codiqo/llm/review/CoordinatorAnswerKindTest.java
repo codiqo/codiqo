@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import io.codiqo.llm.client.LlmJson;
 import io.codiqo.llm.schema.LlmScoringResponse;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 class CoordinatorAnswerKindTest {
@@ -31,7 +32,7 @@ class CoordinatorAnswerKindTest {
     @Test
     void theCoordinatorWritesTheSignatureChangesFlat() {
         LlmScoringResponse.BlastRadiusAnalysis blast = read("""
-                {"summary": "s", "blastRadiusAnalysis": {"moduleType": "CORE_LIBRARY", "signatureChanges": ["Mails.send(String, Locale)"],
+                {"summary": "s", "moduleImpact": {"moduleType": "CORE_LIBRARY", "signatureChanges": ["Mails.send(String, Locale)"],
                  "hasBreakingChanges": true, "breakingChangeType": "PARAMETER_ADDED", "explanation": "every caller of send passes a locale now"}}
                 """).getAssessment().getBlastRadiusAnalysis();
 
@@ -48,11 +49,11 @@ class CoordinatorAnswerKindTest {
     @Test
     void theShapesWrittenForTheNestedObjectAreTheFormatNow() {
         LlmScoringResponse.SignatureChanges typeOnly = read("""
-                {"blastRadiusAnalysis": {"moduleType": "LEAF_APPLICATION", "signatureChanges": ["OrderEvent.note: String -> Masked<String>"],
+                {"moduleImpact": {"moduleType": "LEAF_APPLICATION", "signatureChanges": ["OrderEvent.note: String -> Masked<String>"],
                  "breakingChangeType": "PARAMETER_CHANGED", "explanation": "the one outside consumer passes the event through"}}
                 """).getAssessment().getBlastRadiusAnalysis().getSignatureChanges();
         LlmScoringResponse.SignatureChanges flagOnly = read("""
-                {"blastRadiusAnalysis": {"moduleType": "LEAF_APPLICATION", "signatureChanges": ["Digests.legacy(Order) removed"],
+                {"moduleImpact": {"moduleType": "LEAF_APPLICATION", "signatureChanges": ["Digests.legacy(Order) removed"],
                  "hasBreakingChanges": false, "explanation": "the removed overload had no callers"}}
                 """).getAssessment().getBlastRadiusAnalysis().getSignatureChanges();
 
@@ -61,15 +62,25 @@ class CoordinatorAnswerKindTest {
         assertEquals(List.of("Digests.legacy(Order) removed"), flagOnly.getChangedSignatures());
         assertFalse(flagOnly.isHasBreakingChanges());
     }
-    /** a blastRadiusAnalysis without any signature field carries no signature changes, not a judgment that there are none */
+    /** a moduleImpact without any signature field carries no signature changes, not a judgment that there are none */
     @Test
     void aBlastRadiusWithoutSignatureFieldsHasNoSignatureChanges() {
         LlmScoringResponse.BlastRadiusAnalysis blast = read("""
-                {"blastRadiusAnalysis": {"moduleType": "LEAF_APPLICATION", "explanation": "a deployable service nothing else depends on"}}
+                {"moduleImpact": {"moduleType": "LEAF_APPLICATION", "explanation": "a deployable service nothing else depends on"}}
                 """).getAssessment().getBlastRadiusAnalysis();
 
         assertEquals(LlmScoringResponse.ModuleType.LEAF_APPLICATION, blast.getModuleType());
         assertNull(blast.getSignatureChanges());
+    }
+    /**
+     * the coordinator writes the three bug lists in one go and seldom comes back for a field that sorts before the last of
+     * them, as blastRadiusAnalysis did under its own name
+     */
+    @Test
+    void noOtherRequiredFieldSortsBeforeTheLastBugList() {
+        List<String> required = CoordinatorAnswerKind.schema().path("required").valueStream().map(JsonNode::asString).sorted().toList();
+
+        assertEquals(List.of("blocking", "major", "minor"), required.subList(0, 3));
     }
     /** a coordinator once collapsed every reviewer's labels into their category names; the rest must still read */
     @Test
@@ -88,10 +99,10 @@ class CoordinatorAnswerKindTest {
     @Test
     void theNestedSignatureChangesObjectIsRefusedUnderItsPath() {
         String refusal = refusal(tasks("""
-                {"blastRadiusAnalysis": {"moduleType": "CORE_LIBRARY", "signatureChanges": {"hasBreakingChanges": true, "changedSignatures": ["Api.send(String)"]}}}
+                {"moduleImpact": {"moduleType": "CORE_LIBRARY", "signatureChanges": {"hasBreakingChanges": true, "changedSignatures": ["Api.send(String)"]}}}
                 """));
 
-        assertTrue(refusal.startsWith("blastRadiusAnalysis.signatureChanges: "), refusal);
+        assertTrue(refusal.startsWith("moduleImpact.signatureChanges: "), refusal);
     }
     /** the work split is read with the answer, every area a task with its paths */
     @Test

@@ -67,7 +67,7 @@ class AnswerKindsTest {
                         {"tasks":[{"paths":["a/"],"findings":0}],"blocking":[],"major":[],"minor":[],"summary":"Adds a cancel endpoint",
                          "tags":{"technical":[],"functional":[]},"taskTypes":[],"taskComplexity":1,"taskComplexityRationale":"one guard",
                          "qualityDimensions":{},"qualityMultiplier":{"architectureAnalysis":{"solidViolations":[],"architectureIssues":[]}},
-                         "blastRadiusAnalysis":{"moduleType":"LEAF_APPLICATION","explanation":"nothing depends on it"},
+                         "moduleImpact":{"moduleType":"LEAF_APPLICATION","explanation":"nothing depends on it"},
                          "requiresSeniorReview":0,"seniorReviewReasons":[]}"""),
                 Arguments.of(AnswerTool.ANSWER, "full", new CoordinatorAnswerKind(), """
                         {"tasks":[{"paths":["a/","README.md"],"findings":1}],"blocking":[],"major":[%s],"minor":[],"summary":"Adds a cancel endpoint",
@@ -76,7 +76,7 @@ class AnswerKindsTest {
                          "qualityDimensions":{"architectureImpact":%2$s,"concurrencyRisk":%2$s,"integrationSurface":%2$s,"dataIntegrity":%2$s,
                           "securitySensitivity":%2$s,"scalabilityImpact":%2$s,"observability":%2$s,"resilience":%2$s,"performance":%2$s},
                          "qualityMultiplier":{"architectureAnalysis":{"solidViolations":["OrderService opens its own streams"],"architectureIssues":["a controller reads the database"]}},
-                         "blastRadiusAnalysis":{"moduleType":"CORE_LIBRARY","signatureChanges":["Orders.cancel(Order, Reason)"],"hasBreakingChanges":true,
+                         "moduleImpact":{"moduleType":"CORE_LIBRARY","signatureChanges":["Orders.cancel(Order, Reason)"],"hasBreakingChanges":true,
                           "breakingChangeType":"PARAMETER_ADDED","explanation":"every caller of cancel passes a reason now"},
                          "requiresSeniorReview":7,"seniorReviewReasons":["changes how an order is cancelled"]}""".formatted(BUG, DIMENSION)),
                 Arguments.of(AnswerTool.LABELS, "least", new LabelsAnswerKind(LISTED), """

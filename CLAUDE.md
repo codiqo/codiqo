@@ -1883,13 +1883,19 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   a no-op prompt ("noop", "reply with an empty report", "answer yes or no") whose reply, read as the newest answer,
   failed one review and silently emptied two reviewers' reports. A later call changes nothing and is logged as a
   warning. A reviewer cut off at its step cap and continued gives its review in its second turn, its first call.
-- **The coordinator writes `blastRadiusAnalysis` flat**: `signatureChanges` is the list of changed signatures, with
-  `hasBreakingChanges` and `breakingChangeType` beside it (`CoordinatorAnswerKind`'s `FlatBlastRadius`, read through
-  its assessment mix-in). Asked for the nested `signatureChanges` object, GLM-5.3 wrote it as the list in 2 of
-  about 100 reviews and failed them. `LlmScoringResponse` keeps the nested object everywhere else, the server included.
+- **The coordinator writes the blast radius flat, as `moduleImpact`**: `signatureChanges` is the list of changed
+  signatures, with `hasBreakingChanges` and `breakingChangeType` beside it (`CoordinatorAnswerKind`'s
+  `FlatBlastRadius`, read through its assessment mix-in). Asked for the nested `signatureChanges` object, GLM-5.3 wrote
+  it as the list in 2 of about 100 reviews and failed them. `LlmScoringResponse` keeps the nested object everywhere
+  else, the server included.
 - **The coordinator's prompt ends its answer's description with every field the schema requires**, read from the schema
-  (`requiredFields`). Described only in parts, the first call often came without `blastRadiusAnalysis`, was refused and
-  had to be repeated.
+  (`requiredFields`), since the prompt describes the answer in parts.
+- **No required field of the coordinator's answer but the bug lists sorts before `minor`.** GLM-5.3 writes a call's
+  fields in alphabetical order, but often starts at `blocking` and goes on through `major` and `minor` in one go, so
+  `blastRadiusAnalysis`, which sorts right before them, was regularly left out, the call refused and the answer
+  repeated. Listing the required fields in the prompt did not help, and neither did `callerImpact`, which sorts between
+  the lists. The answer names it `moduleImpact`, and the assessment mix-in reads it back into
+  `LlmScoringResponse.blastRadiusAnalysis`.
 - **The coordinator's `qualityDimensions` is an object keyed by dimension name**, and `assess-coordinator` shows one
   entry of it. Asked "for each of architectureImpact, …: {score, rationale, qualityGateMet}" without the wrapper,
   GLM-5.3 wrote a list in 2 of 48 reviews (once of single-key objects, once of nameless score objects whose dimension

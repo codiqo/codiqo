@@ -199,7 +199,7 @@ class OpenCodeReviewConfigTest {
                 .path("agents").path(OpenCodeReviewConfig.COORDINATOR).path("system").asString();
 
         assertTrue(coordinator.contains("at its top level: tasks, blocking, major, minor, summary, tags, taskTypes, taskComplexity, taskComplexityRationale, "
-                + "qualityDimensions, qualityMultiplier, blastRadiusAnalysis, requiresSeniorReview, seniorReviewReasons."), coordinator);
+                + "qualityDimensions, qualityMultiplier, moduleImpact, requiresSeniorReview, seniorReviewReasons."), coordinator);
     }
     /** the coordinator reuses the project's tags; with none known it is given no list at all, not an empty one */
     @Test
