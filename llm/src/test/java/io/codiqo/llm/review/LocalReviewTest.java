@@ -62,7 +62,7 @@ class LocalReviewTest {
             + "\"summary\":\"Adds a request handler.\",\"tags\":{\"technical\":[],\"functional\":[]},\"taskTypes\":[\"feature\"],\"taskComplexity\":2,"
             + "\"taskComplexityRationale\":\"one handler\",\"qualityDimensions\":{},"
             + "\"qualityMultiplier\":{\"architectureAnalysis\":{\"solidViolations\":[],\"architectureIssues\":[]}},"
-            + "\"blastRadiusAnalysis\":{\"moduleType\":\"LEAF_APPLICATION\",\"explanation\":\"nothing depends on the handler\"},"
+            + "\"moduleImpact\":{\"moduleType\":\"LEAF_APPLICATION\",\"explanation\":\"nothing depends on the handler\"},"
             + "\"requiresSeniorReview\":0,\"seniorReviewReasons\":[]}";
     private static final String LABELS = "{\"labels\":[{\"id\":\"U1\",\"category\":\"ROUTINE\",\"reason\":\"glue\"}]}";
     private static final String TRIAGE = "{\"verdicts\":[{\"tool\":\"pmd\",\"rule\":\"GodClass\",\"file\":\"a/Service.java\",\"line\":3,\"verdict\":\"harmless\",\"reason\":\"one small class\"}]}";

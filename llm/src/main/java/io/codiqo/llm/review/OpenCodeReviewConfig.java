@@ -268,7 +268,7 @@ public class OpenCodeReviewConfig {
         ctx.setVariable("navigation", navigation);
         /**
          * The coordinator's prompt describes its answer in parts, the bug lists first and the assessment's fields in a
-         * long list after them, and the coordinator left one of those fields, nearly always blastRadiusAnalysis, out of
+         * long list after them, and the coordinator left one of those fields, nearly always the blast radius, out of
          * its first call often enough that the refusal and the repeated answer were routine. The prompt therefore ends
          * that description with the whole list, read from the schema the call is checked against: a list written by hand
          * would miss a field the schema comes to require.

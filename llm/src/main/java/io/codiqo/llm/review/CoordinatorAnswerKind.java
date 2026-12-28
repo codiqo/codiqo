@@ -7,6 +7,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.RunArgs;
@@ -32,13 +33,22 @@ public class CoordinatorAnswerKind implements AnswerKind<CoordinatorAnswerKind.C
     private static final String TASKS = "tasks";
     private static final String BLOCK_CATEGORIES = "blockCategories";
     /**
-     * Reads the assessment, whose blastRadiusAnalysis carries the signature changes flat ({@link FlatBlastRadius}): the
-     * changed signatures as "signatureChanges", with hasBreakingChanges and breakingChangeType beside them, where
-     * LlmScoringResponse nests all three in an object named "signatureChanges". Asked for that object, the coordinator
-     * model wrote "signatureChanges" as the list and moved one of the other two fields up beside it in 2 of about 100
-     * production reviews, and each of those answers failed its review: a field named like a list that holds an object is a
-     * trap. The mix-in changes this read only; LlmScoringResponse keeps its nested shape everywhere else, the server's own
-     * reads and stored responses included.
+     * What the answer calls the assessment's blastRadiusAnalysis. The coordinator model writes a call's fields in
+     * alphabetical order, except that it often starts at "blocking" and goes on through the other two bug lists, "major"
+     * and "minor", in one go, and it seldom comes back for a field it passed. Under its own name this field sorts right
+     * before "blocking", and it was regularly left out, the call refused and the answer repeated; listing the required
+     * fields in the prompt did not change that, and "callerImpact", which sorts between the bug lists, was left out as
+     * often. "moduleImpact" sorts after them. A required field that sorts before "minor" would be skipped the same way.
+     */
+    private static final String MODULE_IMPACT = "moduleImpact";
+    /**
+     * Reads the assessment, whose blastRadiusAnalysis is named {@link #MODULE_IMPACT} and carries the signature changes
+     * flat ({@link FlatBlastRadius}): the changed signatures as "signatureChanges", with hasBreakingChanges and
+     * breakingChangeType beside them, where LlmScoringResponse nests all three in an object named "signatureChanges". Asked
+     * for that object, the coordinator model wrote "signatureChanges" as the list and moved one of the other two fields up
+     * beside it in 2 of about 100 production reviews, and each of those answers failed its review: a field named like a
+     * list that holds an object is a trap. The mix-in changes this read only; LlmScoringResponse keeps its nested shape
+     * everywhere else, the server's own reads and stored responses included.
      */
     private static final ObjectMapper ASSESSMENT = LlmJson.responseMapper().rebuild()
             .addMixIn(LlmScoringResponse.class, AssessmentAnswer.class)
@@ -140,12 +150,12 @@ public class CoordinatorAnswerKind implements AnswerKind<CoordinatorAnswerKind.C
          * write it as true and be charged the breaking-change penalty its own explanation rules out.
          */
         AnswerKinds.required(blast, "moduleType", "explanation");
-        properties.set("blastRadiusAnalysis", blast);
+        properties.set(MODULE_IMPACT, blast);
 
         properties.set("requiresSeniorReview", AnswerKinds.scale(RunArgs.SCORE_SCALE));
         properties.set("seniorReviewReasons", AnswerKinds.arrayOf(AnswerKinds.string()));
         AnswerKinds.required(toReturn, TASKS, "blocking", "major", "minor", "summary", "tags", "taskTypes", "taskComplexity", "taskComplexityRationale",
-                "qualityDimensions", "qualityMultiplier", "blastRadiusAnalysis", "requiresSeniorReview", "seniorReviewReasons");
+                "qualityDimensions", "qualityMultiplier", MODULE_IMPACT, "requiresSeniorReview", "seniorReviewReasons");
         return toReturn;
     }
     /**
@@ -188,19 +198,20 @@ public class CoordinatorAnswerKind implements AnswerKind<CoordinatorAnswerKind.C
      * of the object it holds, and the list is "signatureChanges" in both.
      */
     private interface AssessmentAnswer {
+        @JsonProperty(MODULE_IMPACT)
         @JsonDeserialize(converter = FlatBlastRadiusConverter.class)
         void setBlastRadiusAnalysis(LlmScoringResponse.BlastRadiusAnalysis blastRadiusAnalysis);
     }
 
     /**
-     * The coordinator's blastRadiusAnalysis as its prompt asks for it. Only these fields are taken from the review; the
-     * caller counts are the analysis's own. The nested object written the old way fails the read: its "signatureChanges"
-     * is not a list. The signature fields stay null when the answer leaves them out, so a blastRadiusAnalysis without any
-     * of them carries no signature changes at all rather than a judgment of none, as an answer without the nested object
-     * did. One that names only some of them gets the defaults the nested object gave a left-out field: not breaking, no
-     * signatures. Both answers that failed on the nested object left one out, one of them hasBreakingChanges beside a
-     * breakingChangeType while its explanation said no caller breaks; requiring the field would fail such answers, and
-     * reading its absence as breaking would charge the breaking-change penalty the explanation rules out.
+     * The coordinator's moduleImpact as its prompt asks for it. Only these fields are taken from the review; the caller
+     * counts are the analysis's own. The nested object written the old way fails the read: its "signatureChanges" is not a
+     * list. The signature fields stay null when the answer leaves them out, so a moduleImpact without any of them carries
+     * no signature changes at all rather than a judgment of none, as an answer without the nested object did. One that
+     * names only some of them gets the defaults the nested object gave a left-out field: not breaking, no signatures. Both
+     * answers that failed on the nested object left one out, one of them hasBreakingChanges beside a breakingChangeType
+     * while its explanation said no caller breaks; requiring the field would fail such answers, and reading its absence as
+     * breaking would charge the breaking-change penalty the explanation rules out.
      */
     @Data
     @NoArgsConstructor
