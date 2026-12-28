@@ -48,8 +48,9 @@ public class DeclarationsByName implements IDelegateCommandHandler {
     /**
      * The arguments are the file's URI and the name. Answers {@code types}, the full names of the types the name or its
      * qualifier stands for, {@code ambiguous}, whether those are too many to show, {@code
-     * missing}, the types that are not on the classpath and so could not be looked at, and {@code declarations}, each with its {@code uri}, its {@code line} counted from 0 or
-     * {@link #NO_SOURCE}, and the {@code member}'s name, left out for a type; null for a file no project holds.
+     * missing}, the types that are not on the classpath and so could not be looked at, {@code similar}, the full names it may have meant when nothing has the name (see
+     * {@link #similar}), and {@code declarations}, each with its {@code uri}, its {@code line} counted from 0 or {@link #NO_SOURCE}, and the {@code member}'s name, left
+     * out for a type; null for a file no project holds.
      */
     @Override
     public Object executeCommand(String commandId, List<Object> arguments, IProgressMonitor monitor) throws Exception {
@@ -82,7 +83,114 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         for (IMember member : declared) {
             declarations.add(declaration(member));
         }
-        return Map.of("types", types.stream().map(type -> type.getFullyQualifiedName('.')).toList(), "ambiguous", ambiguous, "missing", missing, "declarations", declarations);
+
+        Set<String> similar = Set.of();
+        if (declared.isEmpty() && !ambiguous && missing.isEmpty()) {
+            similar = similar(file.getJavaProject(), name, types, monitor);
+        }
+
+        return Map.of("types", types.stream().map(type -> type.getFullyQualifiedName('.')).toList(), "ambiguous", ambiguous, "missing", missing, "similar", similar,
+                "declarations", declarations);
+    }
+    /**
+     * The full names a name nothing has may have meant, which an agent asking from memory otherwise guesses at one
+     * question at a time. A type it places in the wrong package or in the wrong outer type is named where the classpath
+     * has it. A member of a type that is there is named as its class file has it: Kotlin compiles an internal function
+     * {@code resolve} of the module {@code core} to a public {@code resolve$core}. The bodies of its lambdas and its local
+     * functions are named after it as well, {@code resolve$lambda$0}, but are private and so left out.
+     */
+    private static Set<String> similar(IJavaProject project, String name, List<IType> types, IProgressMonitor monitor) throws JavaModelException {
+        Set<String> toReturn = new TreeSet<>();
+        String last = name.substring(name.lastIndexOf('.') + 1);
+        for (IType type : types) {
+            for (IType declaring : lineage(type, type.newSupertypeHierarchy(monitor))) {
+                for (IMethod method : declaring.getMethods()) {
+                    String compiled = method.getElementName();
+                    if (compiled.startsWith(last + "$") && !Flags.isSynthetic(method.getFlags()) && isInherited(method, type)) {
+                        toReturn.add(declaring.getFullyQualifiedName('.') + "." + compiled);
+                    }
+                }
+            }
+        }
+
+        for (IType type : types) {
+            toReturn.addAll(closest(project, type.getFullyQualifiedName('.') + "." + last, monitor));
+        }
+        if (types.isEmpty() && last.length() < name.length()) {
+            String qualifier = name.substring(0, name.lastIndexOf('.'));
+            String nested = "." + qualifier.substring(qualifier.lastIndexOf('.') + 1) + "." + last;
+            toReturn.addAll(closest(project, name, monitor));
+            /** a constant or a nested type is asked for by its outer type, which an unrelated type of the last name says nothing of */
+            if (toReturn.stream().noneMatch(fullName -> fullName.endsWith(nested))) {
+                toReturn.addAll(closest(project, qualifier, monitor));
+            }
+        }
+        return toReturn;
+    }
+    /**
+     * The types of the name's simple name that are the closest to it: those that share the most outer types with it, so
+     * that {@code HttpClient.Builder} in the wrong package is told from every other {@code Builder}, and of these the
+     * ones whose package starts the most like the one asked for, since a wrong package is usually another one of the
+     * same library. None when more than {@link #MAX_TYPES} are equally close, which says nothing of which was meant, and
+     * that is decided on the names alone: some classpaths hold tens of thousands of types named Builder, and opening
+     * each would outlast the query. None for a name that is no type's either: the JDK has classes named {@code security}
+     * and {@code auth}, as many packages are. A class whose own name has a {@code $} is left out: the search gives each
+     * {@code $} as a dot, so gson's {@code internal.$Gson$Types} comes with an empty segment, a name nothing is found by.
+     */
+    private static Set<String> closest(IJavaProject project, String name, IProgressMonitor monitor) throws JavaModelException {
+        String simple = name.substring(name.lastIndexOf('.') + 1);
+        List<String> asked = List.of(name.split("\\."));
+        if (asked.contains("") || !isTypeName(simple)) {
+            return Set.of();
+        }
+
+        Set<String> names = new TreeSet<>();
+        int mostTypes = 0;
+        int mostPackages = 0;
+        for (String fullName : fullNames(project, simple, monitor)) {
+            List<String> found = List.of(fullName.split("\\."));
+            if (found.contains("")) {
+                continue;
+            }
+            int sharedTypes = shared(types(asked).reversed(), types(found).reversed());
+            int sharedPackages = shared(packages(asked), packages(found));
+            if (sharedTypes > mostTypes || sharedTypes == mostTypes && sharedPackages > mostPackages) {
+                names.clear();
+                mostTypes = sharedTypes;
+                mostPackages = sharedPackages;
+            }
+            if (sharedTypes == mostTypes && sharedPackages == mostPackages) {
+                names.add(fullName);
+            }
+        }
+
+        Set<String> toReturn = new TreeSet<>();
+        if (names.size() <= MAX_TYPES) {
+            for (String fullName : names) {
+                if (Objects.nonNull(project.findType(fullName, monitor))) {
+                    toReturn.add(fullName);
+                }
+            }
+        }
+        return toReturn;
+    }
+    /** a package and a variable start in lower case by convention, which is all that tells them from a type in a name that resolves to nothing */
+    private static boolean isTypeName(String segment) {
+        return !Character.isLowerCase(segment.charAt(0));
+    }
+    private static List<String> packages(List<String> segments) {
+        return segments.stream().takeWhile(segment -> !isTypeName(segment)).toList();
+    }
+    private static List<String> types(List<String> segments) {
+        return segments.subList(packages(segments).size(), segments.size());
+    }
+    /** how many segments two names have in common before they first differ */
+    private static int shared(List<String> left, List<String> right) {
+        int toReturn = 0;
+        while (toReturn < Math.min(left.size(), right.size()) && left.get(toReturn).equals(right.get(toReturn))) {
+            toReturn++;
+        }
+        return toReturn;
     }
     /**
      * The types the name stands for: the one of exactly that full name, else the one the file's imports and package give
@@ -117,19 +225,36 @@ public class DeclarationsByName implements IDelegateCommandHandler {
 
         String outermost = name.indexOf('.') < 0 ? name : name.substring(0, name.indexOf('.'));
         for (IImportDeclaration imported : file.getImports()) {
-            if (!imported.isOnDemand() && !Flags.isStatic(imported.getFlags()) && imported.getElementName().endsWith("." + outermost)
-                    && Objects.isNull(project.findType(imported.getElementName(), monitor))) {
-                missing.add(imported.getElementName());
+            String type = imported.getElementName();
+            boolean isStatic = Flags.isStatic(imported.getFlags());
+            /** a static import names a member, and does not let the file write the member's type by its simple name */
+            if (isStatic) {
+                type = type.substring(0, Math.max(0, type.lastIndexOf('.')));
+            }
+            boolean asked = !isStatic && type.endsWith("." + outermost) || (name + ".").startsWith(type + ".")
+                    || isTypeName(name.substring(name.lastIndexOf('.') + 1)) && type.startsWith(name + ".");
+            if ((isStatic || !imported.isOnDemand()) && !Flags.isModule(imported.getFlags()) && asked && Objects.isNull(project.findType(type, monitor))) {
+                missing.add(type);
                 return toReturn;
             }
         }
 
-        Set<String> fullNames = new TreeSet<>();
+        for (String fullName : fullNames(project, name, monitor)) {
+            IType type = project.findType(fullName, monitor);
+            if (Objects.nonNull(type)) {
+                toReturn.add(type);
+            }
+        }
+        return toReturn;
+    }
+    /** the full names of the types on the project's classpath that are the name or end with it */
+    private static Set<String> fullNames(IJavaProject project, String name, IProgressMonitor monitor) throws JavaModelException {
+        Set<String> toReturn = new TreeSet<>();
         TypeNameMatchRequestor matches = new TypeNameMatchRequestor() {
             @Override
             public void acceptTypeNameMatch(TypeNameMatch match) {
                 if (("." + match.getFullyQualifiedName()).endsWith("." + name)) {
-                    fullNames.add(match.getFullyQualifiedName());
+                    toReturn.add(match.getFullyQualifiedName());
                 }
             }
         };
@@ -137,12 +262,6 @@ public class DeclarationsByName implements IDelegateCommandHandler {
                 SearchPattern.R_EXACT_MATCH | SearchPattern.R_CASE_SENSITIVE, IJavaSearchConstants.TYPE,
                 SearchEngine.createJavaSearchScope(false, new IJavaElement[] { project }, true), matches,
                 IJavaSearchConstants.WAIT_UNTIL_READY_TO_SEARCH, monitor);
-        for (String fullName : fullNames) {
-            IType type = project.findType(fullName, monitor);
-            if (Objects.nonNull(type)) {
-                toReturn.add(type);
-            }
-        }
         return toReturn;
     }
     /**
@@ -155,8 +274,8 @@ public class DeclarationsByName implements IDelegateCommandHandler {
         List<IMember> toReturn = declared(type, name);
         if (toReturn.isEmpty()) {
             ITypeHierarchy hierarchy = type.newSupertypeHierarchy(monitor);
-            List<IType> inherited = new ArrayList<>(List.of(hierarchy.getAllSuperclasses(type)));
-            inherited.addAll(List.of(hierarchy.getAllSuperInterfaces(type)));
+            List<IType> inherited = lineage(type, hierarchy);
+            inherited.remove(type);
             for (IType declaring : inherited) {
                 if (toReturn.isEmpty()) {
                     for (IMember member : declared(declaring, name)) {
@@ -173,6 +292,13 @@ public class DeclarationsByName implements IDelegateCommandHandler {
                 }
             }
         }
+        return toReturn;
+    }
+    /** the type, its superclasses from the nearest on, then the interfaces of them all */
+    private static List<IType> lineage(IType type, ITypeHierarchy hierarchy) {
+        List<IType> toReturn = new ArrayList<>(List.of(type));
+        toReturn.addAll(List.of(hierarchy.getAllSuperclasses(type)));
+        toReturn.addAll(List.of(hierarchy.getAllSuperInterfaces(type)));
         return toReturn;
     }
     /**

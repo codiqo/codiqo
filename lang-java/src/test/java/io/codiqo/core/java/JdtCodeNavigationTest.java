@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -249,8 +250,8 @@ class JdtCodeNavigationTest {
             """;
     /**
      * a library built into a jar without its sources: overloads, parameters of a type variable and of a nested type, two
-     * nested types of one name with the same method, a type with a constant of its own name, and members whose declaration
-     * no decompiled text writes (a record's accessor, an enum's values)
+     * nested types of one name with the same method, a type with a constant of its own name, members whose declaration
+     * no decompiled text writes (a record's accessor, an enum's values), and a method named as Kotlin compiles an internal one
      */
     private static final String VAULT = """
             package com.lib;
@@ -307,6 +308,19 @@ class JdtCodeNavigationTest {
                 }
                 public @interface Mark {
                 }
+                public String seal$vault_core() {
+                    return "sealed";
+                }
+                private static void seal$lambda$0() {
+                }
+                private static void seal$local() {
+                }
+                public static class Annex extends Vault<String> {
+                }
+                public static class $Odd {
+                    public static class Keyhole {
+                    }
+                }
             }
             """;
     private static final String PRICE = """
@@ -315,11 +329,15 @@ class JdtCodeNavigationTest {
             public record Price(int cents, String label) {
             }
             """;
-    /** a class whose import and superclass come from a library the classpath does not have */
+    /** a class whose imports and superclass come from a library the classpath does not have, one import cut short */
     private static final String ADRIFT = """
             package com.example;
 
             import org.gone.StringUtils;
+            import org.gone.Outer.Inner;
+            import module java.sql;
+            import static org.gone.Vault.seal;
+            import static Unfinished;
 
             public class Adrift extends org.gone.Parent {
                 public int length() {
@@ -1042,9 +1060,18 @@ class JdtCodeNavigationTest {
     }
     /** commons-lang3's StringUtils is on the classpath, but it is not the one the file imports */
     @Test
-    void aNameFromALibraryTheClasspathLacksIsRefused() {
+    void aNameFromALibraryTheClasspathLacksIsRefused() throws Exception {
         IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "StringUtils.length"));
         assertTrue(err.getMessage().contains("It may be declared in `org.gone.StringUtils`, which the classpath"), err.getMessage());
+
+        Map<String, String> missing = Map.of("org.gone.StringUtils.length", "org.gone.StringUtils", "org.gone.Outer.run", "org.gone.Outer.Inner", "org.gone.Vault.put", "org.gone.Vault");
+        missing.forEach((asked, imported) -> {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, asked));
+            assertTrue(refused.getMessage().contains("It may be declared in `" + imported + "`, which the classpath"), refused.getMessage());
+        });
+        err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Adrift.java", 7, "java.sql.Connection.unwrapAll"));
+        assertTrue(err.getMessage().contains("`unwrapAll` is neither written in `java.sql.Connection`"), err.getMessage());
+        assertEquals(3, navigation.definitions(SOURCES + "Adrift.java", 7, "Vault.put").getPlaces().size());
 
         err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, "Adrift.close"));
         assertTrue(err.getMessage().contains("It may be declared in `org.gone.Parent`, which the classpath"), err.getMessage());
@@ -1055,6 +1082,45 @@ class JdtCodeNavigationTest {
         assertTrue(err.getMessage().startsWith("`Vault.copy` is no name the compiler resolves in " + SOURCES + "Orders.java"), err.getMessage());
         assertTrue(err.getMessage().endsWith(". Looked for by its name, `copy` is neither written in `com.lib.Vault` nor inherited from a type it extends or implements:"
                 + " it does not exist there, or a tool such as Lombok or the compiler generates it"), err.getMessage());
+    }
+    /** an agent writes a library's package or outer type from memory: the type of that name is named, not shown as if it had been asked for */
+    @Test
+    void aTypeAskedForInTheWrongPlaceIsNamedWhereItIs() throws Exception {
+        String nowhere = ". Looked for by its name, no type on the classpath of the file's module has it either. The classpath has ";
+        String ask = ": ask by that full name if it is what you mean";
+        assertEquals(nowhere + "`com.lib.Vault`" + ask, byNameRefusal("com.lib.internal.Vault"));
+        assertEquals(nowhere + "`com.lib.Vault`" + ask, byNameRefusal("com.lib.internal.Vault.put"));
+        assertEquals(nowhere + "`com.lib.Vault.Coin`" + ask, byNameRefusal("com.lib.Coin"));
+        assertEquals(List.of("public static record Coin(int cents) {"), declaredByName("com.lib.Vault.Coin"));
+
+        String elsewhere = byNameRefusal("Ledger.Coin");
+        assertTrue(elsewhere.contains("`Coin` is neither written in `com.example.Ledger` nor inherited"), elsewhere);
+        assertTrue(elsewhere.endsWith(". The classpath has `com.lib.Vault.Coin`" + ask), elsewhere);
+
+        assertEquals(nowhere + "`com.lib.Vault.Right.Builder`" + ask, byNameRefusal("com.wrong.Vault.Right.Builder"));
+        assertEquals(nowhere + "`com.lib.Vault.Right.Callback`" + ask, byNameRefusal("com.wrong.Right.Callback"));
+
+        assertEquals(NOT_BY_NAME, byNameRefusal("com.example.security.TokenFilter"));
+        assertEquals(nowhere + "`com.lib.Vault.Left.Builder`, `com.lib.Vault.Right.Builder`" + ask, byNameRefusal("com.lib.Builder"));
+        assertEquals(nowhere + "`com.lib.Vault`" + ask, byNameRefusal("com.lib.util.Vault"));
+        assertEquals(nowhere + "`com.lib.Vault`, `java.nio.file.SimpleFileVisitor`" + ask, byNameRefusal("com.wrong.Vault.SimpleFileVisitor"));
+
+        String nested = byNameRefusal("Vault.Builder");
+        assertTrue(nested.endsWith(". The classpath has `com.lib.Vault.Left.Builder`, `com.lib.Vault.Right.Builder`" + ask), nested);
+
+        String odd = byNameRefusal("com.lib.Vault.$Odd.Coin");
+        assertTrue(odd.contains("`Coin` is neither written in "), odd);
+        assertEquals(NOT_BY_NAME, byNameRefusal("com.wrong.Keyhole"));
+        assertEquals(NOT_BY_NAME, byNameRefusal("org.nowhere.Builder"));
+        assertEquals(NOT_BY_NAME, byNameRefusal("com.lib.Nowhere"));
+    }
+    /** Kotlin compiles an internal function under its name and its module's, which only the class file tells */
+    @Test
+    void aMemberCompiledUnderALongerNameIsNamedAsTheClassHasIt() throws Exception {
+        String refusal = byNameRefusal("Vault.seal");
+        assertTrue(refusal.endsWith(". The classpath has `com.lib.Vault.seal$vault_core`: ask by that full name if it is what you mean"), refusal);
+        assertTrue(byNameRefusal("Vault.Annex.seal").endsWith(". The classpath has `com.lib.Vault.seal$vault_core`: ask by that full name if it is what you mean"));
+        assertEquals(List.of("public String seal$vault_core() {"), declaredByName("com.lib.Vault.seal$vault_core"));
     }
     /** what the compiler adds to a type is written nowhere, so the type itself is shown */
     @Test
@@ -1095,6 +1161,11 @@ class JdtCodeNavigationTest {
         List<CodeReference> found = navigation.definitions(SOURCES + "Orders.java", 4, symbol).getPlaces();
         assertEquals(1, found.size(), found.toString());
         return found.getFirst().getExcerpt().lines().filter(shown -> shown.startsWith(found.getFirst().getLine() + ": ")).findFirst().orElseThrow();
+    }
+    /** what a definition's refusal adds after what it says of the file */
+    private static String byNameRefusal(String symbol) {
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> navigation.definitions(SOURCES + "Orders.java", 4, symbol));
+        return err.getMessage().substring(err.getCause().getMessage().length());
     }
     /** the line each declaration found by its name in the library is given at, as its excerpt shows it */
     private static List<String> declaredByName(String symbol) throws IOException {
