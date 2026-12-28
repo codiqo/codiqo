@@ -3,6 +3,8 @@ package io.codiqo.api;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Optional;
 
@@ -20,6 +22,14 @@ public interface LanguageSpec extends Closeable {
     /** the language as PMD knows it, which its copy-paste detection reads */
     Language lang();
     boolean supportsCpd();
+    /**
+     * The files the copy-paste detection has to read to find every clone of the changed files. All of them by default.
+     * A language that narrows them gives up the project's duplication percentage, which only a run over every file can
+     * state, and must keep every file that holds a copy of changed code.
+     */
+    default List<Path> copyPasteScope(List<Path> files, Collection<File> changed) throws IOException {
+        return files;
+    }
     /**
      * Imports the work tree into the language's model of the code, which {@link #navigation} answers from. It reads only
      * the work tree, so a build can run it before its tests, and {@link #load} then reuses the import.

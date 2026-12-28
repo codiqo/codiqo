@@ -1473,6 +1473,7 @@
         <module>core</module>
         <module>jdtls-extension</module>
         <module>lang-java</module>
+        <module>lang-typescript</module>
         <module>lang-config</module>
         <module>maven-time-machine</module>
         <module>maven-coverage-injector</module>
@@ -1481,6 +1482,7 @@
         <module>submit</module>
         <module>maven-plugin</module>
         <module>gradle-plugin</module>
+        <module>node-cli</module>
         <module>openapi</module>
         <module>llm</module>
     </modules>

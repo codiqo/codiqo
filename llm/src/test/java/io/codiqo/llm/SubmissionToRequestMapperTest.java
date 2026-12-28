@@ -584,6 +584,13 @@ class SubmissionToRequestMapperTest {
         assertEquals(1, request.getFileChanges().size(), "untracked .sql file must be excluded from the LLM request");
         assertEquals("Foo.java", request.getFileChanges().iterator().next().getPath(), "the tracked java file must remain");
     }
+    @Test
+    void aGeneratedFileIsNotScored() {
+        AnalysisSubmissionModel submission = baseSubmission();
+        submission.getFiles().add(new FileChangeModel().path("api/client.ts").changeType(FileChangeModel.ChangeTypeEnum.ADD).language(FileChangeModel.LanguageEnum.TYPESCRIPT).isGenerated(true).diff("+export const get = () => 1\n"));
+
+        assertEquals(List.of("Foo.java"), mapper.apply(submission).getFileChanges().stream().map(LlmScoringRequest.FileChange::getPath).toList());
+    }
 
     @Test
     void enclosingBlockWhoseOnlyChangesBelongToNestedBlockIsDropped() {

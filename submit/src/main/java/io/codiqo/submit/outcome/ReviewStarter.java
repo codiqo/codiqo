@@ -39,7 +39,7 @@ public interface ReviewStarter {
                 ConventionGuidance.read(args, logFactory.getLogger(ConventionGuidance.class)),
                 server::projectTags,
                 previousFindings,
-                DefaultLanguageProcessors.reviewLanguages(),
+                DefaultLanguageProcessors.reviewLanguages(args),
                 navigation,
                 logFactory);
     }

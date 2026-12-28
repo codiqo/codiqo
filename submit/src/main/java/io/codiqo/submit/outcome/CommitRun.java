@@ -175,7 +175,7 @@ public final class CommitRun {
          * is broken it is NO_ANALYZABLE_DIFF, never BUILD_FAILURE, and it never fails a run told not to tolerate a broken
          * build.
          */
-        Optional<Exclusion> nothingToAnalyse = CommitExclusions.beforeBuild(args.getGit(), args.getCommitId(), DefaultLanguageProcessors.supportedExtensions());
+        Optional<Exclusion> nothingToAnalyse = CommitExclusions.beforeBuild(args.getGit(), args.getCommitId(), DefaultLanguageProcessors.supportedExtensions(args));
         if (nothingToAnalyse.isPresent()) {
             ModuleSet unbuilt = ModuleSet.of();
             return excludedWithDiff(unbuilt, new JGitDeltaAnalyzer(logFactory, args, unbuilt).analyze(), nothingToAnalyse.get());
@@ -515,7 +515,7 @@ public final class CommitRun {
      * budget through the proxy, which a commit the analysis then excludes has no use for.
      */
     private Optional<LocalReviewRun> startReview(Optional<CodeNavigation> navigation) throws Exception {
-        boolean analyzable = CommitExclusions.hasAnalyzableFile(JGit.changedFileNames(args.getGit(), args.getCommitId()), DefaultLanguageProcessors.supportedExtensions());
+        boolean analyzable = CommitExclusions.hasAnalyzableFile(JGit.changedFileNames(args.getGit(), args.getCommitId()), DefaultLanguageProcessors.supportedExtensions(args));
         Optional<LocalReviewRun> toReturn = Optional.empty();
         if (BooleanUtils.and(new boolean[] { args.isReviewEnabled(), analyzable })) {
             toReturn = Optional.of(reviews.start(args, server, navigation, logFactory));

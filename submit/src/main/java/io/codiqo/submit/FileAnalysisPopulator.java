@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -45,6 +46,7 @@ import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.MetricsModel;
 import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.lang.config.ConfigFiles;
+import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.lang.LanguageCapabilities;
 import io.codiqo.util.JGit;
 import lombok.RequiredArgsConstructor;
@@ -65,6 +67,10 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             fileChangeModel.setPreviousPath(fileAnalysis.getOldPath());
             fileChangeModel.setPath(JGit.effectivePath(fileAnalysis.getChangeType(), fileAnalysis.getOldPath(), fileAnalysis.getNewPath()));
             fileChangeModel.setIsTest(fileAnalysis.isTestFile());
+            Optional.ofNullable(fileAnalysis.getContentAfter())
+                    .or(() -> Optional.ofNullable(fileAnalysis.getContentBefore()))
+                    .filter(content -> FileKinds.of(fileChangeModel.getPath()).filter(kind -> kind.isGenerated(content)).isPresent())
+                    .ifPresent(_ -> fileChangeModel.setIsGenerated(true));
             if (Objects.nonNull(fileAnalysis.getLanguage())) {
                 fileChangeModel.setLanguage(FileChangeModel.LanguageEnum.fromValue(fileAnalysis.getLanguage().getWireId()));
             }
@@ -86,7 +92,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             }
 
             if (fileAnalysis.getLineCoverage().notEmpty()) {
-                fileChangeModel.setCoverage(buildCoverageModel(fileAnalysis.getLineCoverage()));
+                fileChangeModel.setCoverage(buildCoverageModel(fileAnalysis.getLineCoverage(), coverageTool(fileAnalysis)));
                 populateChangedLineCoverage(ctx, fileChangeModel, fileAnalysis);
             }
 
@@ -172,7 +178,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
         populateSymbolInfo(ctx, affectedSymbol, codeUnitModel, workTreeRealPath);
 
         List<Finding> findings = block.getFindings();
-        populateCoverage(block, codeUnitModel);
+        populateCoverage(fileAnalysis, block, codeUnitModel);
         populateDiagnostics(findings, codeUnitModel, fileAnalysis.getNewPath());
         populateMetrics(ctx, fileAnalysis, block, findings, codeUnitModel);
         populateAffectedCoverage(ctx, fileAnalysis, block);
@@ -217,16 +223,20 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             }
         }
     }
-    private static void populateCoverage(CodeBlockInfo block, CodeUnitModel codeUnitModel) {
+    private static void populateCoverage(FileAnalysis fileAnalysis, CodeBlockInfo block, CodeUnitModel codeUnitModel) {
         if (block.coverage().hasCoverageData()) {
-            codeUnitModel.setCoverage(buildCoverageModel(block.getLineCoverage()));
+            codeUnitModel.setCoverage(buildCoverageModel(block.getLineCoverage(), coverageTool(fileAnalysis)));
         }
     }
-    private static CoverageModel buildCoverageModel(IntObjectMap<LineCoverage> lineCoverageMap) {
+    /** only a file a module owns has coverage, since each module names the file its tests wrote */
+    private static CoverageModel.ToolEnum coverageTool(FileAnalysis fileAnalysis) {
+        return CoverageModel.ToolEnum.fromValue(fileAnalysis.project().orElseThrow().coverageTool());
+    }
+    private static CoverageModel buildCoverageModel(IntObjectMap<LineCoverage> lineCoverageMap, CoverageModel.ToolEnum tool) {
         CodeBlockCoverage cov = CodeBlockCoverage.from(lineCoverageMap);
 
         CoverageModel coverageModel = new CoverageModel();
-        coverageModel.setTool(CoverageModel.ToolEnum.JACOCO);
+        coverageModel.setTool(tool);
         coverageModel.setCoveredLines(cov.getCovered() + cov.getPartial());
         coverageModel.setMissedLines(cov.getMissed());
         coverageModel.setLinePercent(cov.lineCoveragePercent());

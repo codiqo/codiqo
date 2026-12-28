@@ -37,6 +37,7 @@ bin/
 node_modules/
 dist/
 node/
+!**/src/*/java/**/node/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

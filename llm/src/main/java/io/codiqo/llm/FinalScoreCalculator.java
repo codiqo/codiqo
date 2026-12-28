@@ -301,6 +301,12 @@ public class FinalScoreCalculator {
         Map<Pair<String, String>, Double> perBlockCoeff = buildPerBlockCoeff(response, preComputed);
         Map<Pair<String, String>, Double> perBlockMovedFactor = buildPerBlockMovedFactor(classification, preComputed, request);
 
+        double copiedWeight = args.getCopiedUnitWeight();
+        Map<Pair<String, String>, Double> perBlockCopied = Maps.newHashMap();
+        PortedUnits.find(request).forEach((key, share) -> perBlockCopied.put(key, 1.0 - share * (1.0 - copiedWeight)));
+        RepeatedUnits.find(request, preComputed, perBlockCoeff).forEach(key -> perBlockCopied.merge(key, copiedWeight, Math::min));
+        perBlockCopied.forEach((key, factor) -> perBlockMovedFactor.merge(key, factor, (moved, copied) -> moved * copied));
+
         if (perFile.getFactors().isEmpty() && perBlockCoeff.isEmpty() && perBlockMovedFactor.isEmpty()) {
             return DiffAdjustment.unchanged(preComputed);
         }

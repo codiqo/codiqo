@@ -53,7 +53,7 @@ class FullAnalysisTest {
             FullAnalysis.Result result = FullAnalysis.builder()
                     .args(args)
                     .modules(ModuleSet.of())
-                    .languages(new ScriptedLanguages(Lists.newArrayList(), DefaultLanguageProcessors.supportedExtensions()))
+                    .languages(new ScriptedLanguages(Lists.newArrayList(), DefaultLanguageProcessors.supportedExtensions(new RunArgs())))
                     .logFactory(StubAnalysis.LOGS)
                     .project(new AnalysedProject("com.example:app", "app", new ClientInfoModel()))
                     .checkedOutBranch(Optional.of("main"))

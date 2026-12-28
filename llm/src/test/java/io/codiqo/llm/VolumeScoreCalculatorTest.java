@@ -584,6 +584,21 @@ class VolumeScoreCalculatorTest {
                 "config effort = rawLines × modifyMult × configFileScoreMultiplier");
     }
     @Test
+    void aFileChangedOnlyOutsideItsUnitsIsPricedByItsLines() {
+        RunArgs args = neutralMultiplierArgs();
+
+        double effort = calculateConfigOnly(args, FileChange.builder().path("theme.ts").linesAdded(1).linesDeleted(1).build()).getTotalEffortRaw();
+        double java = calculateConfigOnly(args, FileChange.builder().path("Theme.java").linesAdded(1).linesDeleted(1).build()).getTotalEffortRaw();
+        double table = calculateConfigOnly(args, FileChange.builder().path("table.ts").linesAdded(5000).linesDeleted(0).build()).getTotalEffortRaw();
+
+        double removal = calculateConfigOnly(args, FileChange.builder().path("rules.ts").linesAdded(1).linesDeleted(40).build()).getTotalEffortRaw();
+
+        assertEquals(2 * args.getConfigFileScoreMultiplier(), effort, 0.001);
+        assertEquals(effort, removal, 0.001, "a unit removed beside a changed value is not a value written");
+        assertEquals(0.0, java, 0.001, "a Java constant lies in its class, so a file without a scored unit stays free");
+        assertEquals(args.getLinesOutsideUnitsMax() * args.getConfigFileScoreMultiplier(), table, 0.001, "a generated table is paid up to the bound");
+    }
+    @Test
     void configFileBucketBaselineDoesNotLoosenGlobalCap() {
         RunArgs args = neutralMultiplierArgs();
         DriverScaler scaler = uniformScaler(1, 100);

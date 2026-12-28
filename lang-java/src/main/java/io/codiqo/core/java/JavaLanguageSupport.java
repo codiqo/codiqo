@@ -1,7 +1,10 @@
 package io.codiqo.core.java;
 
 import java.io.IOException;
+import java.util.EnumSet;
+import java.util.Set;
 
+import io.codiqo.api.BuildTool;
 import io.codiqo.api.LanguageSpec;
 import io.codiqo.api.LanguageSupport;
 import io.codiqo.api.RunArgs;
@@ -18,6 +21,10 @@ public class JavaLanguageSupport implements LanguageSupport {
     @Override
     public SourceLanguage language() {
         return FileKinds.JAVA;
+    }
+    @Override
+    public Set<BuildTool> buildTools() {
+        return EnumSet.of(BuildTool.MAVEN, BuildTool.GRADLE);
     }
     @Override
     public ReviewLanguage review() {

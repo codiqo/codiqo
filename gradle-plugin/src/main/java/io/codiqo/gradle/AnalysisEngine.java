@@ -132,8 +132,10 @@ public class AnalysisEngine {
      * needed would score a commit with no classes, which one rule for both cannot produce.
      */
     public static Optional<Exclusion> nothingToAnalyse(AnalysisRequest request) throws Exception {
+        RunArgs args = new RunArgs();
+        args.setBuildTool(BuildTool.GRADLE);
         try (Repository git = JGit.openRepository(new File(request.getRootDir()))) {
-            return CommitExclusions.beforeBuild(git, resolveCommitId(request, git), DefaultLanguageProcessors.supportedExtensions());
+            return CommitExclusions.beforeBuild(git, resolveCommitId(request, git), DefaultLanguageProcessors.supportedExtensions(args));
         }
     }
     private static String resolveCommitId(AnalysisRequest request, Repository git) throws Exception {

@@ -49,6 +49,7 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.Sets;
 
+import io.codiqo.api.BuildTool;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.IndexingSummary.IndexingSummaryBuilder;
 import io.codiqo.api.LanguageProcessors;
@@ -80,6 +81,7 @@ import io.codiqo.api.review.ReviewLanguage;
 import io.codiqo.core.diff.GitDiffHunk;
 import io.codiqo.core.diff.GitFileAnalysis;
 import io.codiqo.core.java.JavaLanguageSupport;
+import io.codiqo.core.typescript.TypeScriptLanguageSupport;
 import io.codiqo.util.Fetch;
 import io.codiqo.util.JGit;
 import io.codiqo.util.MemoryReport;
@@ -99,7 +101,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     private static final Set<DiffEntry.ChangeType> MODIFIED_IN_PLACE = EnumSet.of(DiffEntry.ChangeType.MODIFY, DiffEntry.ChangeType.RENAME);
     private static final int ORPHAN_SAMPLE_SIZE = 20;
     /** every language codiqo analyses, each registered once: the registry, the commit exclusions, the review and the runtime check read it */
-    private static final List<LanguageSupport> LANGUAGES = List.of(new JavaLanguageSupport());
+    private static final List<LanguageSupport> LANGUAGES = List.of(new JavaLanguageSupport(), new TypeScriptLanguageSupport());
 
     private final Log log;
     private final RunArgs args;
@@ -108,7 +110,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     private final Set<String> extensions = Sets.newHashSet();
 
     public DefaultLanguageProcessors(LogFactory logFactory, RunArgs args, Fetch fetch) {
-        this(logFactory, args, fetch, LANGUAGES);
+        this(logFactory, args, fetch, languages(args));
     }
     @VisibleForTesting
     public DefaultLanguageProcessors(LogFactory logFactory, RunArgs args, Fetch fetch, List<LanguageSupport> languages) {
@@ -464,8 +466,8 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
      * the extensions of the languages a registry loads, known before one is built: a commit that changes none of them
      * (and no supported config file) is excluded before its build, and neither the build nor the local review runs for it
      */
-    public static Set<String> supportedExtensions() {
-        return supportedLanguages().stream().flatMap(language -> language.getExtensions().stream()).collect(Collectors.toCollection(Sets::newHashSet));
+    public static Set<String> supportedExtensions(RunArgs args) {
+        return languages(args).stream().flatMap(language -> language.language().getExtensions().stream()).collect(Collectors.toCollection(Sets::newHashSet));
     }
     /** the registered languages, as each declares itself: its wire value and the extensions written in it */
     @VisibleForTesting
@@ -473,8 +475,8 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
         return LANGUAGES.stream().map(LanguageSupport::language).toList();
     }
     /** what the local review needs to know about each registered language, known before a registry is built */
-    public static List<ReviewLanguage> reviewLanguages() {
-        return LANGUAGES.stream().map(LanguageSupport::review).toList();
+    public static List<ReviewLanguage> reviewLanguages(RunArgs args) {
+        return languages(args).stream().map(LanguageSupport::review).toList();
     }
     /**
      * Fails when this machine cannot run what a registered language's full analysis starts
@@ -484,7 +486,7 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
      * refusal here fails the run and halts nothing.
      */
     public static void requireRuntime(RunArgs args) throws IOException {
-        for (LanguageSupport language : LANGUAGES) {
+        for (LanguageSupport language : languages(args)) {
             language.requireRuntime(args);
         }
     }
@@ -494,13 +496,18 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
      * paid for with a review.
      */
     public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException {
-        downloadRuntime(logFactory, args, fetch, LANGUAGES);
+        downloadRuntime(logFactory, args, fetch, languages(args));
     }
     @VisibleForTesting
     public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch, List<LanguageSupport> languages) throws IOException {
         for (LanguageSupport language : languages) {
             language.downloadRuntime(logFactory, args, fetch);
         }
+    }
+    /** the languages of the run's build tool; a run that names none is a JVM build's, the only kind that leaves it out */
+    private static List<LanguageSupport> languages(RunArgs args) {
+        BuildTool buildTool = Optional.ofNullable(args.getBuildTool()).orElse(BuildTool.MAVEN);
+        return LANGUAGES.stream().filter(language -> language.buildTools().contains(buildTool)).toList();
     }
     private static int identifyRemoved(LanguageSpec processor, ProjectSpec owner, Map<GitFileAnalysis, Set<Integer>> removedLinesByFile) throws IOException {
         List<PreviousRevision> revisions = removedLinesByFile.keySet().stream()
@@ -592,15 +599,16 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                     List<Path> files = summary.getTotalFiles().stream()
                             .filter(path -> FilenameUtils.isExtension(path.toFile().getName(), processor.lang().getExtensions()))
                             .toList();
-                    if (CollectionUtils.isNotEmpty(files)) {
-                        tokenizeAndCollect(processor, files, summary, analysis);
+                    List<Path> scope = files.isEmpty() ? files : processor.copyPasteScope(files, analysis.locations());
+                    if (CollectionUtils.isNotEmpty(scope)) {
+                        tokenizeAndCollect(processor, scope, scope.size() == files.size(), summary, analysis);
                     }
                 }
             }
         }
     }
     @VisibleForTesting
-    public void tokenizeAndCollect(LanguageSpec processor, List<Path> files, IndexingSummary summary, CommitAnalysis analysis) throws IOException {
+    public void tokenizeAndCollect(LanguageSpec processor, List<Path> files, boolean wholeProject, IndexingSummary summary, CommitAnalysis analysis) throws IOException {
         Set<DuplicationMatch> matches = Sets.newLinkedHashSet();
         Map<FileId, File> filesById = Maps.newHashMap();
         boolean anyFileAdded = false;
@@ -633,10 +641,16 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                                 .build());
                     });
 
+                    /**
+                     * The files read are the denominator of the project's duplication percentage. A run over the files
+                     * that share code with the commit names none, which leaves the percentage unknown: stated over that
+                     * selection it would describe the most duplicated part of the project as the whole of it.
+                     */
                     PMDCopyPasteDetectionSummary toAccept = new PMDCopyPasteDetectionSummary(
                             report.getNumberOfTokensPerFile()
                                     .entrySet()
                                     .stream()
+                                    .filter(_ -> wholeProject)
                                     .collect(Collectors.toMap(it -> Paths.get(it.getKey().getAbsolutePath()).toFile(), it -> it.getValue())),
                             matches,
                             summary,
