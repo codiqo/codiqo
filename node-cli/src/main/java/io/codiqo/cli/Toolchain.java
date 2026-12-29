@@ -64,7 +64,9 @@ public class Toolchain {
         String manager = pins.getPackageManager().getTool();
         String managerVersion = StringUtils.EMPTY;
         List<String> command = List.of(node, nodeBin.resolveSibling("lib/node_modules/npm/bin/npm-cli.js").toString());
-        if (BooleanUtils.negate("npm".equals(manager))) {
+        /** an npm nobody pinned is the one the Node release carries, as on the author's machine */
+        boolean bundled = BooleanUtils.and(new boolean[] { "npm".equals(manager), pins.getPackageManager().getVersion().isEmpty() });
+        if (BooleanUtils.negate(bundled)) {
             managerVersion = managerVersion(pins, committed, distributions);
             URL url = NodeDistributions.url(REGISTRY + manager + "/-/" + manager + "-" + managerVersion + ".tgz");
             Path archive = NodeDistributions.requireArchive(fetch.download(logFactory, url));

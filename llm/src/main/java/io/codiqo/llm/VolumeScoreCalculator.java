@@ -492,9 +492,10 @@ public class VolumeScoreCalculator {
     }
     /**
      * A file of a language with code outside its units ({@link FileKind#isCodeOutsideUnits()}) that changed only there
-     * has no code block, so a value changed in a table of constants would earn nothing. Each such file is priced by its
-     * changed lines at the config discount, seeded from its added lines and as many deleted ones, since a changed value is
-     * one of each. The deleted lines past those are a removal, of a whole unit as a rule, and no value anyone wrote. All of them together are
+     * has no code block, so a value changed in a table of constants would earn nothing. A file whose only changed units
+     * are trivial has none either and is priced here too. Each such file is priced by its changed lines at the config
+     * discount, seeded from its added lines and as many deleted ones, since a changed value is one of each. The deleted
+     * lines past those are a removal, of a whole unit as a rule, and no value anyone wrote. All of them together are
      * paid for at most {@code linesOutsideUnitsMax} lines, every file scaled alike. A file that only lost lines is
      * priced by calculateDeletionOnlyFileEfforts instead.
      */

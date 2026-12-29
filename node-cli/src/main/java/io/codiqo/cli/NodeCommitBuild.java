@@ -2,6 +2,7 @@ package io.codiqo.cli;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +12,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -36,6 +38,7 @@ import io.codiqo.api.ModuleSet;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.testing.TestRun;
 import io.codiqo.api.testing.TestRuns;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.submit.ModuleDependencies;
@@ -60,6 +63,8 @@ import tools.jackson.databind.node.MissingNode;
 public final class NodeCommitBuild implements CommitBuild {
     private static final String MANIFEST = "package.json";
     private static final int HASH_LENGTH = 8;
+    /** an install script can print without end until the time limit stops it, and the reason an install failed is printed last */
+    private static final int INSTALL_OUTPUT_READ_BYTES = 1024 * 1024;
     private static final String NO_CONNECTION = "(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EPIPE|EPROTO"
             + "|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_CERT_ALTNAME_INVALID)";
     /** Yarn 1 prints a refused certificate in OpenSSL's words and leaves the code out */
@@ -95,6 +100,9 @@ public final class NodeCommitBuild implements CommitBuild {
     private final Optional<String> prepare;
     private final List<WorkspacePackage> packages = Lists.newArrayList();
     private Optional<Toolchain> installed = Optional.empty();
+    /** what the toolchain and the install took of the build's time limit, which the tests and the linter share with them */
+    private Duration compileTook = Duration.ZERO;
+    private boolean installCut;
     private File temp;
 
     public NodeCommitBuild(RunArgs args, boolean tools, Optional<String> prepare, Fetch fetch, LogFactory logFactory) {
@@ -114,9 +122,16 @@ public final class NodeCommitBuild implements CommitBuild {
         temp = Files.createTempDirectory("codiqo-node").toRealPath().toFile();
         File clone = new File(temp, "work");
         Repository original = args.getGit();
-        git(temp, "clone", "--quiet", "--shared", "--no-checkout", "--no-tags", "--single-branch", original.getDirectory().getPath(), clone.getPath());
-        git(clone, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "--detach", args.getCommitId());
-        Repository checkedOut = JGit.openRepository(clone);
+        Repository checkedOut;
+        try {
+            git(temp, "clone", "--quiet", "--shared", "--no-checkout", "--no-tags", "--single-branch", original.getDirectory().getPath(), clone.getPath());
+            git(clone, "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "--detach", args.getCommitId());
+            checkedOut = JGit.openRepository(clone);
+        } catch (Exception err) {
+            /** the caller gets nothing to close, so a full disk would keep the partial work tree that filled it */
+            FileUtils.deleteQuietly(temp);
+            throw err;
+        }
         args.setGit(checkedOut);
         log.info("checked out %s into %s", args.getCommitId(), clone);
         return () -> {
@@ -136,7 +151,7 @@ public final class NodeCommitBuild implements CommitBuild {
                 log.info("the commit pins %s and %s", pins.getNode().map(ToolPins.Pin::toString).orElse("no Node"), pins.getPackageManager());
                 Toolchain toolchain = Toolchain.install(pins, commitDate(), temp, logFactory, fetch);
                 log.info("using Node %s and %s %s", toolchain.getNodeVersion(), toolchain.getPackageManager(), toolchain.getPackageManagerVersion());
-                installed = install(toolchain);
+                installed = install(toolchain, args.getBuildTimeout().minus(stopWatch.getDuration()));
             } catch (IllegalArgumentException err) {
                 /**
                  * Only what the commit itself asks for in vain. An outage or a full disk is an IOException and ends the
@@ -145,7 +160,8 @@ public final class NodeCommitBuild implements CommitBuild {
                 log.warn("the commit's toolchain could not be set up, so it is analysed without tests and lint: %s", err);
             }
         }
-        return BuildVerdict.passed(Optional.of(stopWatch.getDuration()));
+        compileTook = stopWatch.getDuration();
+        return BuildVerdict.passed(Optional.of(compileTook));
     }
     @Override
     public BuildVerdict modules() throws Exception {
@@ -179,27 +195,35 @@ public final class NodeCommitBuild implements CommitBuild {
     public BuildVerdict test() throws Exception {
         StopWatch stopWatch = StopWatch.createStarted();
         Multimap<WorkspacePackage, Path> changed = changedSources();
+        int unfinished = 0;
+        if (installCut) {
+            unfinished = changed.keySet().size();
+        }
         if (installed.isPresent()) {
-            PackageChecks checks = new PackageChecks(args.getGit().getWorkTree(), installed.get(), log);
+            PackageChecks checks = new PackageChecks(args.getGit().getWorkTree(), installed.get(), args.getBuildTimeout().minus(compileTook), log);
             if (CollectionUtils.isNotEmpty(changed.keySet())) {
-                checks.buildDependencies(changed.keySet(), new File(args.getOutputDirectory(), "build-" + args.getCommitId() + ".log"), args.getBuildTimeout());
+                checks.buildDependencies(changed.keySet(), new File(args.getOutputDirectory(), "build-" + args.getCommitId() + ".log"));
             }
             for (WorkspacePackage pkg : changed.keySet()) {
-                Duration left = args.getBuildTimeout().minus(stopWatch.getDuration());
-                if (left.isPositive()) {
-                    if (prepare.isPresent()) {
-                        checks.prepare(pkg, prepare.get(), left);
-                    }
-                    checks.test(pkg, changed.get(pkg), left);
-                    checks.lint(pkg, changed.get(pkg), left);
-                } else {
-                    log.warn("the build's time ran out before the tests of %s", pkg.getId());
+                if (prepare.isPresent()) {
+                    checks.prepare(pkg, prepare.get());
                 }
+                if (BooleanUtils.negate(checks.test(pkg, changed.get(pkg)))) {
+                    unfinished++;
+                }
+                checks.lint(pkg, changed.get(pkg));
             }
         }
         /** a package's build may rewrite tracked files, its manifest's exports among them, and the analysis reads the commit's own */
         git(args.getGit().getWorkTree(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "HEAD", "--", ".");
-        return BuildVerdict.tested(TestRuns.read(changed.keySet().stream().map(WorkspacePackage::getReports).toList(), log), Optional.of(stopWatch.getDuration()));
+
+        TestRun run = TestRuns.read(changed.keySet().stream().map(WorkspacePackage::getReports).toList(), log);
+        if (unfinished > 0) {
+            /** the packages are named in the log only: the reason is sent as it is for a project that hides its source */
+            run = TestRuns.cutShort(run, String.format(Locale.ROOT, "the tests of %d of %d changed packages did not finish within the build's time limit (%s)",
+                    unfinished, changed.keySet().size(), args.getBuildTimeout()));
+        }
+        return BuildVerdict.tested(run, Optional.of(stopWatch.getDuration()));
     }
     @Override
     public ModuleSet projects() {
@@ -231,18 +255,19 @@ public final class NodeCommitBuild implements CommitBuild {
             return MissingNode.getInstance();
         }
     }
-    private Optional<Toolchain> install(Toolchain toolchain) throws IOException {
+    private Optional<Toolchain> install(Toolchain toolchain, Duration left) throws IOException {
         StopWatch stopWatch = StopWatch.createStarted();
         List<String> command = Lists.newArrayList(toolchain.getPackageManagerCommand());
         command.addAll(FROZEN_INSTALL.get(toolchain.getPackageManager()));
 
         File output = new File(args.getOutputDirectory(), "install-" + args.getCommitId() + ".log");
-        int exit = Command.run(args.getGit().getWorkTree(), toolchain.getEnvironment(), args.getBuildTimeout(), output, command);
+        int exit = Command.run(args.getGit().getWorkTree(), toolchain.getEnvironment(), left, output, command);
+        installCut = exit == Command.TIMED_OUT;
         if (exit == 0) {
             log.info("installed the workspace in %s", stopWatch);
             return Optional.of(toolchain);
         }
-        Optional<IOException> registry = registryFailure(toolchain.getPackageManager(), FileUtils.readFileToString(output, StandardCharsets.UTF_8));
+        Optional<IOException> registry = registryFailure(toolchain.getPackageManager(), ending(output, INSTALL_OUTPUT_READ_BYTES));
         if (registry.isPresent()) {
             throw registry.get();
         }
@@ -296,5 +321,12 @@ public final class NodeCommitBuild implements CommitBuild {
             return Optional.of(new DownloadFailedException("a package registry did not serve the install"));
         }
         return Optional.empty();
+    }
+    @VisibleForTesting
+    public static String ending(File output, int bytes) throws IOException {
+        try (InputStream in = Files.newInputStream(output.toPath())) {
+            in.skipNBytes(Math.max(0, output.length() - bytes));
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 }

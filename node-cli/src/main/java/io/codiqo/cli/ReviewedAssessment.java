@@ -10,15 +10,15 @@ import com.google.common.collect.Lists;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.BugModel;
 import io.codiqo.client.model.CodeUnitModel;
-import io.codiqo.client.model.DimensionScoreModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.LocalAssessmentModel;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import lombok.experimental.UtilityClass;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The review's judgment in the shape the scorer reads, holding what decides a score: the units' labels, the architecture
- * dimension with its violations, and the bugs. The server reads the same from what it stored of the submission.
+ * The review's judgment in the shape the scorer reads, holding what decides a score: the units' labels, the dimensions
+ * with their quality gates, the architecture findings, and the bugs. The server reads the same from what it stored of the submission.
  */
 @UtilityClass
 public class ReviewedAssessment {
@@ -31,13 +31,12 @@ public class ReviewedAssessment {
             toReturn.setQualityMultiplier(LlmScoringResponse.QualityMultiplier.builder()
                     .architectureAnalysis(LlmScoringResponse.ArchitectureAnalysis.builder()
                             .solidViolations(Lists.newArrayList(CollectionUtils.emptyIfNull(judged.getSolidViolations())))
+                            .architectureIssues(Lists.newArrayList(CollectionUtils.emptyIfNull(judged.getArchitectureIssues())))
                             .build())
                     .build());
-            if (Objects.nonNull(judged.getQualityDimensions()) && Objects.nonNull(judged.getQualityDimensions().getArchitectureImpact())) {
-                DimensionScoreModel architecture = judged.getQualityDimensions().getArchitectureImpact();
-                toReturn.setQualityDimensions(LlmScoringResponse.QualityDimensions.builder()
-                        .architectureImpact(LlmScoringResponse.DimensionScore.builder().score(architecture.getScore()).qualityGateMet(architecture.getQualityGateMet()).build())
-                        .build());
+            if (Objects.nonNull(judged.getQualityDimensions())) {
+                /** both sides name every dimension alike, the submission's being mapped from the scorer's */
+                toReturn.setQualityDimensions(JsonMapper.shared().convertValue(judged.getQualityDimensions(), LlmScoringResponse.QualityDimensions.class));
             }
         }
         return toReturn;

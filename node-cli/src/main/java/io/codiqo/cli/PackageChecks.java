@@ -28,6 +28,7 @@ import com.google.common.collect.Lists;
 
 import io.codiqo.api.logging.Log;
 import lombok.RequiredArgsConstructor;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -44,34 +45,42 @@ public class PackageChecks {
 
     private final File workTree;
     private final Toolchain toolchain;
+    /** for everything run here together, counted from the start */
+    private final Duration allowed;
     private final Log log;
+    private final StopWatch stopWatch = StopWatch.createStarted();
 
     /**
      * Builds the workspace packages the given ones depend on. A package may publish its compiled output only, which a
      * checkout does not hold, and every test file that reaches such an import then fails to load, so its code reads as
      * not covered.
      */
-    public void buildDependencies(Collection<WorkspacePackage> packages, File output, Duration timeout) throws IOException {
+    public void buildDependencies(Collection<WorkspacePackage> packages, File output) throws IOException {
         if ("pnpm".equals(toolchain.getPackageManager())) {
             List<String> command = Lists.newArrayList(toolchain.getPackageManagerCommand());
             packages.forEach(pkg -> command.addAll(List.of("--filter", pkg.getName() + "^...")));
             command.addAll(List.of("--no-bail", "run", "--if-present", "build"));
-            int exit = Command.run(workTree, toolchain.getEnvironment(), timeout, output, command);
+            int exit = run(workTree, output, command);
             log.info("building the dependencies of %d packages exited with %d, see %s", packages.size(), exit, output);
         } else {
             log.warn("the workspace's packages are built with pnpm only, so tests that import a compiled one fail to load");
         }
     }
     /** one of the package's own scripts, run before its tests; a package without it needs none */
-    public void prepare(WorkspacePackage pkg, String script, Duration timeout) throws IOException {
+    public void prepare(WorkspacePackage pkg, String script) throws IOException {
         if (pkg.getManifest().path("scripts").has(script)) {
             List<String> command = Lists.newArrayList(toolchain.getPackageManagerCommand());
             command.addAll(List.of("run", script));
-            log.info("%s of %s exited with %d", script, pkg.getId(), run(pkg, "prepare", command, timeout));
+            log.info("%s of %s exited with %d", script, pkg.getId(), run(pkg, "prepare", command));
         }
     }
-    /** the package's unit tests with coverage of the changed files; the JUnit report they are counted by goes beside it */
-    public void test(WorkspacePackage pkg, Collection<Path> changed, Duration timeout) throws IOException {
+    /**
+     * The package's unit tests with coverage of the changed files; the JUnit report they are counted by goes beside it.
+     *
+     * @return false when the time ran out before the tests and their coverage were reported in full. A runner writes both
+     *         once every test ended, and one that then never exits has still run them all.
+     */
+    public boolean test(WorkspacePackage pkg, Collection<Path> changed) throws IOException {
         String script = pkg.getManifest().at("/scripts/test").asString(StringUtils.EMPTY);
         File results = new File(pkg.getReports(), RESULTS);
         List<String> command = Lists.newArrayList();
@@ -89,39 +98,72 @@ public class PackageChecks {
             command.addFirst(binary(pkg, "jest").orElse(StringUtils.EMPTY));
         } else {
             log.info("%s runs no Vitest or Jest tests: %s", pkg.getId(), script);
-            return;
+            return true;
         }
         if (command.getFirst().isEmpty()) {
             log.warn("%s names a test runner its install did not provide", pkg.getId());
-            return;
+            return true;
         }
 
-        StopWatch stopWatch = StopWatch.createStarted();
-        int exit = run(pkg, "test", Lists.newArrayList(Iterables.concat(command, withCoverage)), timeout);
+        int exit = run(pkg, "test", Lists.newArrayList(Iterables.concat(command, withCoverage)));
         /** Vitest runs no test at all when the project has not installed a coverage provider, which its own script never asks for */
-        Duration left = timeout.minus(stopWatch.getDuration());
-        if (BooleanUtils.and(new boolean[] { BooleanUtils.negate(results.isFile()), exit != Command.TIMED_OUT, left.isPositive() })) {
+        if (BooleanUtils.and(new boolean[] { BooleanUtils.negate(results.isFile()), exit != Command.TIMED_OUT })) {
             log.warn("tests of %s exited with %d and reported nothing with coverage on, so they run without it", pkg.getId(), exit);
-            exit = run(pkg, "test-without-coverage", command, left);
+            exit = run(pkg, "test-without-coverage", command);
+        }
+        boolean finished = true;
+        if (exit == Command.TIMED_OUT) {
+            finished = BooleanUtils.and(new boolean[] { isWhole(results), isWhole(new File(pkg.coverageDirectory(), "coverage-final.json")) });
         }
         if (results.isFile()) {
             writeJunit(workTree, JsonMapper.shared().readTree(results), new File(pkg.getReports(), "TEST-" + pkg.getReports().getName() + ".xml"));
         }
         log.info("tests of %s exited with %d%s", pkg.getId(), exit, results.isFile() ? StringUtils.EMPTY : " and reported nothing, see " + pkg.getReports());
+        return finished;
     }
-    public void lint(WorkspacePackage pkg, Collection<Path> changed, Duration timeout) throws IOException {
+    public void lint(WorkspacePackage pkg, Collection<Path> changed) throws IOException {
         Optional<String> eslint = binary(pkg, "eslint");
         if (eslint.isPresent()) {
             File report = new File(pkg.getReports(), "eslint.json");
             List<String> command = Lists.newArrayList(eslint.get(), "--format", "json", "--output-file", report.toString());
             changed.forEach(file -> command.add(file.toString()));
-            int exit = run(pkg, "eslint", command, timeout);
+            int exit = run(pkg, "eslint", command);
+            if (exit == Command.TIMED_OUT) {
+                isWhole(report);
+            }
             log.info("eslint of %s exited with %d%s", pkg.getId(), exit, report.isFile() ? StringUtils.EMPTY : " and reported nothing, see " + pkg.getReports());
         }
     }
-    private int run(WorkspacePackage pkg, String name, List<String> command, Duration timeout) throws IOException {
+    /**
+     * Whether a tool stopped at the time limit had written its report to the end. One it was still writing is deleted:
+     * whoever reads the reports later takes broken JSON for a failure of codiqo's own, which halts the project.
+     */
+    private boolean isWhole(File report) {
+        boolean toReturn = false;
+        if (report.isFile()) {
+            try {
+                /** a file opened and not yet written is empty, which reads as a missing node */
+                toReturn = BooleanUtils.negate(JsonMapper.shared().readTree(report).isMissingNode());
+            } catch (JacksonException err) {
+                log.warn("%s was cut off while it was written: %s", report, err.getOriginalMessage());
+            }
+            if (BooleanUtils.negate(toReturn)) {
+                FileUtils.deleteQuietly(report);
+            }
+        }
+        return toReturn;
+    }
+    private int run(WorkspacePackage pkg, String name, List<String> command) throws IOException {
         log.info("%s: %s", pkg.getId(), Joiner.on(StringUtils.SPACE).join(command));
-        return Command.run(pkg.getBaseDirectory(), toolchain.getEnvironment(), timeout, new File(pkg.getReports(), name + ".log"), command);
+        return run(pkg.getBaseDirectory(), new File(pkg.getReports(), name + ".log"), command);
+    }
+    private int run(File directory, File output, List<String> command) throws IOException {
+        Duration left = allowed.minus(stopWatch.getDuration());
+        if (left.isPositive()) {
+            return Command.run(directory, toolchain.getEnvironment(), left, output, command);
+        }
+        log.warn("the build's time ran out before %s", output);
+        return Command.TIMED_OUT;
     }
     /** the package's own copy of a tool, else the one its workspace installed at the root */
     private Optional<String> binary(WorkspacePackage pkg, String name) {
