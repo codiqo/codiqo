@@ -51,6 +51,10 @@ public class TypeScriptReviewLanguage implements ReviewLanguage {
     public Set<String> triagedTools() {
         return Set.of();
     }
+    @Override
+    public boolean acceptsExplainedChanges() {
+        return true;
+    }
     /** a title may hold dots, so only the part before its call is split into containers */
     private static UnitName named(String signature) {
         String head = StringUtils.substringBefore(signature, "(\"");

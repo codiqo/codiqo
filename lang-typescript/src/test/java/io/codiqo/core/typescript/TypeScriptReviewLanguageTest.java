@@ -1,7 +1,9 @@
 package io.codiqo.core.typescript;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -18,5 +20,9 @@ class TypeScriptReviewLanguageTest {
         TypeScriptReviewLanguage language = new TypeScriptReviewLanguage();
 
         assertEquals(language.unit(indexed, indexed, "a.tsx"), language.labelled(written, "a.tsx"));
+    }
+    @Test
+    void explainedChangesAreAccepted() {
+        assertTrue(new TypeScriptReviewLanguage().acceptsExplainedChanges());
     }
 }

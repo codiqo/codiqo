@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -31,17 +32,27 @@ public class ReviewLanguages {
         return UNREGISTERED;
     }
     /**
-     * The naming rules of the registered languages these files are in, in registration order. A file of no registered
-     * language adds no rule: its labels match only by the exact name, which the prompt's own wording already asks for,
-     * and a rule for it would invite labels for units the index never produces. When the commit's files are not known
-     * (the local diff could not be computed, or the commit is a shallow clone's boundary) every registered rule is given.
+     * The rules of the registered languages these files are in, the naming rules in registration order. A file of no
+     * registered language adds no rule: its labels match only by the exact name, which the prompt's own wording already
+     * asks for, and a rule for it would invite labels for units the index never produces. When the commit's files are not
+     * known (the local diff could not be computed, or the commit is a shallow clone's boundary) every registered language
+     * counts as changed.
+     *
+     * <p>
+     * Explained changes are accepted only when every changed language accepts them
+     * ({@link ReviewLanguage#acceptsExplainedChanges}): the prompt holds for the whole commit, so one that also changes a
+     * language that does not accept them would have that language's code reviewed by a rule it never asked for.
      */
-    public List<String> namingRules(Collection<String> paths, Collection<ReviewLanguage> languages) {
+    public LanguageRules rules(Collection<String> paths, Collection<ReviewLanguage> languages) {
         Set<ReviewLanguage> present = paths.stream().map(path -> of(path, languages)).collect(Collectors.toSet());
-        return languages.stream()
+        List<ReviewLanguage> changed = languages.stream()
                 .filter(language -> BooleanUtils.or(new boolean[] { paths.isEmpty(), present.contains(language) }))
-                .map(ReviewLanguage::namingRule)
                 .toList();
+
+        boolean explainedChangesAccepted = BooleanUtils.and(new boolean[] {
+                CollectionUtils.isNotEmpty(changed),
+                changed.stream().allMatch(ReviewLanguage::acceptsExplainedChanges) });
+        return new LanguageRules(changed.stream().map(ReviewLanguage::namingRule).toList(), explainedChangesAccepted);
     }
     private static final class Unregistered implements ReviewLanguage {
         @Override

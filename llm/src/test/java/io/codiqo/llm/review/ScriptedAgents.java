@@ -66,7 +66,7 @@ class ScriptedAgents implements ReviewAgents {
         return "scripted_" + toolName;
     }
     @Override
-    public ReviewSessions start(Path workTree, ReviewEndpoint reviewModel, ReviewAnswers reviewAnswers, List<String> namingRules) {
+    public ReviewSessions start(Path workTree, ReviewEndpoint reviewModel, ReviewAnswers reviewAnswers, LanguageRules rules) {
         this.model = reviewModel;
         this.answers = reviewAnswers;
         return new Sessions();

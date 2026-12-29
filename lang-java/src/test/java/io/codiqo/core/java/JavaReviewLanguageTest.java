@@ -1,6 +1,7 @@
 package io.codiqo.core.java;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.EnumSet;
@@ -115,5 +116,10 @@ class JavaReviewLanguageTest {
     }
     private void assertMember(String written, String indexed) {
         assertEquals(language.unit(indexed, "com/example/Totals.x()V", PATH).getMember(), language.labelled(written, PATH).getMember(), written);
+    }
+    /** reviews of the same Java commits found no more real defects with the rule on explained changes than without it */
+    @Test
+    void explainedChangesAreNotAccepted() {
+        assertFalse(language.acceptsExplainedChanges());
     }
 }

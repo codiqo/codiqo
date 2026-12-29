@@ -119,7 +119,7 @@ public class LocalReviewer {
             ReviewTarget target = target(directory, commit);
             try (LlmRelay relay = LlmRelay.start(args, endpoint, log)) {
                 try {
-                    return runReview(target.getWorkTree(), target.getSha(), target.getNamingRules(), relay, new ReviewAnswers(args, navigation, agents::calledName, log), units, findings, failedTests);
+                    return runReview(target.getWorkTree(), target.getSha(), target.getRules(), relay, new ReviewAnswers(args, navigation, agents::calledName, log), units, findings, failedTests);
                 } catch (IOException | RuntimeException err) {
                     return ReviewVerdict.unexpected(err, relay.providerErrors());
                 }
@@ -150,7 +150,7 @@ public class LocalReviewer {
         try (Repository repository = new FileRepositoryBuilder().findGitDir(directory.toFile()).setMustExist(true).build()) {
             ObjectId resolved = repository.resolve(commit);
             if (Objects.nonNull(resolved)) {
-                return new ReviewTarget(repository.getWorkTree().toPath(), resolved.name(), ReviewLanguages.namingRules(JGit.changedFileNames(repository, resolved.name()), languages));
+                return new ReviewTarget(repository.getWorkTree().toPath(), resolved.name(), ReviewLanguages.rules(JGit.changedFileNames(repository, resolved.name()), languages));
             }
             throw new IOException("unknown commit " + commit + " in " + repository.getWorkTree());
         }
@@ -158,7 +158,7 @@ public class LocalReviewer {
     private ReviewVerdict runReview(
             Path workTree,
             String sha,
-            List<String> namingRules,
+            LanguageRules rules,
             LlmRelay relay,
             ReviewAnswers answers,
             Optional<BuildSource<ReviewUnit>> units,
@@ -167,7 +167,7 @@ public class LocalReviewer {
         StopWatch watch = StopWatch.createStarted();
         /** a reviewer's session exists only once the coordinator started it, so a review is taken from any session */
         answers.expectFromAnySession(new ReviewerAnswerKind());
-        try (ReviewSessions sessions = agents.start(workTree, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers, namingRules)) {
+        try (ReviewSessions sessions = agents.start(workTree, new ReviewEndpoint(relay.getUrl(), relay.getSecret(), null), answers, rules)) {
             String sessionId = sessions.createSession(OpenCodeReviewConfig.COORDINATOR, "codiqo review " + StringUtils.left(sha, SHORT_SHA));
             answers.expect(sessionId, new CoordinatorAnswerKind());
             answers.watchReviewers(sessions::runningSubagents);
@@ -547,9 +547,9 @@ public class LocalReviewer {
         List<T> await() throws Exception;
     }
 
-    private static final class ReviewTarget extends ImmutableTriple<Path, String, List<String>> {
-        private ReviewTarget(Path workTree, String sha, List<String> namingRules) {
-            super(workTree, sha, namingRules);
+    private static final class ReviewTarget extends ImmutableTriple<Path, String, LanguageRules> {
+        private ReviewTarget(Path workTree, String sha, LanguageRules rules) {
+            super(workTree, sha, rules);
         }
         public Path getWorkTree() {
             return getLeft();
@@ -557,7 +557,7 @@ public class LocalReviewer {
         public String getSha() {
             return getMiddle();
         }
-        public List<String> getNamingRules() {
+        public LanguageRules getRules() {
             return getRight();
         }
     }
