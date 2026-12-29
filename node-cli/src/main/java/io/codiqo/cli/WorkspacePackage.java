@@ -19,7 +19,6 @@ import tools.jackson.databind.JsonNode;
 @EqualsAndHashCode(of = "baseDirectory")
 @ToString(of = "id")
 public class WorkspacePackage implements PackageProjectSpec {
-
     /** its directory from the root of the work tree, which is unique where a name may be missing or repeated */
     private final String id;
     private final File baseDirectory;

@@ -882,10 +882,9 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     }
     /**
      * The language a file is scored in: the one the analysis resolved, else the wire value of the language its path
-     * names, else its extension. Whether a file is tracked, and the degraded scorer, compare this value with the wire
-     * values of the kinds scored by units, and a diff-only submission resolves no language: a language whose
-     * extension differs from its wire value ({@code ts} and {@code typescript}) would otherwise leave such a file
-     * untracked once it is scored by units.
+     * names, else its extension. The degraded scorer compares this value with the wire values of the kinds scored by
+     * units, and a diff-only submission resolves no language: a language whose extension differs from its wire value
+     * ({@code ts} and {@code typescript}) would otherwise not be recognised.
      */
     private static String mapLanguage(FileChangeModel file) {
         if (Objects.nonNull(file.getLanguage())) {
@@ -905,25 +904,29 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
      * file is nobody's work and is kept out as well.
      */
     private static List<FileChangeModel> trackedFiles(List<FileChangeModel> files) {
-        boolean resolved = LanguageCapabilities.hasCodeChanges(files.stream().map(FileChangeModel::getLanguage).toList());
+        boolean byPath = files.stream()
+                .map(FileChangeModel::getLanguage)
+                .filter(Objects::nonNull)
+                .flatMap(language -> FileKinds.ofLanguage(language.getValue()).stream())
+                .allMatch(FileKind::isScoredByPath);
         return files.stream()
-                .filter(file -> isTracked(file, resolved))
+                .filter(file -> isTracked(file, byPath))
                 .filter(file -> BooleanUtils.isNotTrue(file.getIsGenerated()))
                 .collect(Collectors.toList());
     }
     /**
-     * A file's path names its language only in a submission whose analysis resolved none, a diff-only one. Once any file
-     * carries a language, a file without one is written in a language the run did not read (a script in a Java
-     * repository), and its lines have no units to be scored by.
+     * A file without a resolved language is scored by the one its path names only where the kind allows it
+     * ({@link FileKind#isScoredByPath()}): a script in a Java repository is written in a language the run did not read,
+     * whether its build failed or not, and nobody analysed its lines.
+     *
+     * @param byPath false when the run read a language of the other kind, as in a frontend repository: a Java file there,
+     *         a mobile application's, was not read either
      */
-    private static boolean isTracked(FileChangeModel file, boolean resolved) {
-        String language = null;
-        if (Objects.nonNull(file.getLanguage())) {
-            language = file.getLanguage().getValue();
-        } else if (BooleanUtils.negate(resolved)) {
-            language = mapLanguage(file);
-        }
-        return LanguageCapabilities.isLineCountScored(file) || LanguageCapabilities.isLineFilteringLanguage(language);
+    private static boolean isTracked(FileChangeModel file, boolean byPath) {
+        boolean source = Objects.isNull(file.getLanguage())
+                ? FileKinds.of(file.getPath()).filter(kind -> BooleanUtils.and(new boolean[] { byPath, kind.isScoredByPath() })).isPresent()
+                : LanguageCapabilities.requiresLineFiltering(file);
+        return BooleanUtils.or(new boolean[] { LanguageCapabilities.isLineCountScored(file), source });
     }
     private static LlmScoringRequest.FileChangeType mapFileChangeType(FileChangeModel.ChangeTypeEnum changeType) {
         return switch (changeType) {

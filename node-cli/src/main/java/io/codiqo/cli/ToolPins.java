@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import lombok.Value;
@@ -24,13 +25,17 @@ import tools.jackson.databind.node.MissingNode;
  */
 @Value
 public class ToolPins {
+    /** what decoding puts in the place of bytes that are no UTF-8 */
+    private static final char UNDECODABLE = '\uFFFD';
     private static final List<String> MISE_FILES = List.of("mise.toml", ".mise.toml");
     private static final List<String> NODE_VERSION_FILES = List.of(".nvmrc", ".node-version");
     private static final Pattern LOCKFILE_VERSION = Pattern.compile("(?m)^lockfileVersion:\\s*['\"]?(\\d+)");
-    private static final Pattern PACKAGE_MANAGER = Pattern.compile("(npm|pnpm|yarn)@([^+]+).*");
+    private static final Pattern PACKAGE_MANAGER = Pattern.compile("(npm|pnpm|yarn)@([^+]+)(?:\\+(sha\\d+\\.\\p{XDigit}+))?.*");
 
     Optional<Pin> node;
     Pin packageManager;
+    /** the digest of the package manager's archive, when the manifest states it: {@code sha512.<hexadecimal>} */
+    Optional<String> packageManagerDigest;
 
     public static ToolPins read(File workTree) throws IOException {
         JsonNode manifest = MissingNode.getInstance();
@@ -39,10 +44,11 @@ public class ToolPins {
             try {
                 manifest = JsonMapper.shared().readTree(manifestFile);
             } catch (JacksonException err) {
-                throw new IOException("the commit's package.json is not valid JSON, so no package manager can install it", err);
+                throw new IllegalArgumentException("the commit's package.json is not valid JSON, so no package manager can install it", err);
             }
         }
-        return new ToolPins(node(workTree, manifest), packageManager(workTree, manifest));
+        Matcher declared = PACKAGE_MANAGER.matcher(manifest.path("packageManager").asString(StringUtils.EMPTY));
+        return new ToolPins(node(workTree, manifest), packageManager(workTree, manifest), declared.matches() ? Optional.ofNullable(declared.group(3)) : Optional.empty());
     }
     private static Optional<Pin> node(File workTree, JsonNode manifest) throws IOException {
         for (String file : MISE_FILES) {
@@ -105,7 +111,15 @@ public class ToolPins {
     }
     private static Optional<String> text(File workTree, String name) throws IOException {
         File file = new File(workTree, name);
-        return file.isFile() ? Optional.of(Files.readString(file.toPath(), StandardCharsets.UTF_8)) : Optional.empty();
+        if (file.isFile()) {
+            String toReturn = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            /** Windows PowerShell's redirect writes UTF-16, which no tool reads here either: the commit's own mistake, and no unreadable file of codiqo's */
+            if (StringUtils.containsAny(toReturn, UNDECODABLE, CharUtils.NUL)) {
+                throw new IllegalArgumentException("the commit's " + name + " is not UTF-8");
+            }
+            return Optional.of(toReturn);
+        }
+        return Optional.empty();
     }
 
     /** a tool, the version or range written for it, and where it was written */

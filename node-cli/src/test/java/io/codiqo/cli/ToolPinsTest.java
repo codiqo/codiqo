@@ -1,9 +1,12 @@
 package io.codiqo.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
@@ -26,13 +29,29 @@ class ToolPinsTest {
 
         assertEquals(Optional.of(new Pin("node", "22.19.0", "mise.toml")), pins.getNode());
         assertEquals(new Pin("pnpm", "9.1.0", "package.json packageManager"), pins.getPackageManager());
+        assertEquals(Optional.of("sha512.abc"), pins.getPackageManagerDigest());
     }
     /** an ordinary failure to set up the tools, which the run survives, rather than a parser's own exception, which ends it */
     @Test
     void aManifestTheCommitBrokeIsAFailureToSetUpTheTools() throws IOException {
         write("package.json", "{\"packageManager\": \"pnpm@11.1.0\",}");
 
-        assertThrows(IOException.class, () -> ToolPins.read(root.toFile()));
+        assertThrows(IllegalArgumentException.class, () -> ToolPins.read(root.toFile()));
+    }
+    @Test
+    void anArchiveIsToldFromThePinnedOne() throws IOException {
+        write("pnpm.tgz", "abc");
+
+        assertTrue(Toolchain.hasDigest(root.resolve("pnpm.tgz"), "sha256.ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assertFalse(Toolchain.hasDigest(root.resolve("pnpm.tgz"), "sha512.abc"));
+        assertThrows(IllegalArgumentException.class, () -> Toolchain.hasDigest(root.resolve("pnpm.tgz"), "sha7.abc"));
+    }
+    @Test
+    void aVersionFileThatIsNotUtf8IsTheCommitsMistake() throws IOException {
+        /** a byte order mark first, as PowerShell writes it */
+        Files.write(root.resolve(".nvmrc"), "v22.1.0".getBytes(StandardCharsets.UTF_16));
+
+        assertThrows(IllegalArgumentException.class, () -> ToolPins.read(root.toFile()));
     }
     @Test
     void misePinsThePackageManagerWhenTheManifestDoesNot() throws IOException {

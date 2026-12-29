@@ -61,6 +61,7 @@ public class FileKinds {
                     .language(JAVA)
                     .lineFilter(C_STYLE_WITH_IMPORTS)
                     .freeFormWhitespace(true)
+                    .scoredByPath(true)
                     .calls(CallShape.parenthesised(Set.of("if", "while", "for", "switch", "catch", "synchronized", "try", "return", "throw")))
                     .scoredBy(Scoring.UNITS)
                     .build(),

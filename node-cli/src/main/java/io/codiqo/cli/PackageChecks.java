@@ -19,9 +19,11 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.time.DateUtils;
+import org.apache.commons.lang3.time.StopWatch;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.logging.Log;
@@ -73,14 +75,17 @@ public class PackageChecks {
         String script = pkg.getManifest().at("/scripts/test").asString(StringUtils.EMPTY);
         File results = new File(pkg.getReports(), RESULTS);
         List<String> command = Lists.newArrayList();
+        List<String> withCoverage = Lists.newArrayList();
         if (Strings.CS.contains(script, "vitest")) {
-            command.addAll(List.of("run", "--reporter=json", "--outputFile=" + results, "--coverage.enabled", "--coverage.reporter=json", "--coverage.reportsDirectory=" + pkg.coverageDirectory(), "--coverage.reportOnFailure"));
-            COVERAGE_KINDS.forEach(kind -> command.add("--coverage.thresholds." + kind + "=0"));
-            changed.forEach(file -> command.add("--coverage.include=" + literally(file)));
+            command.addAll(List.of("run", "--reporter=json", "--outputFile=" + results));
+            withCoverage.addAll(List.of("--coverage.enabled", "--coverage.reporter=json", "--coverage.reportsDirectory=" + pkg.coverageDirectory(), "--coverage.reportOnFailure"));
+            COVERAGE_KINDS.forEach(kind -> withCoverage.add("--coverage.thresholds." + kind + "=0"));
+            changed.forEach(file -> withCoverage.add("--coverage.include=" + literally(file)));
             command.addFirst(binary(pkg, "vitest").orElse(StringUtils.EMPTY));
         } else if (Strings.CS.contains(script, "jest")) {
-            command.addAll(List.of("--json", "--outputFile=" + results, "--coverage", "--coverageReporters=json", "--coverageDirectory=" + pkg.coverageDirectory(), "--coverageThreshold={}"));
-            changed.forEach(file -> command.add("--collectCoverageFrom=" + literally(file)));
+            command.addAll(List.of("--json", "--outputFile=" + results));
+            withCoverage.addAll(List.of("--coverage", "--coverageReporters=json", "--coverageDirectory=" + pkg.coverageDirectory(), "--coverageThreshold={}"));
+            changed.forEach(file -> withCoverage.add("--collectCoverageFrom=" + literally(file)));
             command.addFirst(binary(pkg, "jest").orElse(StringUtils.EMPTY));
         } else {
             log.info("%s runs no Vitest or Jest tests: %s", pkg.getId(), script);
@@ -91,7 +96,14 @@ public class PackageChecks {
             return;
         }
 
-        int exit = run(pkg, "test", command, timeout);
+        StopWatch stopWatch = StopWatch.createStarted();
+        int exit = run(pkg, "test", Lists.newArrayList(Iterables.concat(command, withCoverage)), timeout);
+        /** Vitest runs no test at all when the project has not installed a coverage provider, which its own script never asks for */
+        Duration left = timeout.minus(stopWatch.getDuration());
+        if (BooleanUtils.and(new boolean[] { BooleanUtils.negate(results.isFile()), exit != Command.TIMED_OUT, left.isPositive() })) {
+            log.warn("tests of %s exited with %d and reported nothing with coverage on, so they run without it", pkg.getId(), exit);
+            exit = run(pkg, "test-without-coverage", command, left);
+        }
         if (results.isFile()) {
             writeJunit(workTree, JsonMapper.shared().readTree(results), new File(pkg.getReports(), "TEST-" + pkg.getReports().getName() + ".xml"));
         }
@@ -101,7 +113,7 @@ public class PackageChecks {
         Optional<String> eslint = binary(pkg, "eslint");
         if (eslint.isPresent()) {
             File report = new File(pkg.getReports(), "eslint.json");
-            List<String> command = Lists.newArrayList(eslint.get(), "--format", "json", "--output-file", report.toString(), "--no-warn-ignored");
+            List<String> command = Lists.newArrayList(eslint.get(), "--format", "json", "--output-file", report.toString());
             changed.forEach(file -> command.add(file.toString()));
             int exit = run(pkg, "eslint", command, timeout);
             log.info("eslint of %s exited with %d%s", pkg.getId(), exit, report.isFile() ? StringUtils.EMPTY : " and reported nothing, see " + pkg.getReports());
@@ -136,7 +148,7 @@ public class PackageChecks {
                 /** a file that failed before its first test names none, and left out it would pass for a file with no tests */
                 if (BooleanUtils.and(new boolean[] { "failed".equals(file.path("status").asString()), file.path("assertionResults").isEmpty() })) {
                     xml.writeStartElement("testcase");
-                    xml.writeAttribute("classname", Strings.CS.removeStart(file.path("name").asString(), workTree.getPath() + File.separator));
+                    xml.writeAttribute("classname", printable(Strings.CS.removeStart(file.path("name").asString(), workTree.getPath() + File.separator)));
                     xml.writeAttribute("name", "loading the file");
                     xml.writeStartElement("error");
                     xml.writeCharacters(printable(file.path("message").asString(StringUtils.EMPTY)));
@@ -145,8 +157,8 @@ public class PackageChecks {
                 }
                 for (JsonNode test : file.path("assertionResults")) {
                     xml.writeStartElement("testcase");
-                    xml.writeAttribute("classname", Strings.CS.removeStart(file.path("name").asString(), workTree.getPath() + File.separator));
-                    xml.writeAttribute("name", test.path("fullName").asString());
+                    xml.writeAttribute("classname", printable(Strings.CS.removeStart(file.path("name").asString(), workTree.getPath() + File.separator)));
+                    xml.writeAttribute("name", printable(test.path("fullName").asString()));
                     switch (test.path("status").asString()) {
                         case "failed" -> {
                             xml.writeStartElement("failure");

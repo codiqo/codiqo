@@ -85,6 +85,7 @@ module.exports = function (ts) {
     }
     function isType(path, position) {
       const { parent } = nodeAt(source(path), position);
+      if (!parent) return false;
       return ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent) || ts.isTypeParameterDeclaration(parent);
     }
     function place(path, line, member, before, after) {

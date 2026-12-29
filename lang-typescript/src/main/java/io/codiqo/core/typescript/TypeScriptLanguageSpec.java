@@ -23,6 +23,7 @@ import org.apache.commons.lang3.tuple.Triple;
 import org.eclipse.collections.api.map.primitive.IntObjectMap;
 import org.eclipse.jgit.dircache.DirCache;
 
+import com.google.common.base.Joiner;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Lists;
@@ -336,7 +337,7 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
         String file = FilenameUtils.getName(caller.getPath());
         return new Caller(
                 Optional.ofNullable(caller.getName()).orElse(file),
-                caller.getContainer().isEmpty() ? file : String.join(SourceUnit.STEP, caller.getContainer()),
+                caller.getContainer().isEmpty() ? file : Joiner.on(SourceUnit.STEP).join(caller.getContainer()),
                 Optional.of(Path.of(caller.getPath())),
                 Optional.of(caller.getKind()),
                 false,

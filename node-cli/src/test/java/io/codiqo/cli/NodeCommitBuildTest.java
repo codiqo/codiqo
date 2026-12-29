@@ -1,0 +1,49 @@
+package io.codiqo.cli;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+
+import java.io.IOException;
+import java.util.Optional;
+
+import org.junit.jupiter.api.Test;
+
+import io.codiqo.util.DownloadFailedException;
+
+class NodeCommitBuildTest {
+    @Test
+    void aRegistryThatDidNotAnswerIsTriedAgain() {
+        assertUnavailable("pnpm", "+\n ECONNREFUSED  request to http://127.0.0.1:9/a/-/a-1.3.0.tgz failed, reason: connect ECONNREFUSED 127.0.0.1:9\n");
+        assertUnavailable("pnpm", "+\n[ERROR] fetch failed\n\nTypeError: fetch failed\n");
+        assertUnavailable("pnpm", "+\n[ERR_PNPM_FETCH_503] GET https://registry.example.com/a.tgz: Service Unavailable - 503\n");
+        assertUnavailable("npm", "npm error code ENOTFOUND\nnpm error syscall getaddrinfo\n");
+        assertUnavailable("npm", "npm error code E503\n");
+        assertUnavailable("yarn", "[2/4] Fetching packages...\nerror Error: connect ECONNREFUSED 127.0.0.1:9\n");
+        assertUnavailable("yarn", "error An unexpected error occurred: \"https://registry.example.com/a.tgz: ESOCKETTIMEDOUT\".\n");
+    }
+    @Test
+    void aRefusedLoginHaltsTheProject() {
+        assertRefused("pnpm", "+\n[ERR_PNPM_FETCH_403] GET https://registry.example.com/a.tgz: Forbidden - 403\n");
+        assertRefused("npm", "npm error code E401\n");
+        assertRefused("yarn", "error An unexpected error occurred: \"https://registry.example.com/a.tgz: Request failed \\\"401 Unauthorized\\\"\".\n");
+    }
+    @Test
+    void anInstallThatFailsOnTheCommitsOwnFilesIsTheCommits() {
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("pnpm", "[ERR_PNPM_OUTDATED_LOCKFILE] Cannot install with \"frozen-lockfile\"\n"));
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("pnpm", "[ERR_PNPM_FETCH_404] GET https://registry.example.com/a.tgz: Not Found - 404\n"));
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("pnpm", " WARN  GET https://registry.example.com/a error (ECONNRESET). Will retry in 10 seconds.\n ERR_PNPM_OUTDATED_LOCKFILE  Cannot install\n"));
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("npm", "npm error code EUSAGE\n"));
+    }
+    @Test
+    void anInstallScriptThatReachesNoServerIsTheCommits() {
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("pnpm", "error connect ECONNREFUSED 127.0.0.1:5432\n ELIFECYCLE  Command failed with exit code 1.\n"));
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("npm", "npm error code 1\nnpm error connect ECONNREFUSED 127.0.0.1:5432\n"));
+        assertEquals(Optional.empty(), NodeCommitBuild.registryFailure("yarn", "error connect ECONNREFUSED 127.0.0.1:5432\nerror Command failed with exit code 1.\n"));
+    }
+    private static void assertUnavailable(String packageManager, String output) {
+        assertInstanceOf(DownloadFailedException.class, NodeCommitBuild.registryFailure(packageManager, output).orElseThrow());
+    }
+    private static void assertRefused(String packageManager, String output) {
+        assertEquals(IOException.class, NodeCommitBuild.registryFailure(packageManager, output).orElseThrow().getClass());
+    }
+}

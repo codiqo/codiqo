@@ -59,6 +59,14 @@ public class FileKind {
     boolean freeFormWhitespace;
 
     /**
+     * Whether a file of this kind is scored although the analysis resolved no language for it, by what its path names.
+     * A submission built from the diff alone, after a broken build, resolves none, and its sources still have to be
+     * scored. A kind whose build never breaks a commit has no such submission: a file of it without a language lies in
+     * a repository whose run does not read that language, and scoring it there would pay for lines nobody analysed.
+     */
+    boolean scoredByPath;
+
+    /**
      * Whether a formatter owns the layout of this kind, so a statement wrapped over other lines, a trailing comma or
      * semicolon, the parentheses around a wrapped expression and the kind of quote mean nothing: the scorer sets aside a
      * changed line whose tokens the other version of the code has too ({@code ReflowedLines}). It needs

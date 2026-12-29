@@ -101,13 +101,24 @@ module.exports = function (ts, units) {
         const base = nodePath.resolve(directory, options.baseUrl ?? '.');
         return Object.entries(options.paths).map(([pattern, to]) => ({ pattern, to: to.map((path) => nodePath.resolve(base, path)) }));
       }
-      for (const parent of [content?.extends ?? []].flat()) {
-        if (!parent.startsWith('.')) continue;
-        const path = nodePath.resolve(directory, parent);
-        const inherited = pathsOf(path.endsWith('.json') ? path : `${path}.json`, visited);
+      /** a config may hold nothing but references to the ones that compile its sources, as a new Vite project's does */
+      const others = [content?.extends ?? []].flat().map((parent) => configNamed(parent, directory));
+      others.push(...(content?.references ?? []).map(({ path }) => configNamed(`./${path}`, directory)));
+      for (const other of others) {
+        const inherited = other ? pathsOf(other, visited) : [];
         if (inherited.length > 0) return inherited;
       }
       return [];
+    }
+    /** a config named by its path, a directory or the .json left out included, or as a file of a workspace package */
+    function configNamed(name, directory) {
+      let path = nodePath.resolve(directory, name);
+      if (!name.startsWith('.')) {
+        const owner = [...packages.keys()].find((key) => name === key || name.startsWith(`${key}/`));
+        if (!owner) return undefined;
+        path = nodePath.join(packages.get(owner).directory, name.slice(owner.length));
+      }
+      return [path, `${path}.json`, nodePath.join(path, 'tsconfig.json')].find((candidate) => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
     }
 
     const resolved = new Map();
@@ -191,7 +202,8 @@ module.exports = function (ts, units) {
           if (reference.isDefinition) continue;
           const sf = service.getProgram().getSourceFile(reference.fileName);
           const node = tokenAt(sf, reference.textSpan.start);
-          if (!uses(node)) continue;
+          /** a mention in a comment ({@link save}) is a reference too, but no token stands there, and nothing calls from it */
+          if (!ts.isToken(node) || !uses(node)) continue;
           const at = reference.textSpan.start;
           const unit = unitsOf(reference.fileName).filter(({ range }) => range.getStart(sf) <= at && at < range.end).at(-1);
           if (reference.fileName === path && unit && unit.nameNode?.getStart(sf) === position) continue;

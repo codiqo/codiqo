@@ -24,8 +24,10 @@ import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.logging.LogFactory;
+import io.codiqo.util.DownloadFailedException;
 import io.codiqo.util.Fetch;
 import lombok.RequiredArgsConstructor;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -55,15 +57,44 @@ public class NodeDistributions {
                 .map(line -> Splitter.on(CharMatcher.whitespace()).omitEmptyStrings().splitToList(line))
                 .filter(line -> line.contains(archive))
                 .findFirst()
-                .orElseThrow(() -> new IOException("Node " + version + " was not published for " + platform(version)))
+                .orElseThrow(() -> new IllegalArgumentException("Node " + version + " was not published for " + platform(version)))
                 .iterator().next();
         return unpack(fetch.download(logFactory, url(DIST + "v" + version + "/" + archive), sha256)).resolve(name);
     }
+    /** a version missing from the day's copy may have been released since that was read, so the list is then read anew */
+    public boolean isReleased(String version) throws IOException {
+        for (boolean fresh : new boolean[] { false, true }) {
+            for (JsonNode release : published(DIST + "index.json", fresh)) {
+                if (release.get("version").asString().equals("v" + version)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    /**
+     * A published list of releases.
+     *
+     * @param fresh whether to ask the host now; otherwise the copy the day's first run read is good enough
+     */
+    public JsonNode published(String address, boolean fresh) throws IOException {
+        Path file = fetch.download(logFactory, url(address + (fresh ? "?at=" + System.currentTimeMillis() : "?day=" + LocalDate.now())));
+        try {
+            JsonNode toReturn = JsonMapper.shared().readTree(file.toFile());
+            if (fresh) {
+                Files.delete(file);
+            }
+            return toReturn;
+        } catch (JacksonException err) {
+            /** a host in trouble can answer with a page and status 200, and kept, the page would fail every run of the day */
+            Files.delete(file);
+            throw new DownloadFailedException(address + " answered with something else than JSON", err);
+        }
+    }
     /** the versions released by the end of the day, newest first */
     public List<Release> releasedBy(LocalDate day) throws IOException {
-        Path index = fetch.download(logFactory, url(DIST + "index.json?day=" + LocalDate.now()));
         List<Release> toReturn = Lists.newArrayList();
-        for (JsonNode release : JsonMapper.shared().readTree(index.toFile())) {
+        for (JsonNode release : published(DIST + "index.json", false)) {
             LocalDate released = LocalDate.parse(release.get("date").asString());
             if (BooleanUtils.negate(released.isAfter(day))) {
                 JsonNode lts = release.get("lts");

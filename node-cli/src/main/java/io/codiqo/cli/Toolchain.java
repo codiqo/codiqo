@@ -2,6 +2,7 @@ package io.codiqo.cli;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,11 +12,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 
 import io.codiqo.api.RunArgs;
@@ -47,7 +50,11 @@ public class Toolchain {
     List<String> packageManagerCommand;
     Map<String, String> environment;
 
-    /** @param directory where the shims of this run are written */
+    /**
+     * @param directory where the shims of this run are written
+     * @throws IllegalArgumentException when no such Node or package manager was released, or it is not the one pinned:
+     *         the commit's own mistake, which no later run cures, unlike a failed download
+     */
     public static Toolchain install(ToolPins pins, LocalDate committed, File directory, LogFactory logFactory, Fetch fetch) throws IOException {
         NodeDistributions distributions = new NodeDistributions(logFactory, fetch);
         String nodeVersion = nodeVersion(pins, committed, distributions);
@@ -58,8 +65,21 @@ public class Toolchain {
         String managerVersion = StringUtils.EMPTY;
         List<String> command = List.of(node, nodeBin.resolveSibling("lib/node_modules/npm/bin/npm-cli.js").toString());
         if (BooleanUtils.negate("npm".equals(manager))) {
-            managerVersion = managerVersion(pins, committed, distributions, logFactory, fetch);
-            Path unpacked = NodeDistributions.unpack(fetch.download(logFactory, NodeDistributions.url(REGISTRY + manager + "/-/" + manager + "-" + managerVersion + ".tgz")));
+            managerVersion = managerVersion(pins, committed, distributions);
+            URL url = NodeDistributions.url(REGISTRY + manager + "/-/" + manager + "-" + managerVersion + ".tgz");
+            Path archive = fetch.download(logFactory, url);
+            if (pins.getPackageManagerDigest().isPresent()) {
+                String pinned = pins.getPackageManagerDigest().get();
+                if (BooleanUtils.negate(hasDigest(archive, pinned))) {
+                    /** the cached copy may be damaged, and only one fresh from the registry can prove the pin wrong */
+                    Files.delete(archive);
+                    archive = fetch.download(logFactory, url);
+                }
+                if (BooleanUtils.negate(hasDigest(archive, pinned))) {
+                    throw new IllegalArgumentException(url + " is not the package manager the commit pins with " + pinned);
+                }
+            }
+            Path unpacked = NodeDistributions.unpack(archive);
             command = List.of(node, entryPoint(unpacked, manager).toString());
         }
 
@@ -81,17 +101,23 @@ public class Toolchain {
         String asked = pins.getNode().map(ToolPins.Pin::getVersion).orElse(LTS_PREFIX + "*");
         var exact = EXACT.matcher(asked);
         if (exact.matches()) {
-            return exact.group(1);
+            /** asked for unseen, a version nobody published would look like an outage, and the commit would be tried again forever */
+            if (distributions.isReleased(exact.group(1))) {
+                return exact.group(1);
+            }
+            throw new IllegalArgumentException("Node " + asked + " was never released");
         }
 
         List<Release> released = distributions.releasedBy(committed);
         if (Strings.CI.startsWith(asked, LTS_PREFIX)) {
             String line = asked.substring(LTS_PREFIX.length());
-            return released.stream()
+            /** by version and not by day: an old line still gets patches after the newest line's last release */
+            List<String> named = released.stream()
                     .filter(release -> "*".equals(line) ? StringUtils.isNotEmpty(release.getLts()) : line.equalsIgnoreCase(release.getLts()))
-                    .findFirst()
-                    .orElseThrow(() -> new IOException("no Node release matched " + asked + " by " + committed))
-                    .getVersion();
+                    .map(Release::getVersion)
+                    .toList();
+            return newestIn(distributions, named, "*")
+                    .orElseThrow(() -> new IllegalArgumentException("no Node release matched " + asked + " by " + committed));
         }
         /** the long-term-support lines first: an open range such as {@code >=18} also admits the current line, which few projects ran on */
         List<String> supported = released.stream().filter(release -> StringUtils.isNotEmpty(release.getLts())).map(Release::getVersion).toList();
@@ -99,24 +125,38 @@ public class Toolchain {
         if (newest.isEmpty()) {
             newest = newestIn(distributions, released.stream().map(Release::getVersion).toList(), asked);
         }
-        return newest.orElseThrow(() -> new IOException("no Node release satisfied " + asked + " by " + committed));
+        return newest.orElseThrow(() -> new IllegalArgumentException("no Node release satisfied " + asked + " by " + committed));
     }
-    private static String managerVersion(ToolPins pins, LocalDate committed, NodeDistributions distributions, LogFactory logFactory, Fetch fetch) throws IOException {
+    private static String managerVersion(ToolPins pins, LocalDate committed, NodeDistributions distributions) throws IOException {
         ToolPins.Pin pin = pins.getPackageManager();
         var exact = EXACT.matcher(pin.getVersion());
         if (exact.matches()) {
-            return exact.group(1);
+            for (boolean fresh : new boolean[] { false, true }) {
+                if (distributions.published(REGISTRY + pin.getTool(), fresh).get("versions").has(exact.group(1))) {
+                    return exact.group(1);
+                }
+            }
+            throw new IllegalArgumentException(pin + " was never published as a package of that name");
         }
 
-        Path published = fetch.download(logFactory, NodeDistributions.url(REGISTRY + pin.getTool() + "?day=" + LocalDate.now()));
+        /** the times name withdrawn versions too, whose archive is gone */
         List<String> released = Lists.newArrayList();
-        for (Map.Entry<String, JsonNode> version : JsonMapper.shared().readTree(published.toFile()).get("time").properties()) {
+        JsonNode published = distributions.published(REGISTRY + pin.getTool(), false);
+        for (Map.Entry<String, JsonNode> version : published.get("time").properties()) {
             boolean inTime = BooleanUtils.negate(LocalDate.parse(StringUtils.substringBefore(version.getValue().asString(), 'T')).isAfter(committed));
-            if (BooleanUtils.and(new boolean[] { inTime, EXACT.matcher(version.getKey()).matches() })) {
+            if (BooleanUtils.and(new boolean[] { inTime, published.get("versions").has(version.getKey()), EXACT.matcher(version.getKey()).matches() })) {
                 released.add(version.getKey());
             }
         }
-        return newestIn(distributions, released, pin.getVersion()).orElseThrow(() -> new IOException("no release satisfied " + pin + " by " + committed));
+        return newestIn(distributions, released, pin.getVersion()).orElseThrow(() -> new IllegalArgumentException("no release satisfied " + pin + " by " + committed));
+    }
+    /**
+     * @param pinned the algorithm and the hexadecimal digest, as Corepack writes them behind the version
+     * @throws IllegalArgumentException when no such algorithm exists
+     */
+    @VisibleForTesting
+    public static boolean hasDigest(Path archive, String pinned) throws IOException {
+        return new DigestUtils("SHA-" + StringUtils.substringBetween(pinned, "sha", ".")).digestAsHex(archive).equalsIgnoreCase(StringUtils.substringAfter(pinned, "."));
     }
     /** npm's own range rules, from the semver package every Node release carries inside its npm */
     private static Optional<String> newestIn(NodeDistributions distributions, List<String> versions, String range) throws IOException {
@@ -130,7 +170,12 @@ public class Toolchain {
         try (var in = process.getOutputStream()) {
             in.write(JsonMapper.shared().writeValueAsBytes(versions));
         }
-        return Optional.of(new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8)).filter(StringUtils::isNotEmpty);
+        String newest = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exit = process.onExit().join().exitValue();
+        if (exit != 0) {
+            throw new IOException("choosing a release for " + range + " failed: node exited with " + exit);
+        }
+        return Optional.of(newest).filter(StringUtils::isNotEmpty);
     }
     /** the script the package names as its command, which moved between releases ({@code pnpm.cjs}, {@code pnpm.mjs}) */
     private static Path entryPoint(Path unpacked, String manager) throws IOException {

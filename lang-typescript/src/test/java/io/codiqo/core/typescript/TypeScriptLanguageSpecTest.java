@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -48,7 +49,7 @@ class TypeScriptLanguageSpecTest {
     }
     @AfterEach
     void stop() throws IOException {
-        if (sidecar != null) {
+        if (Objects.nonNull(sidecar)) {
             sidecar.close();
         }
     }
@@ -98,6 +99,34 @@ class TypeScriptLanguageSpecTest {
         ReadUnit unit = read(target).getUnits().iterator().next();
         JsonNode callers = sidecar.ask("callers", Map.of("units", List.of(Map.of("path", target.toString(), "position", unit.getNameAt())))).iterator().next();
         assertEquals(List.of("One", "Table"), callers.valueStream().map(caller -> caller.get("name").asString()).sorted().toList());
+    }
+    @Test
+    void aMentionInACommentIsNoCaller() throws IOException {
+        Path target = write("save.ts", "export function save() { return 1 }\n");
+        Path first = write("first.ts", "/** see {@link save} */\nimport { save } from './save'\nexport const a = 1\n");
+        Path later = write("later.ts", "import { save } from './save'\nexport const a = 1\n/** see {@link save} */\nexport function b() { return 2 }\n");
+        Path user = write("user.ts", "import { save } from './save'\nexport function press() { return save() }\n");
+
+        assertEquals(List.of("press"), callerNames(target, target, first, later, user));
+    }
+    /** a config that only refers to others, one it extends from a workspace package, and one it names without .json */
+    @Test
+    void anAliasIsFoundThroughReferencesAndSharedConfigs() throws IOException {
+        Path target = write("web/src/save.ts", "export function save() { return 1 }\n");
+        write("web/tsconfig.json", "{\"files\": [], \"references\": [{\"path\": \"./tsconfig.app.json\"}]}");
+        write("web/tsconfig.app.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}");
+        Path user = write("web/src/user.ts", "import { save } from '@/save'\nexport function press() { return save() }\n");
+        write("shared/package.json", "{\"name\": \"@acme/config\"}");
+        write("shared/base.json", "{\"compilerOptions\": {\"paths\": {\"~/*\": [\"../web/src/*\"]}}}");
+        write("admin/tsconfig.json", "{\"extends\": \"@acme/config/base\"}");
+        Path other = write("admin/user.ts", "import { save } from '~/save'\nexport function click() { return save() }\n");
+
+        assertEquals(List.of("click", "press"), callerNames(target, target, user, other));
+    }
+    /** JSON leaves U+2028 as it is inside a string, and a Node whose readline ends a line there would cut the request in two */
+    @Test
+    void aLineSeparatorInsideASourceIsPartOfIt() throws IOException {
+        assertFalse(sidecar.ask("tokens", Map.of("path", "a.ts", "text", "export const a = () => 'x\u2028y\u2029z'\n")).isEmpty());
     }
     @Test
     void aReviewersQuestionIsAnsweredByTheCompilerOrRefusedWithWhatToDo() throws IOException {
@@ -154,6 +183,12 @@ class TypeScriptLanguageSpecTest {
         List<Integer> starts = IntStream.range(0, tokens.size() / 3).filter(i -> tokens.get(i * 3).asInt() == 2).map(i -> tokens.get(i * 3 + 1).asInt()).boxed().toList();
         assertEquals(List.of(0, 27), starts, "each unit starts with a token equal to no other");
     }
+    private List<String> callerNames(Path target, Path... files) throws IOException {
+        sidecar.ask("open", Map.of("root", root.toString(), "files", strings(files), "manifests", Files.exists(root.resolve("shared")) ? strings(root.resolve("shared/package.json")) : List.of()));
+        ReadUnit unit = read(target).getUnits().iterator().next();
+        JsonNode callers = sidecar.ask("callers", Map.of("units", List.of(Map.of("path", target.toString(), "position", unit.getNameAt())))).iterator().next();
+        return callers.valueStream().map(caller -> caller.path("name").asString("a module")).sorted().toList();
+    }
     private static String refusal(Executable question) {
         return assertThrows(IllegalArgumentException.class, question).getMessage();
     }
@@ -168,7 +203,9 @@ class TypeScriptLanguageSpecTest {
         return sidecar.ask("units", Map.of("files", List.of(Map.of("path", file.toString()))), ReadFile.class).iterator().next();
     }
     private Path write(String name, String text) throws IOException {
-        return Files.writeString(root.resolve(name), text);
+        Path file = root.resolve(name);
+        Files.createDirectories(file.getParent());
+        return Files.writeString(file, text);
     }
     private static List<String> strings(Path... paths) {
         return Arrays.stream(paths).map(Path::toString).toList();
