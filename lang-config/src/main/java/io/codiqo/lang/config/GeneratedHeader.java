@@ -21,7 +21,7 @@ public class GeneratedHeader {
     private static final Pattern MARKER = Pattern.compile(
             "@generated(?![\\w/-])"
                     + "|^\\W*this (?:file|code|module) (?:is|was|has been) (?:auto-?|automatically )generated\\b"
-                    + "|^\\W*(?:auto-?|automatically )generated(?: (?:files?|code|by|from|using|with|types?|typings|definitions?|clients?|schemas?|bindings?)\\b|[ \\t]*(?:[^\\w\\s]|$))"
+                    + "|^\\W*(?:auto-?|automatically )generated(?: (?:files?|code|by|from|using|with|types?|typings|definitions?|clients?|schemas?|bindings?|api|typescript|graphql|via|on \\d+)\\b|[ \\t]*(?:[^\\w\\s]|$))"
                     + "|\\bgenerated\\b.*\\bdo not (?:edit|modify|change)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
 

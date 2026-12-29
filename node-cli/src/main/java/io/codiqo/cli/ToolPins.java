@@ -4,12 +4,13 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.apache.commons.lang3.CharUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import lombok.Value;
@@ -25,8 +26,6 @@ import tools.jackson.databind.node.MissingNode;
  */
 @Value
 public class ToolPins {
-    /** what decoding puts in the place of bytes that are no UTF-8 */
-    private static final char UNDECODABLE = '\uFFFD';
     private static final List<String> MISE_FILES = List.of("mise.toml", ".mise.toml");
     private static final List<String> NODE_VERSION_FILES = List.of(".nvmrc", ".node-version");
     private static final Pattern LOCKFILE_VERSION = Pattern.compile("(?m)^lockfileVersion:\\s*['\"]?(\\d+)");
@@ -112,9 +111,10 @@ public class ToolPins {
     private static Optional<String> text(File workTree, String name) throws IOException {
         File file = new File(workTree, name);
         if (file.isFile()) {
-            String toReturn = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            byte[] content = Files.readAllBytes(file.toPath());
+            String toReturn = new String(content, StandardCharsets.UTF_8);
             /** Windows PowerShell's redirect writes UTF-16, which no tool reads here either: the commit's own mistake, and no unreadable file of codiqo's */
-            if (StringUtils.containsAny(toReturn, UNDECODABLE, CharUtils.NUL)) {
+            if (BooleanUtils.negate(Arrays.equals(toReturn.getBytes(StandardCharsets.UTF_8), content))) {
                 throw new IllegalArgumentException("the commit's " + name + " is not UTF-8");
             }
             return Optional.of(toReturn);

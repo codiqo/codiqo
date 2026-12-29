@@ -121,7 +121,11 @@ class TypeScriptLanguageSpecTest {
         write("admin/tsconfig.json", "{\"extends\": \"@acme/config/base\"}");
         Path other = write("admin/user.ts", "import { save } from '~/save'\nexport function click() { return save() }\n");
 
-        assertEquals(List.of("click", "press"), callerNames(target, target, user, other));
+        /** the root refers to a package whose aliases are not those of a file outside it */
+        write("tsconfig.json", "{\"files\": [], \"references\": [{\"path\": \"./web/tsconfig.app.json\"}]}");
+        Path stranger = write("tools/user.ts", "import { save } from '@/save'\nexport function run() { return save() }\n");
+
+        assertEquals(List.of("click", "press"), callerNames(target, target, user, other, stranger));
     }
     /** JSON leaves U+2028 as it is inside a string, and a Node whose readline ends a line there would cut the request in two */
     @Test

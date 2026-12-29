@@ -101,9 +101,12 @@ module.exports = function (ts, units) {
         const base = nodePath.resolve(directory, options.baseUrl ?? '.');
         return Object.entries(options.paths).map(([pattern, to]) => ({ pattern, to: to.map((path) => nodePath.resolve(base, path)) }));
       }
-      /** a config may hold nothing but references to the ones that compile its sources, as a new Vite project's does */
+      /**
+       * a config may hold nothing but references to the ones that compile its sources, as a new Vite project's does; one
+       * in another directory is another package's, whose aliases say nothing of this one
+       */
       const others = [content?.extends ?? []].flat().map((parent) => configNamed(parent, directory));
-      others.push(...(content?.references ?? []).map(({ path }) => configNamed(`./${path}`, directory)));
+      others.push(...(content?.references ?? []).map(({ path }) => configNamed(`./${path}`, directory)).filter((path) => path && nodePath.dirname(path) === directory));
       for (const other of others) {
         const inherited = other ? pathsOf(other, visited) : [];
         if (inherited.length > 0) return inherited;

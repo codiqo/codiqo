@@ -72,7 +72,7 @@ public class Toolchain {
                 String pinned = pins.getPackageManagerDigest().get();
                 if (BooleanUtils.negate(hasDigest(archive, pinned))) {
                     /** the cached copy may be damaged, and only one fresh from the registry can prove the pin wrong */
-                    Files.delete(archive);
+                    Files.deleteIfExists(archive);
                     archive = fetch.download(logFactory, url);
                 }
                 if (BooleanUtils.negate(hasDigest(archive, pinned))) {

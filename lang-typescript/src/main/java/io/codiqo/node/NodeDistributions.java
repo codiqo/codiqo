@@ -2,6 +2,7 @@ package io.codiqo.node;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -22,6 +24,8 @@ import org.apache.commons.lang3.SystemUtils;
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
+import com.google.common.hash.Hashing;
+import com.google.common.io.MoreFiles;
 
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.util.DownloadFailedException;
@@ -40,6 +44,10 @@ public class NodeDistributions {
     private static final Path UNPACKED = Fetch.CACHE.resolve("unpacked");
     /** taken off as a whole: a version has dots too, and 11.1.0 cut to 11.1 would be served for 11.1.3 */
     private static final Pattern ARCHIVE_SUFFIX = Pattern.compile("\\.(tar\\.gz|tgz)$");
+    /** the first two bytes of every gzip file */
+    private static final byte[] GZIP = { 0x1f, (byte) 0x8b };
+    private static final Pattern DIGEST_LINE = Pattern.compile("(?m)^\\p{XDigit}{64}\\s");
+    private static final int HASH_LENGTH = 16;
     private static final String DIST = "https://nodejs.org/dist/";
     /** the first major published for Apple silicon; older ones run as x64 */
     private static final int FIRST_DARWIN_ARM64_MAJOR = 16;
@@ -53,6 +61,10 @@ public class NodeDistributions {
         String archive = name + ".tar.gz";
         /** the query keeps one release's digests apart from another's: the download cache names a file by the end of its URL */
         Path digests = fetch.download(logFactory, url(DIST + "v" + version + "/SHASUMS256.txt?v=" + version));
+        if (BooleanUtils.negate(DIGEST_LINE.matcher(Files.readString(digests, StandardCharsets.ISO_8859_1)).find())) {
+            Files.deleteIfExists(digests);
+            throw new DownloadFailedException("nodejs.org answered with something else than the digests of Node " + version);
+        }
         String sha256 = Files.readAllLines(digests, StandardCharsets.UTF_8).stream()
                 .map(line -> Splitter.on(CharMatcher.whitespace()).omitEmptyStrings().splitToList(line))
                 .filter(line -> line.contains(archive))
@@ -82,12 +94,12 @@ public class NodeDistributions {
         try {
             JsonNode toReturn = JsonMapper.shared().readTree(file.toFile());
             if (fresh) {
-                Files.delete(file);
+                Files.deleteIfExists(file);
             }
             return toReturn;
         } catch (JacksonException err) {
             /** a host in trouble can answer with a page and status 200, and kept, the page would fail every run of the day */
-            Files.delete(file);
+            Files.deleteIfExists(file);
             throw new DownloadFailedException(address + " answered with something else than JSON", err);
         }
     }
@@ -106,7 +118,15 @@ public class NodeDistributions {
     }
     /** the archive's content, unpacked beside its final place and moved, so a run killed while unpacking leaves no half */
     public static Path unpack(Path archive) throws IOException {
-        Path target = UNPACKED.resolve(ARCHIVE_SUFFIX.matcher(archive.getFileName().toString()).replaceFirst(StringUtils.EMPTY));
+        try (InputStream in = Files.newInputStream(archive)) {
+            if (BooleanUtils.negate(Arrays.equals(in.readNBytes(GZIP.length), GZIP))) {
+                Files.deleteIfExists(archive);
+                throw new DownloadFailedException(archive.getFileName() + " was downloaded, but is no archive");
+            }
+        }
+        /** named by its content too: a damaged copy unpacked earlier would otherwise run in place of the one just checked */
+        String content = MoreFiles.asByteSource(archive).hash(Hashing.sha256()).toString().substring(0, HASH_LENGTH);
+        Path target = UNPACKED.resolve(ARCHIVE_SUFFIX.matcher(archive.getFileName().toString()).replaceFirst("-" + content));
         if (Files.isDirectory(target)) {
             return target;
         }

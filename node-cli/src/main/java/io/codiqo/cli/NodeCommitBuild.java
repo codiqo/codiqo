@@ -60,7 +60,10 @@ import tools.jackson.databind.node.MissingNode;
 public final class NodeCommitBuild implements CommitBuild {
     private static final String MANIFEST = "package.json";
     private static final int HASH_LENGTH = 8;
-    private static final String NO_CONNECTION = "(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT)";
+    private static final String NO_CONNECTION = "(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EPIPE|EPROTO"
+            + "|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE)";
+    /** a runner that forces colours on would otherwise put a sequence of letters and digits before every error */
+    private static final Pattern COLOUR = Pattern.compile("\\x1B\\[[;\\d]*m");
     /** a login the registry refused, as each package manager ends an install on it */
     private static final Map<String, Pattern> REFUSED = Map.of(
             "pnpm", Pattern.compile("(?m)^\\W*ERR_PNPM_FETCH_40[13]\\b"),
@@ -283,10 +286,11 @@ public final class NodeCommitBuild implements CommitBuild {
      */
     @VisibleForTesting
     public static Optional<IOException> registryFailure(String packageManager, String output) {
-        if (REFUSED.get(packageManager).matcher(output).find()) {
+        String plain = COLOUR.matcher(output).replaceAll(StringUtils.EMPTY);
+        if (REFUSED.get(packageManager).matcher(plain).find()) {
             return Optional.of(new IOException("a package registry refused the install's credentials (401 or 403); the login to the project's private registry is missing, has expired or may not read the package"));
         }
-        if (UNAVAILABLE.get(packageManager).matcher(output).find()) {
+        if (UNAVAILABLE.get(packageManager).matcher(plain).find()) {
             return Optional.of(new DownloadFailedException("a package registry did not serve the install"));
         }
         return Optional.empty();

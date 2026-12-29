@@ -18,6 +18,7 @@ class NodeCommitBuildTest {
         assertUnavailable("pnpm", "+\n[ERR_PNPM_FETCH_503] GET https://registry.example.com/a.tgz: Service Unavailable - 503\n");
         assertUnavailable("npm", "npm error code ENOTFOUND\nnpm error syscall getaddrinfo\n");
         assertUnavailable("npm", "npm error code E503\n");
+        assertUnavailable("npm", "npm error code CERT_HAS_EXPIRED\n");
         assertUnavailable("yarn", "[2/4] Fetching packages...\nerror Error: connect ECONNREFUSED 127.0.0.1:9\n");
         assertUnavailable("yarn", "error An unexpected error occurred: \"https://registry.example.com/a.tgz: ESOCKETTIMEDOUT\".\n");
     }
@@ -25,6 +26,7 @@ class NodeCommitBuildTest {
     void aRefusedLoginHaltsTheProject() {
         assertRefused("pnpm", "+\n[ERR_PNPM_FETCH_403] GET https://registry.example.com/a.tgz: Forbidden - 403\n");
         assertRefused("npm", "npm error code E401\n");
+        assertRefused("pnpm", "\u001B[41m\u001B[30m ERR_PNPM_FETCH_401 \u001B[39m\u001B[49m \u001B[31mGET https://registry.example.com/a.tgz: Unauthorized - 401\u001B[39m\n");
         assertRefused("yarn", "error An unexpected error occurred: \"https://registry.example.com/a.tgz: Request failed \\\"401 Unauthorized\\\"\".\n");
     }
     @Test
