@@ -15,7 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 class PackageChecksTest {
     @Test
     void aRouteDirectoryIsNoPattern() {
-        assertEquals("app/\\[locale\\]/\\(pages\\)/page.tsx", PackageChecks.literally(Path.of("app/[locale]/(pages)/page.tsx")));
+        assertEquals("app/\\[id\\]/\\(group\\)/page.tsx", PackageChecks.literally(Path.of("app/[id]/(group)/page.tsx")));
         assertEquals("src/index.ts", PackageChecks.literally(Path.of("src/index.ts")));
     }
     @Test

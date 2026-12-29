@@ -28,7 +28,7 @@ import lombok.experimental.UtilityClass;
 
 /**
  * The units of a commit that repeat a change made to a unit of the same name in another file: a queue written for one
- * application and copied into three more, or one guard added to the same action of eight. The units must share their
+ * application and copied into the others, or one guard added to the same action of each. The units must share their
  * name and the tokens the change added and removed, so two functions that merely look alike are never repeats.
  *
  * <p>Read from the diff, not from the units' bodies or the clones: a hidden-source submission carries neither, and its

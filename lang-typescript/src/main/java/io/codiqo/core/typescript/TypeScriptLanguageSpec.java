@@ -98,7 +98,7 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
     /**
      * A clone of the minimum length shares that many tokens in a row with its copy, so the files that share none with a
      * changed file cannot hold one. Without the selection PMD pairs every repetition of the project with every other: on
-     * a repository of 27,000 files that repeats its code per brand, the pairs filled a heap of 6 GB.
+     * a large repository whose applications share much of their code, the pairs fill the heap.
      */
     @Override
     public List<Path> copyPasteScope(List<Path> files, Collection<File> changed) throws IOException {

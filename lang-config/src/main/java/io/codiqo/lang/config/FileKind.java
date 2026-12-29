@@ -84,7 +84,7 @@ public class FileKind {
 
     /**
      * Whether the same change to a unit of the same name in several files of one commit is work once, and a new unit
-     * another file held before is mostly not work. Projects of this kind keep one application per brand or client side
+     * another file held before is mostly not work. Projects of this kind often keep several similar applications side
      * by side, and a unit written for one is copied into the others, so paying each copy in full would pay the number of
      * applications ({@code RepeatedUnits}, {@code PortedUnits}).
      */

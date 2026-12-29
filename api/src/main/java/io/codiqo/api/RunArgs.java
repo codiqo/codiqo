@@ -229,7 +229,7 @@ public class RunArgs {
     public static final String ANALYSIS_NODE_VERSION = "22.23.5";
     public static final String TYPESCRIPT_VERSION = "6.0.3";
     public static final String TYPESCRIPT_SHA256 = "33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a";
-    /** old-space limit of the process that reads TypeScript; a 27,000-file workspace peaked at 3.3 GB of memory */
+    /** old-space limit of the process that reads TypeScript, which holds every source of the workspace at once: Node's own default is too small for a large one */
     public static final int TYPESCRIPT_HEAP_MB = 6144;
     private static final Pattern JDTLS_ARCHIVE_VERSION = Pattern.compile("jdt-language-server-(\\d+\\.\\d+\\.\\d+)-");
     private static final Pattern JDTLS_ARCHIVE_NAME = Pattern.compile("jdt-language-server-\\d+\\.\\d+\\.\\d+-\\d{12}\\.tar\\.gz");

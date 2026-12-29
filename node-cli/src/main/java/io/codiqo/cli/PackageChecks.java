@@ -181,7 +181,7 @@ public class PackageChecks {
     }
     /**
      * The path as a pattern that matches only itself: both runners read a coverage path as a glob, where the brackets of
-     * a Next.js route ({@code app/[locale]/(pages)/page.tsx}) match something else and leave its coverage out unnoticed.
+     * a Next.js route ({@code app/[id]/(group)/page.tsx}) match something else and leave its coverage out unnoticed.
      */
     @VisibleForTesting
     public static String literally(Path file) {
