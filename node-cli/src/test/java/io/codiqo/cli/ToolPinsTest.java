@@ -50,7 +50,9 @@ class ToolPinsTest {
     void aVersionFileThatIsNotUtf8IsTheCommitsMistake() throws IOException {
         /** a byte order mark first, as PowerShell writes it */
         Files.write(root.resolve(".nvmrc"), "v22.1.0".getBytes(StandardCharsets.UTF_16));
+        assertThrows(IllegalArgumentException.class, () -> ToolPins.read(root.toFile()));
 
+        Files.write(root.resolve(".nvmrc"), "v22.1.0".getBytes(StandardCharsets.UTF_16LE));
         assertThrows(IllegalArgumentException.class, () -> ToolPins.read(root.toFile()));
     }
     @Test

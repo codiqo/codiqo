@@ -61,7 +61,9 @@ public final class NodeCommitBuild implements CommitBuild {
     private static final String MANIFEST = "package.json";
     private static final int HASH_LENGTH = 8;
     private static final String NO_CONNECTION = "(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_TIMEOUT|EPIPE|EPROTO"
-            + "|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE)";
+            + "|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_CERT_ALTNAME_INVALID)";
+    /** Yarn 1 prints a refused certificate in OpenSSL's words and leaves the code out */
+    private static final String REFUSED_CERTIFICATE = "(?:self[- ]signed certificate|unable to get local issuer certificate|unable to verify the first certificate|certificate has expired|Hostname/IP )";
     /** a runner that forces colours on would otherwise put a sequence of letters and digits before every error */
     private static final Pattern COLOUR = Pattern.compile("\\x1B\\[[;\\d]*m");
     /** a login the registry refused, as each package manager ends an install on it */
@@ -76,7 +78,7 @@ public final class NodeCommitBuild implements CommitBuild {
      */
     private static final Map<String, Pattern> UNAVAILABLE = Map.of(
             "pnpm", Pattern.compile("(?m)^\\W*ERR_PNPM_(?:FETCH_(?:407|408|429|5\\d\\d)|META_FETCH_FAIL)\\b|^\\W*" + NO_CONNECTION + "\\W+request to http|^\\W*ERROR\\W+fetch failed$"),
-            "yarn", Pattern.compile("(?m)^error (?:Error: (?:connect|read|getaddrinfo) " + NO_CONNECTION + "\\b|An unexpected error occurred: \"http.*(?:Request failed \\W*(?:407|408|429|5\\d\\d)\\b|" + NO_CONNECTION + "))"),
+            "yarn", Pattern.compile("(?m)^error (?:Error(?: \\[\\w+])?: (?:(?:connect|read|getaddrinfo) " + NO_CONNECTION + "\\b|" + REFUSED_CERTIFICATE + ")|An unexpected error occurred: \"http.*(?:Request failed \\W*(?:407|408|429|5\\d\\d)\\b|" + NO_CONNECTION + "))"),
             "npm", Pattern.compile("(?m)^npm (?:ERR!|error) code (?:E407|E408|E429|E5\\d\\d|" + NO_CONNECTION + ")\\b"));
     private static final Map<String, List<String>> FROZEN_INSTALL = Map.of(
             "pnpm", List.of("install", "--frozen-lockfile"),

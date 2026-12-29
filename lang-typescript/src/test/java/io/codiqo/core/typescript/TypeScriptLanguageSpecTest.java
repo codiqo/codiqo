@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -113,6 +114,7 @@ class TypeScriptLanguageSpecTest {
     @Test
     void anAliasIsFoundThroughReferencesAndSharedConfigs() throws IOException {
         Path target = write("web/src/save.ts", "export function save() { return 1 }\n");
+        write("web/package.json", "{\"name\": \"web\"}");
         write("web/tsconfig.json", "{\"files\": [], \"references\": [{\"path\": \"./tsconfig.app.json\"}]}");
         write("web/tsconfig.app.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}");
         Path user = write("web/src/user.ts", "import { save } from '@/save'\nexport function press() { return save() }\n");
@@ -126,6 +128,16 @@ class TypeScriptLanguageSpecTest {
         Path stranger = write("tools/user.ts", "import { save } from '@/save'\nexport function run() { return save() }\n");
 
         assertEquals(List.of("click", "press"), callerNames(target, target, user, other, stranger));
+    }
+    @Test
+    void anAliasIsFoundInAReferencedConfigOfTheSamePackage() throws IOException {
+        Path target = write("web/src/save.ts", "export function save() { return 1 }\n");
+        write("web/package.json", "{\"name\": \"web\"}");
+        write("web/tsconfig.json", "{\"files\": [], \"references\": [{\"path\": \"./config/tsconfig.app.json\"}]}");
+        write("web/config/tsconfig.app.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"../src/*\"]}}}");
+        Path user = write("web/src/user.ts", "import { save } from '@/save'\nexport function press() { return save() }\n");
+
+        assertEquals(List.of("press"), callerNames(target, target, user));
     }
     /** JSON leaves U+2028 as it is inside a string, and a Node whose readline ends a line there would cut the request in two */
     @Test
@@ -188,7 +200,7 @@ class TypeScriptLanguageSpecTest {
         assertEquals(List.of(0, 27), starts, "each unit starts with a token equal to no other");
     }
     private List<String> callerNames(Path target, Path... files) throws IOException {
-        sidecar.ask("open", Map.of("root", root.toString(), "files", strings(files), "manifests", Files.exists(root.resolve("shared")) ? strings(root.resolve("shared/package.json")) : List.of()));
+        sidecar.ask("open", Map.of("root", root.toString(), "files", strings(files), "manifests", strings(Stream.of("shared", "web").map(name -> root.resolve(name).resolve("package.json")).filter(Files::exists).toArray(Path[]::new))));
         ReadUnit unit = read(target).getUnits().iterator().next();
         JsonNode callers = sidecar.ask("callers", Map.of("units", List.of(Map.of("path", target.toString(), "position", unit.getNameAt())))).iterator().next();
         return callers.valueStream().map(caller -> caller.path("name").asString("a module")).sorted().toList();

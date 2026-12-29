@@ -11,6 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import lombok.Value;
@@ -113,8 +114,12 @@ public class ToolPins {
         if (file.isFile()) {
             byte[] content = Files.readAllBytes(file.toPath());
             String toReturn = new String(content, StandardCharsets.UTF_8);
-            /** Windows PowerShell's redirect writes UTF-16, which no tool reads here either: the commit's own mistake, and no unreadable file of codiqo's */
-            if (BooleanUtils.negate(Arrays.equals(toReturn.getBytes(StandardCharsets.UTF_8), content))) {
+            /**
+             * Windows PowerShell's redirect writes UTF-16, which no tool reads here either: the commit's own mistake, and
+             * no unreadable file of codiqo's. Without a byte order mark such a file is valid UTF-8 with a NUL beside every
+             * character, and a version holding one cannot be handed to a process, which would halt the project.
+             */
+            if (BooleanUtils.or(new boolean[] { toReturn.indexOf(CharUtils.NUL) >= 0, BooleanUtils.negate(Arrays.equals(toReturn.getBytes(StandardCharsets.UTF_8), content)) })) {
                 throw new IllegalArgumentException("the commit's " + name + " is not UTF-8");
             }
             return Optional.of(toReturn);

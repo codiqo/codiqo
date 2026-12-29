@@ -118,12 +118,7 @@ public class NodeDistributions {
     }
     /** the archive's content, unpacked beside its final place and moved, so a run killed while unpacking leaves no half */
     public static Path unpack(Path archive) throws IOException {
-        try (InputStream in = Files.newInputStream(archive)) {
-            if (BooleanUtils.negate(Arrays.equals(in.readNBytes(GZIP.length), GZIP))) {
-                Files.deleteIfExists(archive);
-                throw new DownloadFailedException(archive.getFileName() + " was downloaded, but is no archive");
-            }
-        }
+        requireArchive(archive);
         /** named by its content too: a damaged copy unpacked earlier would otherwise run in place of the one just checked */
         String content = MoreFiles.asByteSource(archive).hash(Hashing.sha256()).toString().substring(0, HASH_LENGTH);
         Path target = UNPACKED.resolve(ARCHIVE_SUFFIX.matcher(archive.getFileName().toString()).replaceFirst("-" + content));
@@ -139,6 +134,16 @@ public class NodeDistributions {
             Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
         }
         return target;
+    }
+    /** a host in trouble can answer with a page and status 200: an outage, whatever digest a commit pins for the archive */
+    public static Path requireArchive(Path downloaded) throws IOException {
+        try (InputStream in = Files.newInputStream(downloaded)) {
+            if (Arrays.equals(in.readNBytes(GZIP.length), GZIP)) {
+                return downloaded;
+            }
+        }
+        Files.deleteIfExists(downloaded);
+        throw new DownloadFailedException(downloaded.getFileName() + " was downloaded, but is no archive");
     }
     public static URL url(String address) throws IOException {
         return URI.create(address).toURL();

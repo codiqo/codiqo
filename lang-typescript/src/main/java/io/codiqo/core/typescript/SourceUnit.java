@@ -36,15 +36,13 @@ public class SourceUnit implements CodeBlockInfo {
      */
     private static final int TRIVIAL_BODY_LINES_MAX = 3;
 
-    @Getter
     private final File file;
-    @Getter
-    private final ReadUnit unit;
-    private final String text;
 
     @Getter
+    private final ReadUnit unit;
+
+    private final String text;
     private final List<Finding> findings = Lists.newArrayList();
-    @Getter
     private final MutableIntObjectMap<LineCoverage> lineCoverage = new IntObjectHashMap<>();
     private final Supplier<CodeBlockCoverage> coverage = Suppliers.memoize(() -> CodeBlockCoverage.from(lineCoverage));
 
@@ -56,6 +54,18 @@ public class SourceUnit implements CodeBlockInfo {
     public String getSignature() {
         String path = Joiner.on(STEP).join(Lists.newArrayList(getDeclaringType(), unit.getName()).stream().filter(step -> BooleanUtils.negate(step.isEmpty())).toList());
         return unit.getOccurrence() > 1 ? path + "#" + unit.getOccurrence() : path;
+    }
+    @Override
+    public File getFile() {
+        return file;
+    }
+    @Override
+    public List<Finding> getFindings() {
+        return findings;
+    }
+    @Override
+    public MutableIntObjectMap<LineCoverage> getLineCoverage() {
+        return lineCoverage;
     }
     @Override
     public UnitKind getKind() {

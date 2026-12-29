@@ -80,6 +80,12 @@ module.exports = function (ts, units) {
       return undefined;
     }
 
+    const packageDirectories = new Set(manifests.map((manifest) => nodePath.dirname(manifest)));
+    function packageOf(directory) {
+      let at = directory;
+      while (at !== root && at.startsWith(root) && !packageDirectories.has(at)) at = nodePath.dirname(at);
+      return at;
+    }
     const configs = new Map();
     /** the path aliases of the nearest tsconfig above a directory, through what it extends; an unreadable one has none */
     function aliases(directory) {
@@ -103,10 +109,10 @@ module.exports = function (ts, units) {
       }
       /**
        * a config may hold nothing but references to the ones that compile its sources, as a new Vite project's does; one
-       * in another directory is another package's, whose aliases say nothing of this one
+       * of another package has aliases that say nothing of this one
        */
       const others = [content?.extends ?? []].flat().map((parent) => configNamed(parent, directory));
-      others.push(...(content?.references ?? []).map(({ path }) => configNamed(`./${path}`, directory)).filter((path) => path && nodePath.dirname(path) === directory));
+      others.push(...(content?.references ?? []).map(({ path }) => configNamed(`./${path}`, directory)).filter((path) => path && packageOf(nodePath.dirname(path)) === packageOf(directory)));
       for (const other of others) {
         const inherited = other ? pathsOf(other, visited) : [];
         if (inherited.length > 0) return inherited;

@@ -28,6 +28,14 @@ public class WorkspacePackage implements PackageProjectSpec {
     private final File reports;
 
     @Override
+    public String getId() {
+        return id;
+    }
+    @Override
+    public File getBaseDirectory() {
+        return baseDirectory;
+    }
+    @Override
     public String getName() {
         return manifest.path("name").asString(id);
     }

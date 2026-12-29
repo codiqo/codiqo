@@ -14,14 +14,14 @@ public class GeneratedHeader {
     private static final Pattern LEADING_COMMENTS = Pattern.compile("\\A\\uFEFF?(?:#![^\\n]*\\n)?(?:\\s++|//[^\\n]*+|/\\*(?:[^*]|\\*(?!/))*+\\*/)*+");
     /**
      * The words must state that this file is generated: the marker tools agreed on, a line that begins with it or says it
-     * of the file, or one that also forbids editing. A comment describing a generator ("Generates the barrel files") or a generated value ("Auto-
-     * generated ids are negative") is not a header, and neither is a package named {@code @generated/client}: taken for
+     * of the file, or one that also forbids editing. A comment describing a generator ("Generates the barrel files") or a generated value
+     * ("Auto-generated ids are negative", "Auto-generated API keys expire") is not a header, and neither is a package named {@code @generated/client}: taken for
      * one, it would leave a whole file somebody wrote out of the score.
      */
     private static final Pattern MARKER = Pattern.compile(
             "@generated(?![\\w/-])"
                     + "|^\\W*this (?:file|code|module) (?:is|was|has been) (?:auto-?|automatically )generated\\b"
-                    + "|^\\W*(?:auto-?|automatically )generated(?: (?:files?|code|by|from|using|with|types?|typings|definitions?|clients?|schemas?|bindings?|api|typescript|graphql|via|on \\d+)\\b|[ \\t]*(?:[^\\w\\s]|$))"
+                    + "|^\\W*(?:auto-?|automatically )generated(?: (?:by|from|using|with|on \\d+|(?:(?:api|graphql|typescript) )*(?:files?|code|types?|typings|definitions?|clients?|schemas?|bindings?))\\b|[ \\t]*(?:[^\\w\\s]|$))"
                     + "|\\bgenerated\\b.*\\bdo not (?:edit|modify|change)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
 

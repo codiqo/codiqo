@@ -22,6 +22,14 @@ class NodeCommitBuildTest {
         assertUnavailable("yarn", "[2/4] Fetching packages...\nerror Error: connect ECONNREFUSED 127.0.0.1:9\n");
         assertUnavailable("yarn", "error An unexpected error occurred: \"https://registry.example.com/a.tgz: ESOCKETTIMEDOUT\".\n");
     }
+    /** Yarn 1 prints OpenSSL's words, npm the code */
+    @Test
+    void aRegistryWhoseCertificateIsRefusedIsNotTheCommits() {
+        assertUnavailable("yarn", "error Error: self-signed certificate\n    at TLSSocket.onConnectSecure (node:_tls_wrap:1679:34)\n");
+        assertUnavailable("yarn", "error Error: unable to get local issuer certificate\n");
+        assertUnavailable("yarn", "error Error [ERR_TLS_CERT_ALTNAME_INVALID]: Hostname/IP does not match certificate's altnames: Host: localhost.\n");
+        assertUnavailable("npm", "npm error code ERR_TLS_CERT_ALTNAME_INVALID\n");
+    }
     @Test
     void aRefusedLoginHaltsTheProject() {
         assertRefused("pnpm", "+\n[ERR_PNPM_FETCH_403] GET https://registry.example.com/a.tgz: Forbidden - 403\n");

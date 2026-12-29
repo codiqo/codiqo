@@ -14,6 +14,22 @@ public class EslintFinding implements Finding {
     SourceLocation location;
 
     @Override
+    public String getRuleId() {
+        return ruleId;
+    }
+    @Override
+    public String getMessage() {
+        return message;
+    }
+    @Override
+    public Severity getSeverity() {
+        return severity;
+    }
+    @Override
+    public SourceLocation getLocation() {
+        return location;
+    }
+    @Override
     public String getTool() {
         return DiagnosticModel.ToolEnum.ESLINT.getValue();
     }

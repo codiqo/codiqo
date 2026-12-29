@@ -12,18 +12,20 @@ import io.codiqo.api.code.SourceLocation;
 import io.codiqo.api.code.UnitKind;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.client.model.CodeUnitModel;
-import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
 /** a unit the commit changed or removed, with the units that use it */
 @RequiredArgsConstructor
 public class UnitSymbol implements AffectedSymbolInfo {
     private final SourceUnit unit;
-    @Getter
     private final List<Caller> callers = Lists.newArrayList();
 
     public SourceUnit unit() {
         return unit;
+    }
+    @Override
+    public List<Caller> getCallers() {
+        return callers;
     }
     @Override
     public String getName() {

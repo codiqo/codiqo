@@ -67,13 +67,13 @@ public class Toolchain {
         if (BooleanUtils.negate("npm".equals(manager))) {
             managerVersion = managerVersion(pins, committed, distributions);
             URL url = NodeDistributions.url(REGISTRY + manager + "/-/" + manager + "-" + managerVersion + ".tgz");
-            Path archive = fetch.download(logFactory, url);
+            Path archive = NodeDistributions.requireArchive(fetch.download(logFactory, url));
             if (pins.getPackageManagerDigest().isPresent()) {
                 String pinned = pins.getPackageManagerDigest().get();
                 if (BooleanUtils.negate(hasDigest(archive, pinned))) {
                     /** the cached copy may be damaged, and only one fresh from the registry can prove the pin wrong */
                     Files.deleteIfExists(archive);
-                    archive = fetch.download(logFactory, url);
+                    archive = NodeDistributions.requireArchive(fetch.download(logFactory, url));
                 }
                 if (BooleanUtils.negate(hasDigest(archive, pinned))) {
                     throw new IllegalArgumentException(url + " is not the package manager the commit pins with " + pinned);
