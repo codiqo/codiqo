@@ -19,6 +19,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 import org.slf4j.event.Level;
@@ -52,6 +55,24 @@ class FetchTest {
             DownloadFailedException err = assertThrows(DownloadFailedException.class, () -> fetch.download(logs(), url(server)));
 
             assertTrue(err.getMessage().endsWith("status: " + UNAVAILABLE), err.getMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+    @Test
+    void theHalfFileOfAKilledRunIsCleared(@TempDir Path cache) throws Exception {
+        Path left = Files.write(cache.resolve("download1.tmp"), PART);
+        Files.setLastModifiedTime(left, FileTime.from(Instant.now().minus(Duration.ofDays(2))));
+        Path running = Files.write(cache.resolve("download2.tmp"), PART);
+        HttpServer server = serve(exchange -> {
+            exchange.sendResponseHeaders(UNAVAILABLE, -1);
+            exchange.close();
+        });
+        try (Fetch fetch = new Fetch(new RunArgs(), cache)) {
+            assertThrows(DownloadFailedException.class, () -> fetch.download(logs(), url(server)));
+
+            assertFalse(Files.exists(left));
+            assertTrue(Files.exists(running));
         } finally {
             server.stop(0);
         }

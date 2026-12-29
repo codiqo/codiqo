@@ -9,11 +9,16 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.io.filefilter.FileFilterUtils;
 import org.apache.commons.io.input.ProxyInputStream;
 import org.apache.commons.lang3.time.StopWatch;
 
@@ -29,6 +34,7 @@ import okhttp3.Response;
 
 public class Fetch implements Closeable {
     public static final Path CACHE = FileSystems.getDefault().getPath(System.getProperty("user.home"), ".cache", "fetch");
+    private static final String PART_PREFIX = "download";
     static {
         try {
             Files.createDirectories(CACHE);
@@ -108,15 +114,14 @@ public class Fetch implements Closeable {
          * and reading the body. Writing the cache (a full or read-only disk) stays an IOException and halts the project,
          * since every later run on that runner would fail the same way and nobody would be told.
          */
-        Path temp = cacheDir.resolve(fileName + ".tmp");
         StopWatch stopWatch = StopWatch.createStarted();
-        Response response;
-        try {
-            response = http.newCall(request).execute();
-        } catch (IOException err) {
-            throw new DownloadFailedException("failed to download from: " + url, err);
-        }
-        try (response) {
+        /** a killed run leaves its part behind, and nothing else would ever take it out of a cache that CI saves and restores */
+        FileUtils.listFiles(cacheDir.toFile(), FileFilterUtils.and(
+                FileFilterUtils.prefixFileFilter(PART_PREFIX),
+                FileFilterUtils.ageFileFilter(Date.from(Instant.now().minus(Duration.ofDays(1))))), null).forEach(FileUtils::deleteQuietly);
+        /** a name of its own: two runs on one machine fetch the same file at once, and sharing one they mix their bytes or move it from under each other */
+        Path temp = Files.createTempFile(cacheDir, PART_PREFIX, ".tmp");
+        try (Response response = execute(request)) {
             if (response.isSuccessful()) {
                 try (InputStream in = new HostStream(response.body().byteStream(), url); OutputStream out = Files.newOutputStream(temp)) {
                     IOUtils.copy(in, out);
@@ -133,6 +138,15 @@ public class Fetch implements Closeable {
             }
 
             throw new DownloadFailedException("failed to download from: " + url + " status: " + response.code());
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+    private Response execute(Request request) throws DownloadFailedException {
+        try {
+            return http.newCall(request).execute();
+        } catch (IOException err) {
+            throw new DownloadFailedException("failed to download from: " + request.url(), err);
         }
     }
     /**
