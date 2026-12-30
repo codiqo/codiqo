@@ -904,13 +904,13 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
      * file is nobody's work and is kept out as well.
      */
     private static List<FileChangeModel> trackedFiles(List<FileChangeModel> files) {
-        boolean byPath = files.stream()
+        boolean scoredByPath = files.stream()
                 .map(FileChangeModel::getLanguage)
                 .filter(Objects::nonNull)
                 .flatMap(language -> FileKinds.ofLanguage(language.getValue()).stream())
                 .allMatch(FileKind::isScoredByPath);
         return files.stream()
-                .filter(file -> isTracked(file, byPath))
+                .filter(file -> isTracked(file, scoredByPath))
                 .filter(file -> BooleanUtils.isNotTrue(file.getIsGenerated()))
                 .collect(Collectors.toList());
     }
@@ -919,12 +919,12 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
      * ({@link FileKind#isScoredByPath()}): a script in a Java repository is written in a language the run did not read,
      * whether its build failed or not, and nobody analysed its lines.
      *
-     * @param byPath false when the run read a language of the other kind, as in a frontend repository: a Java file there,
-     *         a mobile application's, was not read either
+     * @param scoredByPath whether this run allows it at all. It does not once it read a language whose kind does not, such
+     *         as TypeScript: a Java file in that repository, a mobile application's for one, was not read either
      */
-    private static boolean isTracked(FileChangeModel file, boolean byPath) {
+    private static boolean isTracked(FileChangeModel file, boolean scoredByPath) {
         boolean source = Objects.isNull(file.getLanguage())
-                ? FileKinds.of(file.getPath()).filter(kind -> BooleanUtils.and(new boolean[] { byPath, kind.isScoredByPath() })).isPresent()
+                ? FileKinds.of(file.getPath()).filter(kind -> BooleanUtils.and(new boolean[] { scoredByPath, kind.isScoredByPath() })).isPresent()
                 : LanguageCapabilities.requiresLineFiltering(file);
         return BooleanUtils.or(new boolean[] { LanguageCapabilities.isLineCountScored(file), source });
     }

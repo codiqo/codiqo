@@ -1,10 +1,12 @@
 package io.codiqo.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.util.List;
 import java.util.stream.IntStream;
 
+import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
 
 class ReflowedLinesTest {
@@ -17,9 +19,26 @@ class ReflowedLinesTest {
         assertLayout(List.of("const a = 'x'"), List.of("const a = \"x\";"));
     }
     @Test
-    void parenthesesAroundAWrappedElementAreLayout() {
-        assertLayout(List.of("return <Tile size={4} />"), List.of("return (", "  <Tile size={4} />", ")"));
-        assertLayout(List.of("{open && <Tile size={4} />}"), List.of("{open && (", "  <Tile size={4} />", ")}"));
+    void aWrappedTypeIsLayoutWithItsSeparators() {
+        assertLayout(List.of("type Size = { width: number; height: number }"), List.of("type Size = {", "  width: number;", "  height: number;", "}"));
+    }
+    @Test
+    void anotherLineEndingIsLayoutInsideATextToo() {
+        assertLayout(List.of("<p>Don't stop\r"), List.of("<p>Don't stop"));
+    }
+    @Test
+    void ofAnElementWrappedInParenthesesOnlyItsOwnLineIsLayout() {
+        assertWork(List.of("return <Tile size={4} />"), List.of("return (", "  <Tile size={4} />", ")"), List.of(1));
+        assertWork(List.of("{open && <Tile size={4} />}"), List.of("{open && (", "  <Tile size={4} />", ")}"), List.of(1));
+    }
+    @Test
+    void aWrappedCallHasTheTokensOfTheOneLineItWas() {
+        assertEquals(ReflowedLines.tokensOf(List.of("save('first', second)")), ReflowedLines.tokensOf(List.of("save(", "  \"first\",", "  second,", ");")));
+    }
+    @Test
+    void aCommaBetweenTwoElementsIsATokenOfTheChange() {
+        assertNotEquals(ReflowedLines.tokensOf(List.of("clamp(x, -limit)")), ReflowedLines.tokensOf(List.of("clamp(x - limit)")));
+        assertNotEquals(ReflowedLines.tokensOf(List.of("get(rows, [0])")), ReflowedLines.tokensOf(List.of("get(rows[0])")));
     }
     @Test
     void anAttributeThatMadeTheTagWrapIsTheOnlyWork() {
@@ -27,6 +46,11 @@ class ReflowedLinesTest {
 
         assertEquals(List.of(), found.getDeleted(), "the split line pairs with the new attribute as one modified line");
         assertEquals(List.of(0, 1, 3), found.getAdded());
+    }
+    @Test
+    void anArgumentThatMadeTheCallWrapIsTheOnlyWork() {
+        assertWork(List.of("expect(title).toBe('short')"), List.of("expect(title).toBe(", "  'a text too long for the line'", ")"), List.of(0, 2));
+        assertWork(List.of("open(first, second)"), List.of("open(", "  first,", "  third,", ")"), List.of(0, 1, 3));
     }
     @Test
     void anArgumentAddedInPlaceIsWorkOnBothSides() {
@@ -45,6 +69,32 @@ class ReflowedLinesTest {
         assertWork(List.of("total = a * b + c"), List.of("total = a * (", "  b + c", ")"), List.of(1));
         assertWork(List.of("ok = a > b || c"), List.of("ok = a > (", "  b || c", ")"), List.of(1));
     }
+    /** a comma or semicolon is a formatter's only at the end of a line */
+    @Test
+    void aSeparatorWithinALineIsWork() {
+        assertWork(List.of("clamp(x, -limit)"), List.of("clamp(x - limit)"));
+        assertWork(List.of("get(rows, [0])"), List.of("get(rows[0])"));
+        assertWork(List.of("if (done) return; next()"), List.of("if (done) return next()"));
+    }
+    @Test
+    void anElementAddedToAListIsTheOnlyWork() {
+        ReflowedLines found = ReflowedLines.of(List.of("'a',", "'b'"), List.of("\"a\",", "\"b\",", "\"c\","));
+
+        assertEquals(List.of(0, 1), found.getDeleted());
+        assertEquals(List.of(0, 1), found.getAdded());
+    }
+    @Test
+    void aChangeAtTheStartOfALineLeavesTheLineAboveAlone() {
+        assertWorkBelow("use(b)", "await use(b)");
+        assertWorkBelow("use(b)", "apply(b)");
+    }
+    @Test
+    void aLineReplacedByTheStartOfAnotherLeavesTheOthersAlone() {
+        ReflowedLines found = ReflowedLines.of(List.of("load('a')", "debugger", "use(b)"), List.of("load(\"a\")", "await use(b)"));
+
+        assertEquals(List.of(0, 2), found.getDeleted());
+        assertEquals(List.of(0), found.getAdded());
+    }
     @Test
     void aLineRemovedWholeLeavesItsNeighboursAlone() {
         ReflowedLines found = ReflowedLines.of(List.of("first()", "second()", "third('a')"), List.of("first()", "third(\"a\")"));
@@ -59,6 +109,19 @@ class ReflowedLinesTest {
     @Test
     void reorderedLinesStayWork() {
         assertWork(List.of("first()", "second()"), List.of("second()", "first()"));
+    }
+    @Test
+    void onlyWhatDiffersCountsTowardsTheLongestBlock() {
+        String row = StringUtils.repeat("'a' ", 3_000);
+
+        assertLayout(List.of(row), List.of(row.replace('\'', '"')));
+        assertWork(List.of("first()", row, "last()"), List.of("open()", row.replace('\'', '"'), "close()"));
+    }
+    private static void assertWorkBelow(String before, String after) {
+        ReflowedLines found = ReflowedLines.of(List.of("load('a')", before), List.of("load(\"a\")", after));
+
+        assertEquals(List.of(0), found.getDeleted());
+        assertEquals(List.of(0), found.getAdded());
     }
     private static void assertLayout(List<String> before, List<String> after) {
         assertEquals(all(before), ReflowedLines.of(before, after).getDeleted());

@@ -67,11 +67,10 @@ public class FileKind {
     boolean scoredByPath;
 
     /**
-     * Whether a formatter owns the layout of this kind, so a statement wrapped over other lines, a trailing comma or
-     * semicolon, the parentheses around a wrapped expression and the kind of quote mean nothing: the scorer sets aside a
-     * changed line whose tokens the other version of the code has too ({@code ReflowedLines}). It needs
-     * {@link #freeFormWhitespace}, and a kind whose quotes differ in meaning (a Java character and a string) must not
-     * claim it.
+     * Whether a formatter owns the layout of this kind, so a statement wrapped over other lines, a comma or semicolon at
+     * the end of one and the kind of quote mean nothing: the scorer sets aside a changed line whose tokens the other
+     * version of the code has too ({@code ReflowedLines}). It needs {@link #freeFormWhitespace}, and a kind whose quotes
+     * differ in meaning (a Java character and a string) must not claim it.
      */
     boolean formatterOwned;
 

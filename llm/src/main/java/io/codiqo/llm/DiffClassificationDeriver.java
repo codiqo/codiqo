@@ -153,11 +153,14 @@ public class DiffClassificationDeriver {
         for (ChangeBlock block : diffLines.getBlocks()) {
             List<Integer> deleted = block.getDeletedLines().stream().filter(not(movedDeleted::contains)).toList();
             List<Integer> added = block.getAddedLines().stream().filter(not(movedAdded::contains)).toList();
-            ReflowedLines reflowed = ReflowedLines.of(
-                    deleted.stream().map(diffLines.getEffectiveDeleted()::get).toList(),
-                    added.stream().map(diffLines.getEffectiveAdded()::get).toList());
-            reflowed.getDeleted().forEach(index -> cosmetic.getDeleted().add(deleted.get(index)));
-            reflowed.getAdded().forEach(index -> cosmetic.getAdded().add(added.get(index)));
+            /** a block that only adds or only deletes has nothing to compare, so its lines are not read */
+            if (BooleanUtils.and(new boolean[] { CollectionUtils.isNotEmpty(deleted), CollectionUtils.isNotEmpty(added) })) {
+                ReflowedLines reflowed = ReflowedLines.of(
+                        deleted.stream().map(diffLines.getEffectiveDeleted()::get).toList(),
+                        added.stream().map(diffLines.getEffectiveAdded()::get).toList());
+                reflowed.getDeleted().forEach(index -> cosmetic.getDeleted().add(deleted.get(index)));
+                reflowed.getAdded().forEach(index -> cosmetic.getAdded().add(added.get(index)));
+            }
         }
     }
     /**

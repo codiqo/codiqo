@@ -10,6 +10,8 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Test;
 
+import com.google.common.base.Joiner;
+
 import io.codiqo.llm.VolumeScoreCalculator.CodeBlockEffort;
 import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
 import io.codiqo.llm.schema.LlmScoringRequest;
@@ -23,6 +25,11 @@ class RepeatedUnitsTest {
     void everyCopyButTheOneWorthMostIsARepeat() {
         assertEquals(Set.of(Pair.of("one/open.ts", "open"), Pair.of("three/open.ts", "open")), find(Map.of(Pair.of("two/open.ts", "open"), 1.4),
                 unit("one/open.ts", "open", BODY), unit("two/open.ts", "open", BODY), unit("three/open.ts", "open", "const open = () => run(\"a\");")));
+    }
+    @Test
+    void aCopyTheFormatterWrappedIsARepeat() {
+        assertEquals(Set.of(Pair.of("two/open.ts", "open")), find(Map.of(Pair.of("one/open.ts", "open"), 1.4),
+                unit("one/open.ts", "open", BODY), unit("two/open.ts", "open", "const open = () =>", "  run(", "    'a',", "  )")));
     }
     @Test
     void anotherNameOrAnotherChangeIsWorkOfItsOwn() {
@@ -43,11 +50,11 @@ class RepeatedUnitsTest {
                 .toList();
         return RepeatedUnits.find(request, PreComputedScores.builder().codeBlockEfforts(efforts).build(), coefficients);
     }
-    private static Unit unit(String path, String name, String line) {
-        String diff = "--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1 @@\n+" + line + "\n";
+    private static Unit unit(String path, String name, String... lines) {
+        String diff = "--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1," + lines.length + " @@\n+" + Joiner.on("\n+").join(lines) + "\n";
         return new Unit(
-                FileChange.builder().path(path).diff(diff).linesAdded(1).build(),
-                CodeBlockChange.builder().file(path).signature(name).startLine(1).endLine(1).build());
+                FileChange.builder().path(path).diff(diff).linesAdded(lines.length).build(),
+                CodeBlockChange.builder().file(path).signature(name).startLine(1).endLine(lines.length).build());
     }
 
     private static final class Unit {
