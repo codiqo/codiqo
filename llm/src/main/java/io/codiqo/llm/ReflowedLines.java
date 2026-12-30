@@ -23,7 +23,6 @@ import org.eclipse.jgit.diff.RawText;
 import org.eclipse.jgit.diff.RawTextComparator;
 
 import com.google.common.base.Joiner;
-import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
@@ -51,7 +50,8 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
      */
     private static final long MAX_PAIRS = 4_000_000;
     private static final Set<String> SEPARATORS = Set.of(",", ";");
-    private static final Set<String> CLOSING_BRACKETS = Set.of(")", "]", "}");
+    /** separators, and every parenthesis, since a formatter puts some around a wrapped element or a lone parameter */
+    private static final Set<String> PUNCTUATION = Set.of(",", ";", "(", ")");
     private static final String LITERAL = "\"[^\"]*\"?|'[^']*'?";
     private static final String OPERATOR = "[=!]==?|=>|[<>]=";
     private static final String WORD = "[\\w$[^\\p{ASCII}\\p{javaWhitespace}]]+";
@@ -68,19 +68,12 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
         return getRight();
     }
     /**
-     * The tokens of a change, equal for two versions that differ only in layout: a formatter adds and drops semicolons,
-     * and the comma after the last element of a list it wraps.
+     * The tokens a copy of a change is recognised by, the same in most layouts. Punctuation a formatter adds or drops is
+     * left out even where it has a meaning. A change that differs from another one in this punctuation alone is still its
+     * copy, and with the punctuation a copy laid out in another way would be paid as work of its own.
      */
     public static List<String> tokensOf(List<String> lines) {
-        List<String> toReturn = Lists.newArrayList();
-        for (Token token : tokens(lines)) {
-            if (BooleanUtils.and(new boolean[] { CLOSING_BRACKETS.contains(token.getImage()), ",".equals(Iterables.getLast(toReturn, StringUtils.EMPTY)) })) {
-                toReturn.removeLast();
-            }
-            toReturn.add(token.getImage());
-        }
-        toReturn.removeIf(";"::equals);
-        return toReturn;
+        return tokens(lines).stream().map(Token::getImage).filter(not(PUNCTUATION::contains)).toList();
     }
     public static ReflowedLines of(List<String> deletedLines, List<String> addedLines) {
         List<Token> deleted = tokens(deletedLines);

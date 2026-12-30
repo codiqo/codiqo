@@ -44,6 +44,13 @@ class PackageChecksTest {
         assertFalse(test(directory, writing("", "{}") + "exec sleep 60", Duration.ofSeconds(3)));
         assertFalse(new File(directory, "reports/results.json").exists());
     }
+    /** as the system does when memory runs out, long before the time limit */
+    @Test
+    void aReportCutOffByAKilledRunnerIsDeleted(@TempDir File directory) throws Exception {
+        assertTrue(test(directory, writing("{\"numTotal", "{\"src") + "kill -9 $$", Duration.ofSeconds(30)));
+        assertFalse(new File(directory, "reports/results.json").exists());
+        assertFalse(new File(directory, "reports/coverage/coverage-final.json").exists());
+    }
     @Test
     void nothingStartsOnceTheTimeRanOut(@TempDir File directory) throws Exception {
         assertFalse(test(directory, "touch started", Duration.ZERO));

@@ -116,6 +116,7 @@ class TypeScriptLanguageSpecTest {
         CodeBlockMetrics scan = units.get("scan").metrics();
         assertEquals(6, scan.cyclo(), "two loops, three operators and the function itself");
         assertEquals(6, scan.cognitive(), "1 and 2 for the loops, one for each run of one operator, one for the jump to a label");
+        assertEquals(6, scan.npath(), "5 through the inner loop with its three operators, one past the labelled loop");
     }
     @Test
     void statementsCallsAndImportedNamesAreCounted() throws IOException {

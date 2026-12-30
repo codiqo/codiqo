@@ -1,7 +1,6 @@
 package io.codiqo.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.util.List;
 import java.util.stream.IntStream;
@@ -32,13 +31,11 @@ class ReflowedLinesTest {
         assertWork(List.of("{open && <Tile size={4} />}"), List.of("{open && (", "  <Tile size={4} />", ")}"), List.of(1));
     }
     @Test
-    void aWrappedCallHasTheTokensOfTheOneLineItWas() {
-        assertEquals(ReflowedLines.tokensOf(List.of("save('first', second)")), ReflowedLines.tokensOf(List.of("save(", "  \"first\",", "  second,", ");")));
-    }
-    @Test
-    void aCommaBetweenTwoElementsIsATokenOfTheChange() {
-        assertNotEquals(ReflowedLines.tokensOf(List.of("clamp(x, -limit)")), ReflowedLines.tokensOf(List.of("clamp(x - limit)")));
-        assertNotEquals(ReflowedLines.tokensOf(List.of("get(rows, [0])")), ReflowedLines.tokensOf(List.of("get(rows[0])")));
+    void aCopyHasTheSameTokensInAnotherLayout() {
+        assertSameTokens(List.of("save('first', second)"), List.of("save(", "  \"first\",", "  second,", ");"));
+        assertSameTokens(List.of("type Size = { width: number; height: number }"), List.of("type Size = {", "  width: number", "  height: number", "}"));
+        assertSameTokens(List.of("return <Tile size={4} />"), List.of("return (", "  <Tile size={4} />", ")"));
+        assertSameTokens(List.of("rows.map(row => row.id)"), List.of("rows.map((row) => row.id)"));
     }
     @Test
     void anAttributeThatMadeTheTagWrapIsTheOnlyWork() {
@@ -116,6 +113,9 @@ class ReflowedLinesTest {
 
         assertLayout(List.of(row), List.of(row.replace('\'', '"')));
         assertWork(List.of("first()", row, "last()"), List.of("open()", row.replace('\'', '"'), "close()"));
+    }
+    private static void assertSameTokens(List<String> one, List<String> other) {
+        assertEquals(ReflowedLines.tokensOf(one), ReflowedLines.tokensOf(other));
     }
     private static void assertWorkBelow(String before, String after) {
         ReflowedLines found = ReflowedLines.of(List.of("load('a')", before), List.of("load(\"a\")", after));

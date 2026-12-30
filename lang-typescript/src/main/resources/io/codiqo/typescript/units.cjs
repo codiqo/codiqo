@@ -208,6 +208,9 @@ module.exports = function (ts) {
   const hasElse = (node) => ts.isIfStatement(node) && node.elseStatement !== undefined && !ts.isIfStatement(node.elseStatement);
   const isCountedStatement = (node) => ts.isStatement(node) && !ts.isBlock(node) && !ts.isEmptyStatement(node);
   const isClause = (node) => ts.isCaseOrDefaultClause(node) || ts.isCatchClause(node);
+  /** a name that stands for a value: not the member in map.get, the key in { get: 1 } or what a declaration names */
+  const isReference = (node) => ts.isIdentifier(node)
+    && (ts.isShorthandPropertyAssignment(node.parent) || (node.parent.name !== node && node.parent.propertyName !== node));
   const returnsExpression = (node) => ts.isFunctionLike(node) && node.body !== undefined && !ts.isBlock(node.body);
   function isInvocation(node) {
     if (ts.isCallExpression(node)) return !isChained(node);
@@ -225,7 +228,7 @@ module.exports = function (ts) {
       cognitive: cognitive(unit, unit.body, 0),
       ncss: 1 + count(isCountedStatement) + count(hasElse) + count(isClause) + returning.size,
       npath: Math.min(npath(unit.fn?.body ?? unit.body), NPATH_CAP),
-      fanOut: new Set(nodes.filter(ts.isIdentifier).map((node) => node.text).filter((name) => imported.has(name))).size,
+      fanOut: new Set(nodes.filter(isReference).map((node) => node.text).filter((name) => imported.has(name))).size,
       invocations: nodes.filter(isInvocation).map((node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1),
     };
   }
@@ -273,6 +276,7 @@ module.exports = function (ts) {
     if (ts.isBlock(node) || ts.isCaseOrDefaultClause(node)) return node.statements.reduce((paths, inner) => Math.min(paths * npath(inner), NPATH_CAP), 1);
     if (ts.isIfStatement(node)) return npath(node.thenStatement) + (node.elseStatement ? npath(node.elseStatement) : 1) + conditions(node.expression);
     if (LOOPS.has(node.kind)) return npath(node.statement) + 1 + conditions(node.expression);
+    if (ts.isLabeledStatement(node)) return npath(node.statement);
     if (ts.isSwitchStatement(node)) return Math.max(1, node.caseBlock.clauses.reduce((paths, clause) => paths + npath(clause), 0));
     if (ts.isTryStatement(node)) return npath(node.tryBlock) + (node.catchClause ? npath(node.catchClause.block) : 0) + (node.finallyBlock ? npath(node.finallyBlock) - 1 : 0);
     return 1 + conditions(node);

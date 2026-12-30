@@ -34,15 +34,20 @@ public class JestResults {
         List<FailedTest> failed = Lists.newArrayList();
         List<String> skipped = Lists.newArrayList();
         int passed = 0;
-        int unloaded = 0;
+        int errors = 0;
         for (JsonNode file : files) {
             String path = Strings.CS.removeStart(file.path("name").asString(), workTree.getPath() + File.separator);
-            /** a file that failed before its first test names none, and left out it would pass for a file with no tests */
-            if (BooleanUtils.and(new boolean[] { "failed".equals(file.path("status").asString()), file.path("assertionResults").isEmpty() })) {
-                unloaded++;
-                failed.add(new FailedTest(name(path, "loading the file"), output(file.path("message").asString(StringUtils.EMPTY))));
+            JsonNode tests = file.path("assertionResults");
+            /**
+             * A file fails without a failed test when it does not load, and in Vitest when a step around its tests does:
+             * the tests of a failed beforeAll are reported as skipped. Without an error of its own it would pass for healthy.
+             */
+            boolean testFailed = tests.valueStream().anyMatch(test -> "failed".equals(test.path("status").asString()));
+            if (BooleanUtils.and(new boolean[] { "failed".equals(file.path("status").asString()), BooleanUtils.negate(testFailed) })) {
+                errors++;
+                failed.add(new FailedTest(name(path, "outside its tests"), output(file.path("message").asString(StringUtils.EMPTY))));
             }
-            for (JsonNode test : file.path("assertionResults")) {
+            for (JsonNode test : tests) {
                 String name = name(path, test.path("fullName").asString());
                 switch (test.path("status").asString()) {
                     case "passed" -> passed++;
@@ -55,8 +60,8 @@ public class JestResults {
         double millis = files.stream().mapToDouble(file -> Math.max(0, file.path("endTime").asDouble(0) - file.path("startTime").asDouble(0))).sum();
         return TestRun.builder()
                 .tests(passed + failed.size() + skipped.size())
-                .failures(failed.size() - unloaded)
-                .errors(unloaded)
+                .failures(failed.size() - errors)
+                .errors(errors)
                 .skipped(skipped.size())
                 .failedCases(failed.size())
                 .testTime(Duration.ofMillis(Math.round(millis)))

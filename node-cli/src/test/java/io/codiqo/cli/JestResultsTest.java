@@ -48,7 +48,18 @@ class JestResultsTest {
         assertEquals(1, run.getTests());
         assertEquals(1, run.getErrors());
         assertEquals(0, run.getFailures());
-        assertEquals(List.of(new FailedTest("app/a.test.ts#loading the file", "no such import")), run.getFailedTests());
+        assertEquals(List.of(new FailedTest("app/a.test.ts#outside its tests", "no such import")), run.getFailedTests());
+    }
+    @Test
+    void aSetUpThatFailsIsAnErrorBesideTheTestsItSkipped() throws Exception {
+        TestRun run = read("""
+                {"testResults":[{"name":"/clone/app/a.test.ts","status":"failed","message":"no server","assertionResults":[
+                  {"fullName":"starts","status":"skipped"}]}]}
+                """);
+
+        assertEquals(1, run.getErrors());
+        assertEquals(1, run.getSkipped());
+        assertEquals(List.of(new FailedTest("app/a.test.ts#outside its tests", "no server")), run.getFailedTests());
     }
     /** a NUL would be refused by the server's database, and the review reads the output */
     @Test

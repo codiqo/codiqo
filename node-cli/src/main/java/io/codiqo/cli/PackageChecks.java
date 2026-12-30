@@ -108,14 +108,11 @@ public class PackageChecks {
             log.warn("tests of %s exited with %d and reported nothing with coverage on, so they run without it", pkg.getId(), exit);
             exit = run(pkg, "test-without-coverage", command);
         }
-        boolean finished = true;
-        if (exit == Command.TIMED_OUT) {
-            deleteIfCutOff(results);
-            pkg.coverage().ifPresent(this::deleteIfCutOff);
-            finished = BooleanUtils.and(new boolean[] { results.isFile(), pkg.coverage().isPresent() });
-        }
+        deleteIfCutOff(results);
+        pkg.coverage().ifPresent(this::deleteIfCutOff);
         log.info("tests of %s exited with %d%s", pkg.getId(), exit, results.isFile() ? StringUtils.EMPTY : " and reported nothing, see " + pkg.getReports());
-        return finished;
+        boolean reported = BooleanUtils.and(new boolean[] { results.isFile(), pkg.coverage().isPresent() });
+        return BooleanUtils.or(new boolean[] { exit != Command.TIMED_OUT, reported });
     }
     public void lint(WorkspacePackage pkg, Collection<Path> changed) throws IOException {
         Optional<String> eslint = binary(pkg, "eslint");
@@ -124,16 +121,14 @@ public class PackageChecks {
             List<String> command = Lists.newArrayList(eslint.get(), "--format", "json", "--output-file", report.toString());
             changed.forEach(file -> command.add(file.toString()));
             int exit = run(pkg, "eslint", command);
-            if (exit == Command.TIMED_OUT) {
-                pkg.lintReport().ifPresent(this::deleteIfCutOff);
-            }
+            pkg.lintReport().ifPresent(this::deleteIfCutOff);
             log.info("eslint of %s exited with %d%s", pkg.getId(), exit, report.isFile() ? StringUtils.EMPTY : " and reported nothing, see " + pkg.getReports());
         }
     }
     /**
-     * Deletes a report its tool was still writing when the time limit stopped it: whoever reads the reports later takes
-     * broken JSON for a failure of codiqo's own, which halts the project. A tool that was stopped after it had opened
-     * the report and before it wrote to it leaves an empty file, which reads as a missing node.
+     * Deletes a report its tool was still writing when the time limit, or the system short of memory, stopped it: whoever
+     * reads the reports later takes broken JSON for a failure of codiqo's own, which halts the project. A tool that was
+     * stopped after it had opened the report and before it wrote to it leaves an empty file, which reads as a missing node.
      */
     private void deleteIfCutOff(File report) {
         if (report.isFile()) {
