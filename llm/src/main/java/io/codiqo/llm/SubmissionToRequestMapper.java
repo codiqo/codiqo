@@ -139,73 +139,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .constructorCapQuantileTest(Optional.ofNullable(projectMetrics.getConstructorCapQuantileTest()).orElse(0))
                 .build();
     }
-    /**
-     * The method and constructor changes a submission is scored on, derived exactly as {@link #apply} derives the
-     * request's {@code codeBlockChanges}: tracked files only, trivial blocks and modify blocks without an effective
-     * change of their own left out, and a MODIFY block's {@code totalLinesChanged} counted from the diff's effective
-     * added and deleted lines. The build's calibration summary prints its driver scores from these blocks, so its
-     * rows agree with the score the server stores only as long as both read this one derivation: a summary that reads
-     * the code units itself sees the signature-inclusive line count and a MODIFY block's added lines alone.
-     */
-    public static List<CodeBlockChange> codeBlockChanges(List<FileChangeModel> files) {
-        List<FileChangeModel> tracked = trackedFiles(files);
-        return mapCodeBlockChanges(tracked, buildFileContext(tracked));
-    }
-    private static DriverScalers extractScalers(AnalysisSubmissionModel submission) {
-        DriverScalers toReturn = new DriverScalers();
-        if (Objects.isNull(submission.getProjectMetrics())) {
-            return toReturn;
-        }
-        DriverScalersModel model = submission.getProjectMetrics().getDriverScalers();
-        if (Objects.isNull(model)) {
-            return toReturn;
-        }
-        toReturn.methodProd = toScaler(model.getMethodScalerProd());
-        toReturn.methodTest = toScaler(model.getMethodScalerTest());
-        toReturn.ctorProd = toScaler(model.getConstructorScalerProd());
-        toReturn.ctorTest = toScaler(model.getConstructorScalerTest());
-        return toReturn;
-    }
-    private static DriverScaler toScaler(DriverScalerModel model) {
-        if (Objects.isNull(model) || Objects.isNull(model.getPopulation()) || model.getPopulation() == 0) {
-            return DriverScaler.EMPTY;
-        }
-        return DriverScaler.fromPersisted(
-                model.getPopulation(),
-                statsOf(model.getLines()),
-                statsOf(model.getNcss()),
-                statsOf(model.getInvocations()));
-    }
-    private static DriverScaler.DimensionStats statsOf(DimensionStatsModel model) {
-        if (Objects.isNull(model)) {
-            return DriverScaler.DimensionStats.ZERO;
-        }
-        return DriverScaler.DimensionStats.builder()
-                .min(Optional.ofNullable(model.getMin()).orElse(0))
-                .p50(Optional.ofNullable(model.getP50()).orElse(0.0))
-                .p75(Optional.ofNullable(model.getP75()).orElse(0.0))
-                .p90(Optional.ofNullable(model.getP90()).orElse(0.0))
-                .p95(Optional.ofNullable(model.getP95()).orElse(0.0))
-                .max(Optional.ofNullable(model.getMax()).orElse(0))
-                .build();
-    }
-
-    @lombok.Getter
-    @Accessors(fluent = true)
-    private static final class DriverScalers {
-        private DriverScaler methodProd = DriverScaler.EMPTY;
-        private DriverScaler methodTest = DriverScaler.EMPTY;
-        private DriverScaler ctorProd = DriverScaler.EMPTY;
-        private DriverScaler ctorTest = DriverScaler.EMPTY;
-    }
-
-    private static LlmScoringRequest.BuildFailureInfo mapBuildFailure(AnalysisBuildFailureModel buildFailure) {
-        return LlmScoringRequest.BuildFailureInfo.builder()
-                .reason(buildFailure.getReason())
-                .category(buildFailure.getCategory().getValue())
-                .detail(StringUtils.abbreviate(buildFailure.getDetail(), BUILD_FAILURE_DETAIL_LIMIT))
-                .build();
-    }
     private LlmScoringRequest.DuplicationInfo mapDuplication(DuplicationReportModel duplication, FileContext fileContext) {
         LlmScoringRequest.DuplicationInfo.DuplicationInfoBuilder builder = LlmScoringRequest.DuplicationInfo.builder()
                 .duplicatedPercentage(Optional.ofNullable(duplication.getDuplicatedPercentage()).orElse(0.0))
@@ -279,7 +212,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         int linesOverlapping = 0;
         int totalCloneLines = Math.max(1, endLine - startLine + 1);
         Set<Integer> addedLines = fileContext.addedLinesAt(filePath);
-        if (startLine > 0 && endLine >= startLine) {
+        if (BooleanUtils.and(new boolean[] { startLine > 0, endLine >= startLine })) {
             for (int line = startLine; line <= endLine; line++) {
                 if (addedLines.contains(line)) {
                     linesOverlapping++;
@@ -309,11 +242,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         }
         mapFileCoverage(files, builder);
         return builder.build();
-    }
-    private static void mapChangedCoverage(ProjectQualityModel projectQuality, CoverageInfo.CoverageInfoBuilder builder) {
-        builder.changedLineCoverage(projectQuality.getChangedLineCoverage())
-                .addedLineCoverage(projectQuality.getAddedLineCoverage())
-                .modifiedLineCoverage(projectQuality.getModifiedLineCoverage());
     }
     private void mapFileCoverage(List<FileChangeModel> files, CoverageInfo.CoverageInfoBuilder builder) {
         int totalCoveredBranches = 0;
@@ -427,6 +355,78 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .complexityThreshold(args.getHighComplexityThreshold())
                 .build();
     }
+    /**
+     * The method and constructor changes a submission is scored on, derived exactly as {@link #apply} derives the
+     * request's {@code codeBlockChanges}: tracked files only, trivial blocks and modify blocks without an effective
+     * change of their own left out, and a MODIFY block's {@code totalLinesChanged} counted from the diff's effective
+     * added and deleted lines. The build's calibration summary prints its driver scores from these blocks, so its
+     * rows agree with the score the server stores only as long as both read this one derivation: a summary that reads
+     * the code units itself sees the signature-inclusive line count and a MODIFY block's added lines alone.
+     */
+    public static List<CodeBlockChange> codeBlockChanges(List<FileChangeModel> files) {
+        List<FileChangeModel> tracked = trackedFiles(files);
+        return mapCodeBlockChanges(tracked, buildFileContext(tracked));
+    }
+    private static DriverScalers extractScalers(AnalysisSubmissionModel submission) {
+        DriverScalers toReturn = new DriverScalers();
+        if (Objects.isNull(submission.getProjectMetrics())) {
+            return toReturn;
+        }
+        DriverScalersModel model = submission.getProjectMetrics().getDriverScalers();
+        if (Objects.isNull(model)) {
+            return toReturn;
+        }
+        toReturn.methodProd = toScaler(model.getMethodScalerProd());
+        toReturn.methodTest = toScaler(model.getMethodScalerTest());
+        toReturn.ctorProd = toScaler(model.getConstructorScalerProd());
+        toReturn.ctorTest = toScaler(model.getConstructorScalerTest());
+        return toReturn;
+    }
+    private static DriverScaler toScaler(DriverScalerModel model) {
+        if (Objects.isNull(model) || Objects.isNull(model.getPopulation()) || model.getPopulation() == 0) {
+            return DriverScaler.EMPTY;
+        }
+        return DriverScaler.fromPersisted(
+                model.getPopulation(),
+                statsOf(model.getLines()),
+                statsOf(model.getNcss()),
+                statsOf(model.getInvocations()));
+    }
+    private static DriverScaler.DimensionStats statsOf(DimensionStatsModel model) {
+        if (Objects.isNull(model)) {
+            return DriverScaler.DimensionStats.ZERO;
+        }
+        return DriverScaler.DimensionStats.builder()
+                .min(Optional.ofNullable(model.getMin()).orElse(0))
+                .p50(Optional.ofNullable(model.getP50()).orElse(0.0))
+                .p75(Optional.ofNullable(model.getP75()).orElse(0.0))
+                .p90(Optional.ofNullable(model.getP90()).orElse(0.0))
+                .p95(Optional.ofNullable(model.getP95()).orElse(0.0))
+                .max(Optional.ofNullable(model.getMax()).orElse(0))
+                .build();
+    }
+
+    @lombok.Getter
+    @Accessors(fluent = true)
+    private static final class DriverScalers {
+        private DriverScaler methodProd = DriverScaler.EMPTY;
+        private DriverScaler methodTest = DriverScaler.EMPTY;
+        private DriverScaler ctorProd = DriverScaler.EMPTY;
+        private DriverScaler ctorTest = DriverScaler.EMPTY;
+    }
+
+    private static LlmScoringRequest.BuildFailureInfo mapBuildFailure(AnalysisBuildFailureModel buildFailure) {
+        return LlmScoringRequest.BuildFailureInfo.builder()
+                .reason(buildFailure.getReason())
+                .category(buildFailure.getCategory().getValue())
+                .detail(StringUtils.abbreviate(buildFailure.getDetail(), BUILD_FAILURE_DETAIL_LIMIT))
+                .build();
+    }
+    private static void mapChangedCoverage(ProjectQualityModel projectQuality, CoverageInfo.CoverageInfoBuilder builder) {
+        builder.changedLineCoverage(projectQuality.getChangedLineCoverage())
+                .addedLineCoverage(projectQuality.getAddedLineCoverage())
+                .modifiedLineCoverage(projectQuality.getModifiedLineCoverage());
+    }
     private static List<FileChange> mapFileChanges(List<FileChangeModel> files, FileContext fileContext) {
         return files.stream().map(file -> mapFileChange(file, fileContext)).collect(Collectors.toList());
     }
@@ -462,7 +462,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                         continue;
                     }
                     CodeBlockChange block = mapCodeBlockChange(file, codeUnit, fileContext);
-                    // a modify block whose only changed lines belong to nested blocks carries no effective change of its own
+                    /** a modify block whose only changed lines belong to nested blocks carries no effective change of its own */
                     if (BooleanUtils.and(new boolean[] { block.isModify(), block.getTotalLinesChanged() == 0, block.getEffectiveInvocationsChanged() == 0 })) {
                         continue;
                     }
@@ -524,14 +524,14 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         DiffLines lines = fileContext.diffLinesFor(file);
         int effectiveLinesChanged = Optional.ofNullable(codeUnit.getEffectiveLinesChanged()).orElse(0);
         if (effectiveLinesChanged <= 0) {
-            if (rangeStart > 0 && rangeEnd >= rangeStart) {
+            if (BooleanUtils.and(new boolean[] { rangeStart > 0, rangeEnd >= rangeStart })) {
                 effectiveLinesChanged = countEffectiveAddedInRange(lines.getUnitAddedLines(), rangeStart, rangeEnd, nestedRanges);
             }
         }
 
         int effectiveLinesDeleted = 0;
         Collection<Integer> deletionAnchors = lines.getDeletedAnchors().values();
-        if (rangeStart > 0 && rangeEnd >= rangeStart) {
+        if (BooleanUtils.and(new boolean[] { rangeStart > 0, rangeEnd >= rangeStart })) {
             effectiveLinesDeleted = countEffectiveDeletionsInRange(deletionAnchors, rangeStart, rangeEnd, nestedRanges);
         }
 
@@ -629,12 +629,12 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 continue;
             }
 
-            // files without code units (config, resources) always count their lines
+            /** files without code units (config, resources) always count their lines */
             if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
                 linesAdded += lines.getEffectiveAdded().size();
                 linesDeleted += lines.getEffectiveDeleted().size();
 
-                // line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files
+                /** line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files */
                 boolean lineCountScored = LanguageCapabilities.isLineCountScored(file);
                 if (lineCountScored) {
                     filesWithChanges++;
@@ -774,7 +774,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     private static int countEffectiveAddedInRange(Set<Integer> effectiveAdded, int startLine, int endLine, List<int[]> nestedRanges) {
         int count = 0;
         for (int line = startLine; line <= endLine; line++) {
-            if (effectiveAdded.contains(line) && BooleanUtils.negate(NestedBlockRanges.coversLine(nestedRanges, line))) {
+            if (BooleanUtils.and(new boolean[] { effectiveAdded.contains(line), BooleanUtils.negate(NestedBlockRanges.coversLine(nestedRanges, line)) })) {
                 count++;
             }
         }

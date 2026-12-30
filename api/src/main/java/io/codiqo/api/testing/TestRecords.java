@@ -137,12 +137,10 @@ public class TestRecords {
         return false;
     }
     private static File agentJar() {
-        for (;;) {
-            try {
-                return new File(TestAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            } catch (URISyntaxException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return new File(TestAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        } catch (URISyntaxException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

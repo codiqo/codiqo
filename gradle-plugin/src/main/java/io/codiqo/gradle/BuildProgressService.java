@@ -8,6 +8,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Map;
 import java.util.Objects;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.logging.Logger;
 import org.gradle.api.logging.Logging;
@@ -62,7 +63,7 @@ public abstract class BuildProgressService implements BuildService<BuildProgress
         if (event instanceof TaskFinishEvent task) {
             String projectPath = projectPath(task.getDescriptor().getTaskPath());
             Integer remaining = remainingTasks.get(projectPath);
-            // tasks outside the counted plan: the analysis tasks themselves, and included builds
+            /** tasks outside the counted plan: the analysis tasks themselves, and included builds */
             if (Objects.nonNull(remaining)) {
                 TaskOperationResult result = task.getResult();
                 String id = moduleIds.get(projectPath);
@@ -74,7 +75,7 @@ public abstract class BuildProgressService implements BuildService<BuildProgress
                  * reach zero would leave the project reported as running for the rest of the build
                  */
                 boolean taskFailed = result instanceof TaskFailureResult;
-                if (taskFailed || remaining <= 1) {
+                if (BooleanUtils.or(new boolean[] { taskFailed, remaining <= 1 })) {
                     remainingTasks.remove(projectPath);
                     String status = taskFailed ? "FAILED" : "SUCCESS";
                     append(Joiner.on(ProgressStage.FIELD_SEPARATOR).join(result.getEndTime(), status, id, result.getEndTime() - startedAt.get(projectPath)));
@@ -84,12 +85,6 @@ public abstract class BuildProgressService implements BuildService<BuildProgress
             }
         }
     }
-    /** ":a:b:compileJava" belongs to ":a:b", and ":compileJava" to the root project ":" */
-    @VisibleForTesting
-    public static String projectPath(String taskPath) {
-        int colon = taskPath.lastIndexOf(':');
-        return colon <= 0 ? ":" : taskPath.substring(0, colon);
-    }
     private void append(String line) {
         File progressFile = getParameters().getProgressFile().get().getAsFile();
         try {
@@ -98,5 +93,11 @@ public abstract class BuildProgressService implements BuildService<BuildProgress
         } catch (IOException err) {
             LOG.warn("[codiqo] failed to write build progress to {}", progressFile, err);
         }
+    }
+    /** ":a:b:compileJava" belongs to ":a:b", and ":compileJava" to the root project ":" */
+    @VisibleForTesting
+    public static String projectPath(String taskPath) {
+        int colon = taskPath.lastIndexOf(':');
+        return colon <= 0 ? ":" : taskPath.substring(0, colon);
     }
 }

@@ -299,36 +299,6 @@ public class JdtCodeNavigation implements CodeNavigation {
 
         return CodeAnswer.byName(shownByName(found));
     }
-    private static String undeclared(String name, NamedDeclarations found) {
-        List<String> types = found.getTypes();
-        if (CollectionUtils.isNotEmpty(found.getMissing())) {
-            return "It may be declared in " + named(found.getMissing()) + ", which the classpath of the file's module does not have: grep the repository for it instead";
-        }
-        String similar = StringUtils.EMPTY;
-        if (CollectionUtils.isNotEmpty(found.getSimilar())) {
-            similar = ". The classpath has " + named(found.getSimilar()) + ": ask by that full name if it is what you mean";
-        }
-        if (types.isEmpty()) {
-            String nowhere = "Looked for by its name, no type on the classpath of the file's module has it either";
-            if (StringUtils.isNotEmpty(similar)) {
-                return nowhere + similar;
-            }
-            return nowhere + "; a member is found as `Type.member`, and a type not found by its simple name may still be found by its full name";
-        }
-
-        if (found.isAmbiguous()) {
-            return named(types) + " fit that name: write out the full name of the type you mean";
-        }
-        return "Looked for by its name, `" + nameOf(name) + "` is neither written in " + named(types) + " nor inherited from a type it extends or implements:"
-                + " it does not exist there, or a tool such as Lombok or the compiler generates it" + similar;
-    }
-    private static String named(List<String> types) {
-        String toReturn = types.stream().limit(MAX_TYPES_NAMED).map(type -> "`" + type + "`").collect(Collectors.joining(", "));
-        if (types.size() > MAX_TYPES_NAMED) {
-            return toReturn + " and " + (types.size() - MAX_TYPES_NAMED) + " more";
-        }
-        return toReturn;
-    }
     /** many overloads are shown with less code each, since OpenCode cuts a tool's output that is too long */
     private List<CodeReference> shownByName(NamedDeclarations found) throws IOException {
         List<Pair<String, Integer>> places = Lists.newArrayList();
@@ -584,6 +554,36 @@ public class JdtCodeNavigation implements CodeNavigation {
         } catch (ExecutionException err) {
             throw new IOException("the language server did not answer: " + ExceptionUtils.getRootCauseMessage(err), err);
         }
+    }
+    private static String undeclared(String name, NamedDeclarations found) {
+        List<String> types = found.getTypes();
+        if (CollectionUtils.isNotEmpty(found.getMissing())) {
+            return "It may be declared in " + named(found.getMissing()) + ", which the classpath of the file's module does not have: grep the repository for it instead";
+        }
+        String similar = StringUtils.EMPTY;
+        if (CollectionUtils.isNotEmpty(found.getSimilar())) {
+            similar = ". The classpath has " + named(found.getSimilar()) + ": ask by that full name if it is what you mean";
+        }
+        if (types.isEmpty()) {
+            String nowhere = "Looked for by its name, no type on the classpath of the file's module has it either";
+            if (StringUtils.isNotEmpty(similar)) {
+                return nowhere + similar;
+            }
+            return nowhere + "; a member is found as `Type.member`, and a type not found by its simple name may still be found by its full name";
+        }
+
+        if (found.isAmbiguous()) {
+            return named(types) + " fit that name: write out the full name of the type you mean";
+        }
+        return "Looked for by its name, `" + nameOf(name) + "` is neither written in " + named(types) + " nor inherited from a type it extends or implements:"
+                + " it does not exist there, or a tool such as Lombok or the compiler generates it" + similar;
+    }
+    private static String named(List<String> types) {
+        String toReturn = types.stream().limit(MAX_TYPES_NAMED).map(type -> "`" + type + "`").collect(Collectors.joining(", "));
+        if (types.size() > MAX_TYPES_NAMED) {
+            return toReturn + " and " + (types.size() - MAX_TYPES_NAMED) + " more";
+        }
+        return toReturn;
     }
     /**
      * jdt.ls answers null, never an empty list, when the search did not run: the file maps to no project it imported

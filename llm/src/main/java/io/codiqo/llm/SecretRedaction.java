@@ -87,16 +87,14 @@ public class SecretRedaction {
     }
     @VisibleForTesting
     public Map<String, String> withMavenSettings(Map<String, String> process, Path settings) {
-        for (;;) {
-            try {
-                Map<String, String> toReturn = Maps.newHashMap(process);
-                if (BooleanUtils.and(new boolean[] { Files.isRegularFile(settings), Files.isReadable(settings) })) {
-                    toReturn.putIfAbsent(SETTINGS_VARIABLE, new String(Files.readAllBytes(settings), StandardCharsets.UTF_8));
-                }
-                return toReturn;
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
+        try {
+            Map<String, String> toReturn = Maps.newHashMap(process);
+            if (BooleanUtils.and(new boolean[] { Files.isRegularFile(settings), Files.isReadable(settings) })) {
+                toReturn.putIfAbsent(SETTINGS_VARIABLE, new String(Files.readAllBytes(settings), StandardCharsets.UTF_8));
             }
+            return toReturn;
+        } catch (IOException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     public void redact(JsonNode document, Map<String, String> environment) {

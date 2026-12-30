@@ -127,6 +127,9 @@ public abstract class CodiqoSubmitAnalysisTask extends DefaultTask {
             Optional.ofNullable(System.getProperty(CredentialStore.HOME_PROPERTY)).ifPresent(home -> spec.systemProperty(CredentialStore.HOME_PROPERTY, home));
         });
     }
+    private boolean hasNoStoredLogin() throws IOException {
+        return CodiqoCredentials.resolve(null, request.getAuthUrl(), request.getResourceUrl(), false, new GradleLifecycleLog(getLogger())).isEmpty();
+    }
     /**
      * the jars Gradle already resolved for the plugin itself, reused verbatim as the worker's classpath. The plugin
      * classloader is a URLClassLoader whose URLs point at Gradle's uninstrumented transform variant, so they are safe
@@ -150,8 +153,5 @@ public abstract class CodiqoSubmitAnalysisTask extends DefaultTask {
     private static String javaExecutable(File javaHome) {
         String java = SystemUtils.IS_OS_WINDOWS ? "java.exe" : "java";
         return javaHome.toPath().normalize().resolve("bin").resolve(java).toFile().getAbsolutePath();
-    }
-    private boolean hasNoStoredLogin() throws IOException {
-        return CodiqoCredentials.resolve(null, request.getAuthUrl(), request.getResourceUrl(), false, new GradleLifecycleLog(getLogger())).isEmpty();
     }
 }

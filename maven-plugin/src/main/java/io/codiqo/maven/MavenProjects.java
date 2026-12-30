@@ -65,15 +65,13 @@ public class MavenProjects {
                     return true;
                 })
                 .filter(reactor -> CollectionUtils.isEmpty(reactor.getModules())).filter(reactor -> {
-                    for (;;) {
-                        try {
-                            return BooleanUtils.or(new boolean[] {
-                                    CollectionUtils.isNotEmpty(reactor.getCompileClasspathElements()),
-                                    CollectionUtils.isNotEmpty(reactor.getTestClasspathElements()),
-                            });
-                        } catch (Exception err) {
-                            ExceptionUtils.wrapAndThrow(err);
-                        }
+                    try {
+                        return BooleanUtils.or(new boolean[] {
+                                CollectionUtils.isNotEmpty(reactor.getCompileClasspathElements()),
+                                CollectionUtils.isNotEmpty(reactor.getTestClasspathElements()),
+                        });
+                    } catch (Exception err) {
+                        return ExceptionUtils.wrapAndThrow(err);
                     }
                 }).forEach(prj -> {
                     MavenProjectWrapper toReturn = new MavenProjectWrapper();
@@ -226,28 +224,25 @@ public class MavenProjects {
                 prj.getArtifacts().forEach(artifact -> {
                     boolean matches = exclusions.stream().anyMatch(prefix -> artifact.getGroupId().startsWith(prefix));
                     if (matches) {
-                        for (;;) {
-                            try {
-                                DefaultArtifact sources = new DefaultArtifact(
-                                        artifact.getGroupId(),
-                                        artifact.getArtifactId(),
-                                        SOURCES_CLASSIFIER,
-                                        JAR_EXTENSION,
-                                        artifact.getVersion());
-                                File sourceJar = new File(localRepository, localRepoManager.getPathForLocalArtifact(sources));
-                                if (sourceJar.exists()) {
-                                    log.info("purging source JAR: " + sourceJar.getAbsolutePath());
-                                    if (sourceJar.delete()) {
-                                        purged.incrementAndGet();
-                                    } else {
-                                        log.warn("could not delete source JAR " + sourceJar.getAbsolutePath()
-                                                + " — the language server may hang resolving it");
-                                    }
+                        try {
+                            DefaultArtifact sources = new DefaultArtifact(
+                                    artifact.getGroupId(),
+                                    artifact.getArtifactId(),
+                                    SOURCES_CLASSIFIER,
+                                    JAR_EXTENSION,
+                                    artifact.getVersion());
+                            File sourceJar = new File(localRepository, localRepoManager.getPathForLocalArtifact(sources));
+                            if (sourceJar.exists()) {
+                                log.info("purging source JAR: " + sourceJar.getAbsolutePath());
+                                if (sourceJar.delete()) {
+                                    purged.incrementAndGet();
+                                } else {
+                                    log.warn("could not delete source JAR " + sourceJar.getAbsolutePath()
+                                            + " — the language server may hang resolving it");
                                 }
-                                return;
-                            } catch (Exception err) {
-                                ExceptionUtils.wrapAndThrow(err);
                             }
+                        } catch (Exception err) {
+                            ExceptionUtils.wrapAndThrow(err);
                         }
                     }
                 });

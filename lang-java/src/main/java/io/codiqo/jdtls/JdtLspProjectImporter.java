@@ -150,70 +150,64 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
      */
     @Override
     public void load(ModuleSet modules) {
-        for (;;) {
-            try {
-                importWorkTree();
-                detachShadowingProjects(modules);
-                detachLibrarySources();
-                return;
-            } catch (Throwable err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            importWorkTree();
+            detachShadowingProjects(modules);
+            detachLibrarySources();
+        } catch (Throwable err) {
+            ExceptionUtils.wrapAndThrow(err);
         }
     }
     /** starts jdt.ls and waits until it imported the work tree, once: a later call finds it imported */
     public void importWorkTree() {
         if (Objects.isNull(jdt)) {
             StopWatch stopWatch = StopWatch.createStarted();
-            for (;;) {
-                try {
-                    start();
+            try {
+                start();
 
-                    JdtLspProcess server = jdt;
-                    Instant started = stopWatch.getStartInstant();
-                    ScheduledThreadPoolExecutor threadDumps = new ScheduledThreadPoolExecutor(1, THREAD_DUMP_THREADS);
-                    /**
-                     * The dumps not taken yet are dropped when the import ends. A scheduled executor runs its delayed
-                     * tasks after shutdown by default, and the wait for its end below would then hold every import for
-                     * half the dump timeout.
-                     */
-                    threadDumps.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
-                    for (Duration after : THREAD_DUMP_TIMES) {
-                        threadDumps.schedule(() -> logThreadDump(server, started), after.toMillis(), TimeUnit.MILLISECONDS);
-                    }
-                    try {
-                        JdtLspClient c = getClient();
-                        c.initialize();
-                        try {
-                            c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
-                        } catch (TimeoutException err) {
-                            throw named(err, "jdt.ls did not report the work tree imported within " + args.getImportTimeout());
-                        }
-                        awaitWorkspaceInitialization();
-                        detachLibrarySources();
-                    } finally {
-                        /**
-                         * A dump in progress is waited for, so that none runs on after the import has ended, or
-                         * against a server the failed import is closing below.
-                         */
-                        MoreExecutors.shutdownAndAwaitTermination(threadDumps, THREAD_DUMP_TIMEOUT);
-                    }
-
-                    stopWatch.stop();
-                    log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
-                    return;
-                } catch (Throwable err) {
-                    /**
-                     * A server that could not import is stopped at once: a commit's run imports before its tests, and
-                     * a server left importing would hold its memory and CPU through the test run for nothing.
-                     */
-                    try {
-                        close();
-                    } catch (IOException closing) {
-                        err.addSuppressed(closing);
-                    }
-                    ExceptionUtils.wrapAndThrow(err);
+                JdtLspProcess server = jdt;
+                Instant started = stopWatch.getStartInstant();
+                ScheduledThreadPoolExecutor threadDumps = new ScheduledThreadPoolExecutor(1, THREAD_DUMP_THREADS);
+                /**
+                 * The dumps not taken yet are dropped when the import ends. A scheduled executor runs its delayed
+                 * tasks after shutdown by default, and the wait for its end below would then hold every import for
+                 * half the dump timeout.
+                 */
+                threadDumps.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+                for (Duration after : THREAD_DUMP_TIMES) {
+                    threadDumps.schedule(() -> logThreadDump(server, started), after.toMillis(), TimeUnit.MILLISECONDS);
                 }
+                try {
+                    JdtLspClient c = getClient();
+                    c.initialize();
+                    try {
+                        c.ready().get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+                    } catch (TimeoutException err) {
+                        throw named(err, "jdt.ls did not report the work tree imported within " + args.getImportTimeout());
+                    }
+                    awaitWorkspaceInitialization();
+                    detachLibrarySources();
+                } finally {
+                    /**
+                     * A dump in progress is waited for, so that none runs on after the import has ended, or
+                     * against a server the failed import is closing below.
+                     */
+                    MoreExecutors.shutdownAndAwaitTermination(threadDumps, THREAD_DUMP_TIMEOUT);
+                }
+
+                stopWatch.stop();
+                log.info("JDT loaded project: %s in: %s ", args.getGit().getWorkTree(), stopWatch);
+            } catch (Throwable err) {
+                /**
+                 * A server that could not import is stopped at once: a commit's run imports before its tests, and
+                 * a server left importing would hold its memory and CPU through the test run for nothing.
+                 */
+                try {
+                    close();
+                } catch (IOException closing) {
+                    err.addSuppressed(closing);
+                }
+                ExceptionUtils.wrapAndThrow(err);
             }
         }
     }
@@ -307,7 +301,7 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         } else if (result instanceof Collection<?> collection) {
             collection.forEach(element -> uris.add(URI.create(String.valueOf(element))));
         } else {
-            // an empty answer here would remove nothing and log nothing, and the callers would silently go missing
+            /** an empty answer here would remove nothing and log nothing, and the callers would silently go missing */
             throw new IllegalStateException("unexpected java.project.getAll reply: " + result);
         }
         return uris;
@@ -583,14 +577,12 @@ public class JdtLspProjectImporter implements Lsp4jQuery, LanguageServerProjectI
         return read(getLangServer().getWorkspaceService().executeCommand(params), found -> LSP_GSON.fromJson(LSP_GSON.toJsonTree(found), INCOMING_CALLS));
     }
     private JdtLspClient getClient() {
-        for (;;) {
-            try {
-                return clientFuture.get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
-            } catch (TimeoutException err) {
-                ExceptionUtils.wrapAndThrow(named(err, "jdt.ls did not connect within " + args.getImportTimeout()));
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return clientFuture.get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
+        } catch (TimeoutException err) {
+            return ExceptionUtils.wrapAndThrow(named(err, "jdt.ls did not connect within " + args.getImportTimeout()));
+        } catch (Exception err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     private LanguageServer getLangServer() {

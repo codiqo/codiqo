@@ -175,7 +175,7 @@ public class DuplicationReportPopulator implements SubmissionPopulator {
             ChangedLines changed = changedByPath.get(fileChangeModel.getPath());
             for (CodeUnitModel codeUnitModel : fileChangeModel.getCodeUnits()) {
                 Set<String> duplicateOf = duplicateOfBySignature.get(codeUnitModel.getSignature());
-                // a DELETE unit no longer exists in the tree CPD read, so a clone sharing its signature is not it
+                /** a DELETE unit no longer exists in the tree CPD read, so a clone sharing its signature is not it */
                 if (BooleanUtils.and(new boolean[] { codeUnitModel.getOperation() != CodeUnitModel.OperationEnum.DELETE, CollectionUtils.isNotEmpty(duplicateOf) })) {
                     CodeUnitDuplicationModel duplicationModel = new CodeUnitDuplicationModel();
                     duplicationModel.setIsDuplicated(true);
@@ -224,12 +224,10 @@ public class DuplicationReportPopulator implements SubmissionPopulator {
         return StringUtils.join(workTreeRealPath.relativize(resolveRealPath(file.toPath())).iterator(), '/');
     }
     private static Path resolveRealPath(Path path) {
-        for (;;) {
-            try {
-                return path.toRealPath();
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return path.toRealPath();
+        } catch (IOException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

@@ -22,7 +22,7 @@ import lombok.ToString;
 public class CommentSyntax {
     public static final CommentSyntax C_STYLE = new CommentSyntax("//", "/*", "*/", "*");
     public static final CommentSyntax XML = new CommentSyntax(null, "<!--", "-->", null);
-    // line-comment only, no block form: properties files, TOML, YAML, shell
+    /** line-comment only, no block form: properties files, TOML, YAML, shell */
     public static final CommentSyntax HASH = new CommentSyntax("#", null, null, null);
     public static final CommentSyntax NONE = new CommentSyntax(null, null, null, null);
 

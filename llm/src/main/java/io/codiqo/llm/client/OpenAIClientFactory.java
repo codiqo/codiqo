@@ -15,15 +15,15 @@ import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.core.Timeout;
 
 import io.codiqo.api.RunArgs;
+import lombok.experimental.UtilityClass;
 
 /**
  * Shared construction of the OpenAI-compatible HTTP client used by the streaming LLM clients
  * ({@link TagConsolidationClient} and the other JSON clients). Centralizes the timeout policy and
  * executor wiring so every streaming caller behaves identically.
  */
-public final class OpenAIClientFactory {
-    private OpenAIClientFactory() {}
-
+@UtilityClass
+public class OpenAIClientFactory {
     public static OpenAIClient buildStreamingClient(RunArgs args, ExecutorService executor, Map<String, String> additionalHeaders) {
         /**
          * The read timeout is applied as a per-chunk idle guard (connect/read/write); the total-call

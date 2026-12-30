@@ -55,6 +55,16 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     public Set<String> getUsernames() {
         return getRight();
     }
+    private void add(String written) {
+        String value = decoded(written);
+        VARIABLE.matcher(value).results().map(found -> found.group(1)).forEach(getVariables()::add);
+        if (BooleanUtils.negate(REFERENCE.matcher(value).matches())) {
+            getValues().add(written);
+            getValues().add(value);
+            /** the token of a header such as {@code Authorization: Bearer <token>}, which is also used on its own */
+            getValues().add(StringUtils.substringAfterLast(value, StringUtils.SPACE));
+        }
+    }
     /** @param environment what a username that names a variable is read from */
     public static MavenSettingsSecrets read(String settings, Map<String, String> environment) {
         MavenSettingsSecrets toReturn = new MavenSettingsSecrets(Sets.newHashSet(), Sets.newHashSet(), Sets.newHashSet());
@@ -77,16 +87,6 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
             toReturn.add(percentDecoded(decoded(found.group(2))));
         });
         return toReturn;
-    }
-    private void add(String written) {
-        String value = decoded(written);
-        VARIABLE.matcher(value).results().map(found -> found.group(1)).forEach(getVariables()::add);
-        if (BooleanUtils.negate(REFERENCE.matcher(value).matches())) {
-            getValues().add(written);
-            getValues().add(value);
-            /** the token of a header such as {@code Authorization: Bearer <token>}, which is also used on its own */
-            getValues().add(StringUtils.substringAfterLast(value, StringUtils.SPACE));
-        }
     }
     private static String resolved(String username, Map<String, String> environment) {
         return VARIABLE.matcher(username).replaceAll(found -> Matcher.quoteReplacement(environment.getOrDefault(found.group(1), found.group())));

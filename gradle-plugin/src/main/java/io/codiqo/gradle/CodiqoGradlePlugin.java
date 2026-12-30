@@ -181,7 +181,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
                     .forEach(task -> {
                         Project owner = task.getProject();
                         tasksByProject.merge(owner.getPath(), 1, Integer::sum);
-                        // the root's path is a bare ":", which says nothing in a status line
+                        /** the root's path is a bare ":", which says nothing in a status line */
                         ids.putIfAbsent(owner.getPath(), Objects.equals(owner, owner.getRootProject()) ? ":" + owner.getName() : owner.getPath());
                     });
             service.get().expect(tasksByProject, ids);
@@ -296,7 +296,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
         });
     }
     private static void ownJacoco(Test test) {
-        // absent only when the jacoco plugin is not applied to the task's project (non-java projects)
+        /** absent only when the jacoco plugin is not applied to the task's project (non-java projects) */
         JacocoTaskExtension jacoco = test.getExtensions().findByType(JacocoTaskExtension.class);
         if (Objects.nonNull(jacoco)) {
             jacoco.setEnabled(true);
@@ -436,15 +436,13 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
     }
     /** what the getter answers, or nothing when the object has no such getter */
     private static Optional<Object> read(Object target, String getter) {
-        for (;;) {
-            try {
-                if (Objects.nonNull(MethodUtils.getAccessibleMethod(target.getClass(), getter))) {
-                    return Optional.ofNullable(MethodUtils.invokeMethod(target, getter));
-                }
-                return Optional.empty();
-            } catch (ReflectiveOperationException err) {
-                ExceptionUtils.wrapAndThrow(err);
+        try {
+            if (Objects.nonNull(MethodUtils.getAccessibleMethod(target.getClass(), getter))) {
+                return Optional.ofNullable(MethodUtils.invokeMethod(target, getter));
             }
+            return Optional.empty();
+        } catch (ReflectiveOperationException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     /**

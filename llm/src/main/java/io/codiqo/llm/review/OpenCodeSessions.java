@@ -237,16 +237,6 @@ public class OpenCodeSessions implements ReviewSessions {
         return toReturn;
     }
     /**
-     * The messages the session added itself. OpenCode's fork copies the whole history of the session it forks, each
-     * message with its original time, and the coordinator's session is in the trace already: a commit triaged in many
-     * batches would repeat it once per batch, up to a trace too large to submit.
-     */
-    @VisibleForTesting
-    public static List<JsonNode> ownMessages(JsonNode session, List<JsonNode> messages) {
-        long started = session.path("time").path("created").asLong(Long.MIN_VALUE);
-        return messages.stream().filter(message -> message.path("time").path("created").asLong(Long.MAX_VALUE) >= started).toList();
-    }
-    /**
      * The server is stopped even when closing the client fails, and a failure to stop it is kept with the client's, as
      * nested try-with-resources would keep it.
      */
@@ -289,6 +279,16 @@ public class OpenCodeSessions implements ReviewSessions {
     }
     private Duration remaining(StopWatch turn) {
         return ObjectUtils.max(turnTimeout.minus(turn.getDuration()), Duration.ZERO).truncatedTo(ChronoUnit.MILLIS).plusMillis(DEADLINE_MARGIN_MILLIS);
+    }
+    /**
+     * The messages the session added itself. OpenCode's fork copies the whole history of the session it forks, each
+     * message with its original time, and the coordinator's session is in the trace already: a commit triaged in many
+     * batches would repeat it once per batch, up to a trace too large to submit.
+     */
+    @VisibleForTesting
+    public static List<JsonNode> ownMessages(JsonNode session, List<JsonNode> messages) {
+        long started = session.path("time").path("created").asLong(Long.MIN_VALUE);
+        return messages.stream().filter(message -> message.path("time").path("created").asLong(Long.MAX_VALUE) >= started).toList();
     }
     /**
      * How a turn ended, read from its last assistant message: an error on it is the turn's error, and a {@code finish} of

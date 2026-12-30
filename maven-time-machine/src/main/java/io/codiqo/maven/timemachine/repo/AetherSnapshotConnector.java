@@ -62,16 +62,14 @@ public class AetherSnapshotConnector implements SnapshotConnector {
         return deploysByFolder.computeIfAbsent(folder, k -> fetchDeploys(session, artifact, repo));
     }
     private List<SnapshotVersion> fetchDeploys(RepositorySystemSession session, Artifact artifact, RemoteRepository repo) {
-        for (;;) {
-            try {
-                Optional<File> metadataFile = fetchMetadataFile(session, artifact, repo);
-                if (metadataFile.isEmpty()) {
-                    return List.of();
-                }
-                return readSnapshotVersions(metadataFile.get());
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
+        try {
+            Optional<File> metadataFile = fetchMetadataFile(session, artifact, repo);
+            if (metadataFile.isEmpty()) {
+                return List.of();
             }
+            return readSnapshotVersions(metadataFile.get());
+        } catch (Exception err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     @SuppressWarnings("deprecation")

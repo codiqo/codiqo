@@ -132,11 +132,6 @@ public class JGitDeltaAnalyzer implements DeltaAnalyzer {
 
         return Optional.empty();
     }
-    private static void applyWhitespacePolicy(DiffFormatter formatter, String path) {
-        formatter.setDiffComparator(FileKinds.of(path).filter(FileKind::isFreeFormWhitespace).isPresent()
-                ? RawTextComparator.WS_IGNORE_LEADING
-                : RawTextComparator.DEFAULT);
-    }
     @Override
     public CommitAnalysis analyzeCommit(RevCommit commit) throws Exception {
         GitCommitAnalysis toReturn = new GitCommitAnalysis();
@@ -276,5 +271,10 @@ public class JGitDeltaAnalyzer implements DeltaAnalyzer {
             return Optional.of(toReturn);
         }
         return Optional.empty();
+    }
+    private static void applyWhitespacePolicy(DiffFormatter formatter, String path) {
+        formatter.setDiffComparator(FileKinds.of(path).filter(FileKind::isFreeFormWhitespace).isPresent()
+                ? RawTextComparator.WS_IGNORE_LEADING
+                : RawTextComparator.DEFAULT);
     }
 }

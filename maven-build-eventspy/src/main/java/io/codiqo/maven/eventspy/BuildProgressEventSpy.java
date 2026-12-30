@@ -65,7 +65,7 @@ public class BuildProgressEventSpy extends AbstractEventSpy {
     }
     private Optional<String> finished(MavenProject project, String status, long now) {
         return Optional.ofNullable(project).map(done -> {
-            // a skipped module never started, so it has no duration
+            /** a skipped module never started, so it has no duration */
             long duration = Optional.ofNullable(startedAt.remove(Pair.of(done.getGroupId(), done.getArtifactId()))).map(start -> now - start).orElse(0L);
             return line(now, status, moduleId(done), duration);
         });

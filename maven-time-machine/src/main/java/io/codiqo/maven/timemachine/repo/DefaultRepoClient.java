@@ -41,14 +41,14 @@ public class DefaultRepoClient implements RepoClient {
         return select(session, artifact, repo, deployedAt -> deployedAt.isAfter(target), false);
     }
     private Optional<SnapshotWithMetadata> select(RepositorySystemSession session, Artifact artifact, RemoteRepository repo, Predicate<Instant> when, boolean latest) {
-        SnapshotConnector connector = connectors.stream().filter(c -> c.supports(repo)).findFirst().orElse(null);
-        if (Objects.isNull(connector)) {
+        Optional<SnapshotConnector> connector = connectors.stream().filter(c -> c.supports(repo)).findFirst();
+        if (connector.isEmpty()) {
             log.debug("no connector supports {} ({}); skipping", repo.getId(), repo.getUrl());
             return Optional.empty();
         }
         List<SnapshotVersion> deploys;
         try {
-            deploys = connector.listDeploys(session, artifact, repo);
+            deploys = connector.get().listDeploys(session, artifact, repo);
         } catch (Exception err) {
             log.warn("failed to enumerate snapshots in {} for {}: {}", repo.getId(), artifact, err.getMessage());
             return Optional.empty();

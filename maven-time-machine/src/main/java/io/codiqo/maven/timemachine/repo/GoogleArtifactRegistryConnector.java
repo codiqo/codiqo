@@ -147,26 +147,24 @@ public class GoogleArtifactRegistryConnector implements SnapshotConnector, Close
         }
     }
     private List<SnapshotVersion> fetchDeploys(GoogleArtifactRegistryLocation location, Artifact artifact, String resourcePrefix) {
-        for (;;) {
-            try {
-                Pattern filenamePattern = snapshotFilenamePattern(artifact);
-                List<SnapshotVersion> toReturn = Lists.newArrayList();
-                String pageToken = null;
-                while (true) {
-                    ListFilesResponse page = listFilesPage(location, resourcePrefix, pageToken);
-                    if (Objects.nonNull(page.getFiles())) {
-                        for (GoogleDevtoolsArtifactregistryV1File file : page.getFiles()) {
-                            parseDeploy(file, filenamePattern).ifPresent(toReturn::add);
-                        }
-                    }
-                    pageToken = page.getNextPageToken();
-                    if (Objects.isNull(pageToken) || pageToken.isEmpty()) {
-                        return toReturn;
+        try {
+            Pattern filenamePattern = snapshotFilenamePattern(artifact);
+            List<SnapshotVersion> toReturn = Lists.newArrayList();
+            String pageToken = null;
+            while (true) {
+                ListFilesResponse page = listFilesPage(location, resourcePrefix, pageToken);
+                if (Objects.nonNull(page.getFiles())) {
+                    for (GoogleDevtoolsArtifactregistryV1File file : page.getFiles()) {
+                        parseDeploy(file, filenamePattern).ifPresent(toReturn::add);
                     }
                 }
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
+                pageToken = page.getNextPageToken();
+                if (Objects.isNull(pageToken) || pageToken.isEmpty()) {
+                    return toReturn;
+                }
             }
+        } catch (IOException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     private ListFilesResponse listFilesPage(GoogleArtifactRegistryLocation location, String resourcePrefix, String pageToken) throws IOException {

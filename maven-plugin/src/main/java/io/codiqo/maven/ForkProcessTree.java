@@ -34,12 +34,12 @@ public class ForkProcessTree {
                 .filter(process -> !before.contains(process.pid()))
                 .toList();
         started.forEach(ProcessHandle::destroyForcibly);
-        // the caller reads and deletes the checkout next, so wait until nothing is left to write to it
+        /** the caller reads and deletes the checkout next, so wait until nothing is left to write to it */
         CompletableFuture<?>[] exits = started.stream().map(ProcessHandle::onExit).toArray(CompletableFuture[]::new);
         try {
             CompletableFuture.allOf(exits).get(grace.toMillis(), TimeUnit.MILLISECONDS);
         } catch (ExecutionException | TimeoutException err) {
-            // a process that outlives SIGKILL for longer than the grace is beyond what waiting can fix
+            /** a process that outlives SIGKILL for longer than the grace is beyond what waiting can fix */
         }
         return started.size();
     }

@@ -34,13 +34,13 @@ public class ScoringConfigs {
         toReturn.setFailOnJdtlsError(args.isFailOnJdtlsError());
         toReturn.setJdtUseSharedIndex(args.isJdtUseSharedIndex());
 
-        toReturn.setBuildTimeout(Optional.ofNullable(args.getBuildTimeout()).map(Duration::toString).orElse(null));
-        toReturn.setTestTimeout(Optional.ofNullable(args.getTestTimeout()).map(Duration::toString).orElse(null));
-        toReturn.setPerTestTimeout(Optional.ofNullable(args.getPerTestTimeout()).map(Duration::toString).orElse(null));
-        toReturn.setImportTimeout(Optional.ofNullable(args.getImportTimeout()).map(Duration::toString).orElse(null));
-        toReturn.setLspQueryTimeout(Optional.ofNullable(args.getLspQueryTimeout()).map(Duration::toString).orElse(null));
-        toReturn.setConnectTimeout(Optional.ofNullable(args.getConnectTimeout()).map(Duration::toString).orElse(null));
-        toReturn.setReadTimeout(Optional.ofNullable(args.getReadTimeout()).map(Duration::toString).orElse(null));
+        Optional.ofNullable(args.getBuildTimeout()).map(Duration::toString).ifPresent(toReturn::setBuildTimeout);
+        Optional.ofNullable(args.getTestTimeout()).map(Duration::toString).ifPresent(toReturn::setTestTimeout);
+        Optional.ofNullable(args.getPerTestTimeout()).map(Duration::toString).ifPresent(toReturn::setPerTestTimeout);
+        Optional.ofNullable(args.getImportTimeout()).map(Duration::toString).ifPresent(toReturn::setImportTimeout);
+        Optional.ofNullable(args.getLspQueryTimeout()).map(Duration::toString).ifPresent(toReturn::setLspQueryTimeout);
+        Optional.ofNullable(args.getConnectTimeout()).map(Duration::toString).ifPresent(toReturn::setConnectTimeout);
+        Optional.ofNullable(args.getReadTimeout()).map(Duration::toString).ifPresent(toReturn::setReadTimeout);
 
         toReturn.setMaxRequests(args.getMaxRequests());
         toReturn.setMaxRequestsPerHost(args.getMaxRequestsPerHost());
@@ -51,10 +51,10 @@ public class ScoringConfigs {
         toReturn.setLlmTemperature(args.getLlmTemperature());
         toReturn.setLlmTopP(args.getLlmTopP());
         toReturn.setLlmMaxTokens(args.getLlmMaxTokens());
-        toReturn.setLlmMaxRetries(Optional.ofNullable(args.getLlmMaxRetries()).map(Short::intValue).orElse(null));
+        Optional.ofNullable(args.getLlmMaxRetries()).map(Short::intValue).ifPresent(toReturn::setLlmMaxRetries);
         toReturn.setLlmNumCtx(args.getLlmNumCtx());
         toReturn.setLlmSeed(args.getLlmSeed());
-        toReturn.setLlmReadTimeout(Optional.ofNullable(args.getLlmReadTimeout()).map(Duration::toString).orElse(null));
+        Optional.ofNullable(args.getLlmReadTimeout()).map(Duration::toString).ifPresent(toReturn::setLlmReadTimeout);
 
         toReturn.setIncludeBranches(args.getIncludeBranches());
         toReturn.setIncludeAuthorEmails(args.getIncludeAuthorEmails());
