@@ -21,17 +21,6 @@ public class CoverageSourceFile {
     String packageName;
     String fileName;
 
-    public static CoverageSourceFile of(ISourceFileCoverage source) {
-        return new CoverageSourceFile(source.getPackageName(), source.getName());
-    }
-    /**
-     * Empty when the class was compiled without the {@code SourceFile} attribute. JaCoCo creates a source-file record
-     * only for classes that carry it ({@code CoverageBuilder.visitCoverage}), so a class without one has no source
-     * coverage anywhere to be matched against — there is nothing to derive from the class name.
-     */
-    public static Optional<CoverageSourceFile> of(IClassCoverage cls) {
-        return Optional.ofNullable(cls.getSourceFileName()).map(name -> new CoverageSourceFile(cls.getPackageName(), name));
-    }
     /** the path of the source file below its source root, for resolving against one */
     public Path relativePath() {
         return Paths.get(packageName, fileName);
@@ -48,5 +37,16 @@ public class CoverageSourceFile {
     @Override
     public String toString() {
         return unixPath();
+    }
+    public static CoverageSourceFile of(ISourceFileCoverage source) {
+        return new CoverageSourceFile(source.getPackageName(), source.getName());
+    }
+    /**
+     * Empty when the class was compiled without the {@code SourceFile} attribute. JaCoCo creates a source-file record
+     * only for classes that carry it ({@code CoverageBuilder.visitCoverage}), so a class without one has no source
+     * coverage anywhere to be matched against — there is nothing to derive from the class name.
+     */
+    public static Optional<CoverageSourceFile> of(IClassCoverage cls) {
+        return Optional.ofNullable(cls.getSourceFileName()).map(name -> new CoverageSourceFile(cls.getPackageName(), name));
     }
 }

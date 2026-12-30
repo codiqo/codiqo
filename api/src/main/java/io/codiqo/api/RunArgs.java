@@ -1671,26 +1671,6 @@ public class RunArgs {
         }
         return jdtlsArchiveName(latest, text);
     }
-    /**
-     * The archive {@code latest.txt} names, which must be exactly one archive name. While download.eclipse.org was down
-     * it answered {@code latest.txt} with status 200 and a 7.9 KB "Temporary shutdown" page; taken for the name, the
-     * page missed the download cache and became the last path segment of the archive URL, the server
-     * reset that request, and the run failed on an HTTP/2 stream reset that named nothing.
-     */
-    @VisibleForTesting
-    public static String jdtlsArchiveName(URL latest, String text) throws DownloadFailedException {
-        String name = StringUtils.trim(text);
-        if (JDTLS_ARCHIVE_NAME.matcher(name).matches()) {
-            return name;
-        }
-        throw new DownloadFailedException(latest + " names no language-server archive: " + StringUtils.abbreviate(StringUtils.normalizeSpace(name), JDTLS_LATEST_PREVIEW));
-    }
-    private static double requireFinite(double value, String name) {
-        if (Double.isFinite(value)) {
-            return value;
-        }
-        throw new IllegalArgumentException(name + " must be a finite number, got: " + value);
-    }
     public boolean matchesByBranch(List<String> branches) {
         if (StringUtils.isEmpty(includeBranches)) {
             return true;
@@ -1793,6 +1773,34 @@ public class RunArgs {
         Validate.inclusiveBetween(1, MISSING_ANALYSES_LIMIT_MAX, this.missingAnalysesLimit,
                 "missingAnalysesLimit must be between 1 and " + MISSING_ANALYSES_LIMIT_MAX + ", got: " + this.missingAnalysesLimit);
     }
+    public boolean isHotspotsCommit() {
+        /**
+         * Only a run told which commit is the tip ranks hotspots: the explicit null check keeps null from matching
+         * null, so a run with neither id, which a plain Objects.equals would match, never ranks them. An
+         * uncommitted-changes run names a commit of the working tree, which no hotspots tip is.
+         */
+        return hotspotsEnabled && Objects.nonNull(hotspotsCommitId) && hotspotsCommitId.equals(commitId);
+    }
+    /**
+     * The archive {@code latest.txt} names, which must be exactly one archive name. While download.eclipse.org was down
+     * it answered {@code latest.txt} with status 200 and a 7.9 KB "Temporary shutdown" page; taken for the name, the
+     * page missed the download cache and became the last path segment of the archive URL, the server
+     * reset that request, and the run failed on an HTTP/2 stream reset that named nothing.
+     */
+    @VisibleForTesting
+    public static String jdtlsArchiveName(URL latest, String text) throws DownloadFailedException {
+        String name = StringUtils.trim(text);
+        if (JDTLS_ARCHIVE_NAME.matcher(name).matches()) {
+            return name;
+        }
+        throw new DownloadFailedException(latest + " names no language-server archive: " + StringUtils.abbreviate(StringUtils.normalizeSpace(name), JDTLS_LATEST_PREVIEW));
+    }
+    private static double requireFinite(double value, String name) {
+        if (Double.isFinite(value)) {
+            return value;
+        }
+        throw new IllegalArgumentException(name + " must be a finite number, got: " + value);
+    }
     /**
      * Resolves the spellings people actually write — the constant name, the hyphenated "medium-high", and PMD's own
      * display name "Medium High" — to a {@link RulePriority}. The comparison is per-character case-insensitive rather
@@ -1809,14 +1817,6 @@ public class RunArgs {
                         "unknown pmdMinPriority '%s', expected one of %s",
                         value,
                         Arrays.stream(RulePriority.values()).map(RulePriority::name).toList())));
-    }
-    public boolean isHotspotsCommit() {
-        /**
-         * Only a run told which commit is the tip ranks hotspots: the explicit null check keeps null from matching
-         * null, so a run with neither id, which a plain Objects.equals would match, never ranks them. An
-         * uncommitted-changes run names a commit of the working tree, which no hotspots tip is.
-         */
-        return hotspotsEnabled && Objects.nonNull(hotspotsCommitId) && hotspotsCommitId.equals(commitId);
     }
     public static HttpUrl.Builder loopbackUrl(int port) {
         return new HttpUrl.Builder().scheme("http").host(LOOPBACK_HOST).port(port);

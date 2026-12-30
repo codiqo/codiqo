@@ -408,6 +408,45 @@ public class LocalReviewer {
         return new ReviewVerdict.Succeeded(new ReviewOutcome(
                 reviewed.getReview(), reviewed.getLabels(), Optional.of(triage).filter(done -> CollectionUtils.isNotEmpty(findings)), testFailures));
     }
+    private <T> ForkAnswer<T> forkAnswer(ReviewSessions sessions, ReviewAnswers answers, String forkId, Class<T> type) throws IOException {
+        ReviewAnswers.Accepted<T> answer = answers.accepted(forkId, type).orElseThrow();
+        return new ForkAnswer<>(answer.getParsed(), answer.getArguments(), withConfiguredModel(sessions.usage(forkId)));
+    }
+    /** the reviewers' answers, every one of them accepted ({@link ReviewSettlement#reviewers}) */
+    private ReviewerAnswers reviewerAnswers(ReviewAnswers answers, List<String> reviewerIds) {
+        Map<Pair<String, String>, LlmScoringResponse.CodeBlockCategoryView> labels = Maps.newLinkedHashMap();
+        /** the coordinator is told not to repeat them, so the reviewers' own answers are the only place they exist */
+        Set<String> observations = Sets.newLinkedHashSet();
+        Set<String> notChecked = Sets.newLinkedHashSet();
+        for (String reviewerId : reviewerIds) {
+            ReviewerAnswerKind.ReviewerAnswer answer = answers.accepted(reviewerId, ReviewerAnswerKind.ReviewerAnswer.class).orElseThrow().getParsed();
+            if (answer.getLabels().isEmpty()) {
+                log.warn("reviewer session %s labelled none of its code units", reviewerId);
+            }
+            answer.getLabels().forEach(block -> labels.putIfAbsent(Pair.of(block.getFile(), block.getSignature()), block));
+
+            for (String observation : answer.getObservations()) {
+                if (StringUtils.isNotBlank(observation)) {
+                    observations.add(observation.strip());
+                }
+            }
+            for (String note : answer.getNotChecked()) {
+                if (StringUtils.isNotBlank(note)) {
+                    notChecked.add(note.strip());
+                }
+            }
+        }
+        return new ReviewerAnswers(reviewerIds.size(), Lists.newArrayList(labels.values()),
+                observations.stream().limit(args.getReviewMaxObservations()).toList(),
+                notChecked.stream().limit(args.getReviewMaxNotChecked()).toList());
+    }
+    private SessionUsage withConfiguredModel(SessionUsage usage) {
+        String model = usage.getModel();
+        if (StringUtils.isBlank(model)) {
+            model = OpenCodeReviewConfig.COORDINATOR.equals(usage.getAgent()) ? args.getReviewCoordinatorModel() : args.getReviewReviewerModel();
+        }
+        return usage.withModel(model);
+    }
     /**
      * Runs the turns at the same time, waits for all of them and settles them together ({@link ReviewSettlement#together}).
      * A turn that threw failed on Codiqo's side, which halts the project and so outranks another turn's exclusion of the
@@ -444,10 +483,6 @@ public class LocalReviewer {
         }
         return ReviewSettlement.together(failures);
     }
-    private <T> ForkAnswer<T> forkAnswer(ReviewSessions sessions, ReviewAnswers answers, String forkId, Class<T> type) throws IOException {
-        ReviewAnswers.Accepted<T> answer = answers.accepted(forkId, type).orElseThrow();
-        return new ForkAnswer<>(answer.getParsed(), answer.getArguments(), withConfiguredModel(sessions.usage(forkId)));
-    }
     @VisibleForTesting
     public static String progressDetail(LocalReview review) {
         LlmScoringResponse.Bugs bugs = review.getBugs();
@@ -471,41 +506,6 @@ public class LocalReviewer {
         } catch (Exception err) {
             throw new IOException("the build's " + what + " never arrived", err);
         }
-    }
-    /** the reviewers' answers, every one of them accepted ({@link ReviewSettlement#reviewers}) */
-    private ReviewerAnswers reviewerAnswers(ReviewAnswers answers, List<String> reviewerIds) {
-        Map<Pair<String, String>, LlmScoringResponse.CodeBlockCategoryView> labels = Maps.newLinkedHashMap();
-        /** the coordinator is told not to repeat them, so the reviewers' own answers are the only place they exist */
-        Set<String> observations = Sets.newLinkedHashSet();
-        Set<String> notChecked = Sets.newLinkedHashSet();
-        for (String reviewerId : reviewerIds) {
-            ReviewerAnswerKind.ReviewerAnswer answer = answers.accepted(reviewerId, ReviewerAnswerKind.ReviewerAnswer.class).orElseThrow().getParsed();
-            if (answer.getLabels().isEmpty()) {
-                log.warn("reviewer session %s labelled none of its code units", reviewerId);
-            }
-            answer.getLabels().forEach(block -> labels.putIfAbsent(Pair.of(block.getFile(), block.getSignature()), block));
-
-            for (String observation : answer.getObservations()) {
-                if (StringUtils.isNotBlank(observation)) {
-                    observations.add(observation.strip());
-                }
-            }
-            for (String note : answer.getNotChecked()) {
-                if (StringUtils.isNotBlank(note)) {
-                    notChecked.add(note.strip());
-                }
-            }
-        }
-        return new ReviewerAnswers(reviewerIds.size(), Lists.newArrayList(labels.values()),
-                observations.stream().limit(args.getReviewMaxObservations()).toList(),
-                notChecked.stream().limit(args.getReviewMaxNotChecked()).toList());
-    }
-    private SessionUsage withConfiguredModel(SessionUsage usage) {
-        String model = usage.getModel();
-        if (StringUtils.isBlank(model)) {
-            model = OpenCodeReviewConfig.COORDINATOR.equals(usage.getAgent()) ? args.getReviewCoordinatorModel() : args.getReviewReviewerModel();
-        }
-        return usage.withModel(model);
     }
     /**
      * The longest a review can legitimately take, for a caller that waits for it: the startup, then the coordinator's

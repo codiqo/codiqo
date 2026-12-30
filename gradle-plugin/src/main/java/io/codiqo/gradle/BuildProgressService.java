@@ -85,12 +85,6 @@ public abstract class BuildProgressService implements BuildService<BuildProgress
             }
         }
     }
-    /** ":a:b:compileJava" belongs to ":a:b", and ":compileJava" to the root project ":" */
-    @VisibleForTesting
-    public static String projectPath(String taskPath) {
-        int colon = taskPath.lastIndexOf(':');
-        return colon <= 0 ? ":" : taskPath.substring(0, colon);
-    }
     private void append(String line) {
         File progressFile = getParameters().getProgressFile().get().getAsFile();
         try {
@@ -99,5 +93,11 @@ public abstract class BuildProgressService implements BuildService<BuildProgress
         } catch (IOException err) {
             LOG.warn("[codiqo] failed to write build progress to {}", progressFile, err);
         }
+    }
+    /** ":a:b:compileJava" belongs to ":a:b", and ":compileJava" to the root project ":" */
+    @VisibleForTesting
+    public static String projectPath(String taskPath) {
+        int colon = taskPath.lastIndexOf(':');
+        return colon <= 0 ? ":" : taskPath.substring(0, colon);
     }
 }
