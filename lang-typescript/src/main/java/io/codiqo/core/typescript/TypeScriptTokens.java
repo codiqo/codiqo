@@ -18,8 +18,7 @@ import tools.jackson.databind.JsonNode;
  * where a text or a closing tag reads as an unterminated literal or a division.
  */
 public class TypeScriptTokens extends CpdOnlyLanguageModuleBase {
-    private static final int LITERAL = 1;
-    private static final int GAP = 2;
+    /** a token's image, where it starts and where it ends */
     private static final int FIELDS = 3;
 
     private final Tokenizer tokenizer;
@@ -46,18 +45,10 @@ public class TypeScriptTokens extends CpdOnlyLanguageModuleBase {
 
         @Override
         public void tokenize(TextDocument document, TokenFactory tokens) throws IOException {
-            String text = document.getText().toString();
-            JsonNode found = tokenizer.tokens(Map.of("path", document.getFileId().getAbsolutePath(), "text", text));
+            JsonNode found = tokenizer.tokens(Map.of("path", document.getFileId().getAbsolutePath(), "text", document.getText().toString()));
             for (int i = 0; i < found.size(); i += FIELDS) {
-                int start = found.get(i + 1).asInt();
-                int end = found.get(i + 2).asInt();
-                String image = switch (found.get(i).asInt()) {
-                    case LITERAL -> "literal";
-                    /** a token equal to no other, where code outside every function was left out, so no clone spans the gap */
-                    case GAP -> document.getFileId().getAbsolutePath() + start;
-                    default -> text.substring(start, end);
-                };
-                tokens.recordToken(image, document.toLocation(TextRegion.fromBothOffsets(start, end)));
+                TextRegion region = TextRegion.fromBothOffsets(found.get(i + 1).asInt(), found.get(i + 2).asInt());
+                tokens.recordToken(found.get(i).asString(), document.toLocation(region));
             }
         }
     }

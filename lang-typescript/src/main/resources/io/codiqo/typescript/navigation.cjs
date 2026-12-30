@@ -6,7 +6,7 @@
  * cannot be answered is refused with what the agent can do instead, never answered with an empty list: "nothing calls
  * it" has to mean that the compiler looked and found nothing.
  */
-module.exports = function (ts) {
+module.exports = function (ts, units) {
   const LINES_BEFORE = 3;
   /** enough for a function of ordinary length to show whole */
   const LINES_AFTER = 40;
@@ -59,7 +59,7 @@ module.exports = function (ts) {
     }
     const declaredAt = (at, symbol) => new Set(declared(at, symbol).map(({ fileName, textSpan }) => `${fileName}:${textSpan.start}`));
     function isImported(path, position) {
-      return Boolean(ts.findAncestor(nodeAt(source(path), position), ts.isImportDeclaration));
+      return Boolean(ts.findAncestor(units.nodeAt(source(path), position), ts.isImportDeclaration));
     }
     function importedFrom({ sf, node }) {
       let root = node;
@@ -75,16 +75,8 @@ module.exports = function (ts) {
       }
       return undefined;
     }
-    function nodeAt(sf, position) {
-      let found = sf;
-      for (;;) {
-        const child = found.getChildren(sf).find((inner) => inner.getStart(sf) <= position && position < inner.end);
-        if (!child) return found;
-        found = child;
-      }
-    }
     function isType(path, position) {
-      const { parent } = nodeAt(source(path), position);
+      const { parent } = units.nodeAt(source(path), position);
       if (!parent) return false;
       return ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent) || ts.isTypeParameterDeclaration(parent);
     }

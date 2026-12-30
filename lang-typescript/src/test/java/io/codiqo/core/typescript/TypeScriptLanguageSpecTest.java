@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -12,47 +11,50 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.event.Level;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.logging.Log;
+import io.codiqo.api.logging.LogFactory;
+import io.codiqo.api.metrics.CodeBlockMetrics;
 import io.codiqo.api.review.CodeAnswer;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.util.Fetch;
 import tools.jackson.databind.JsonNode;
 
-/**
- * Reads real sources with the real compiler. The Node and TypeScript it runs on are the ones an analysis on this machine
- * already unpacked: a unit test must not download, so a machine that never ran one skips these.
- */
+/** Reads real sources with the real compiler, on the Node and the TypeScript an analysis downloads. */
 class TypeScriptLanguageSpecTest {
+    private static Path node;
+    private static Path typescript;
+
     @TempDir
     private Path root;
     private Sidecar sidecar;
 
+    @BeforeAll
+    static void download() throws IOException {
+        try (Fetch fetch = new Fetch(new RunArgs())) {
+            node = TypeScriptLanguageSpec.node(NoopLog.FACTORY, fetch).resolve("bin").resolve("node");
+            typescript = TypeScriptLanguageSpec.typescript(NoopLog.FACTORY, fetch);
+        }
+    }
     @BeforeEach
     void start() throws IOException {
-        Path unpacked = Fetch.CACHE.resolve("unpacked");
-        Path typescript = unpacked.resolve("typescript-" + RunArgs.TYPESCRIPT_VERSION).resolve("package/lib/typescript.js");
-        assumeTrue(Files.isDirectory(unpacked) && Files.isRegularFile(typescript), "TypeScript was never downloaded here");
-        try (var nodes = Files.list(unpacked)) {
-            Path node = nodes.filter(dir -> dir.getFileName().toString().startsWith("node-v" + RunArgs.ANALYSIS_NODE_VERSION)).findFirst().orElseThrow();
-            sidecar = new Sidecar(node.resolve(node.getFileName()).resolve("bin/node"), typescript);
-        }
+        sidecar = new Sidecar(node, typescript);
     }
     @AfterEach
     void stop() throws IOException {
-        if (Objects.nonNull(sidecar)) {
-            sidecar.close();
-        }
+        sidecar.close();
     }
     @Test
     void aComponentATestAndAMethodAreUnits() throws IOException {
@@ -76,6 +78,99 @@ class TypeScriptLanguageSpecTest {
         assertEquals(2, units.get("Cart").metrics().cyclo());
         assertTrue(units.get("Cart").getUnit().getNameAt() >= 0);
         assertEquals(-1, units.get("Cart.it(\"adds an item\")").getUnit().getNameAt(), "nothing can refer to a test");
+    }
+    @Test
+    void branchesAreCountedByTheirNumberTheirDepthAndTheirPaths() throws IOException {
+        Map<String, SourceUnit> units = units("branches.ts", """
+                export function walk(rows, open) {
+                  if (rows) { open() } else if (open) { rows() } else { return 1 }
+                  for (const row of rows) { if (row && open) { continue } }
+                  return open ? 1 : 2
+                }
+                export function pick(kind) {
+                  try {
+                    switch (kind) {
+                      case 'a': return 1
+                      case 'b': return 2
+                      default: throw new Error(kind)
+                    }
+                  } catch (error) { return 0 }
+                }
+                export function scan(rows) {
+                  outer: for (const row of rows) {
+                    while (row.a || row.b || row.c && row.d) { continue outer }
+                  }
+                }
+                """);
+
+        CodeBlockMetrics walk = units.get("walk").metrics();
+        assertEquals(7, walk.cyclo(), "if, else if, for, if, &&, ?: and the function itself");
+        assertEquals(8, walk.cognitive(), "the if inside the loop costs 2, each other branch, the else and the && one");
+        assertEquals(24, walk.npath(), "3 ways through the first if, 4 through the loop, 2 through the return");
+
+        CodeBlockMetrics pick = units.get("pick").metrics();
+        assertEquals(5, pick.cyclo(), "two cases, a throw, a catch and the function itself: a default is no branch");
+        assertEquals(2, pick.cognitive(), "a switch costs one however many cases it has");
+        assertEquals(4, pick.npath(), "three clauses and the catch");
+
+        CodeBlockMetrics scan = units.get("scan").metrics();
+        assertEquals(6, scan.cyclo(), "two loops, three operators and the function itself");
+        assertEquals(6, scan.cognitive(), "1 and 2 for the loops, one for each run of one operator, one for the jump to a label");
+    }
+    @Test
+    void statementsCallsAndImportedNamesAreCounted() throws IOException {
+        CodeBlockMetrics panel = units("panel.tsx", """
+                import { memo, useState } from 'react'
+                import type { Row } from './row'
+                import * as api from './api'
+                export const Panel = memo(({ open }: Row) => {
+                  const [first, setFirst] = useState(0)
+                  const save = () => api.rows.filter(Boolean).map((row) => (row && first) || open)
+                  if (first) { save() } else { setFirst(new Date()) }
+                  return <Table onSave={save}>{open && <Dialog />}<button type="button" /></Table>
+                })
+                """).get("Panel").metrics();
+
+        assertEquals(10, panel.ncss(), "the function, its 6 statements, its else and the 2 functions that return an expression");
+        assertEquals(4, panel.cognitive(), "the if, its else, the && and the || of save; the && that renders the dialog costs nothing");
+        assertEquals(List.of(4, 5, 6, 7, 7, 7, 8, 8), panel.directInvocationLines(), "a chain is one call, a component is one, an element of the page none");
+        assertEquals(3, panel.fanOut(), "memo, useState and api: a type is not used when the code runs");
+    }
+    @Test
+    void aLineCanHoldCodeAndAComment() throws IOException {
+        CodeBlockMetrics note = units("note.tsx", """
+                /** belongs to no unit's lines */
+                export function Note() {
+                  // a line of its own
+                  const link = 'https://example.com' // behind code
+
+                  /* over
+                     two lines */
+                  return <p>// a text of the page</p>
+                }
+                """).get("Note").metrics();
+
+        assertEquals(4, note.nonCommentCodeLines());
+        assertEquals(4, note.commentLines());
+        assertEquals(1, note.declarationCodeLines());
+        assertEquals(4, note.bodyCodeLines());
+    }
+    /** the compiler reads the parts of a JSDoc as nodes, and what follows a link in it as a comment of its own */
+    @Test
+    void aCommentSignInsideACommentStartsNoOther() throws IOException {
+        CodeBlockMetrics open = units("open.ts", """
+                export function open() {
+                  /**
+                   * See {@link save} // the old one
+                   * @param {string} // the name
+                   * and more
+                   */
+                  return save
+                }
+                """).get("open").metrics();
+
+        assertEquals(3, open.nonCommentCodeLines());
+        assertEquals(5, open.commentLines());
     }
     @Test
     void aFileThatDoesNotParseIsReportedAndNotRead() throws IOException {
@@ -193,14 +288,17 @@ class TypeScriptLanguageSpecTest {
     }
     /** a clone over two units lies in neither, and a file has no class around them it could be charged to */
     @Test
-    void noCloneSpansTwoUnits() throws IOException {
-        JsonNode tokens = sidecar.ask("tokens", Map.of("path", "a.ts", "text", "export const one = () => 1\nexport const two = () => 2\n"));
+    void noCloneSpansTwoUnitsAndLiteralsAreAlike() throws IOException {
+        JsonNode tokens = sidecar.ask("tokens", Map.of("path", "a.ts", "text", "export const one = () => 'a'\nconst table = [3]\nexport const two = () => 2\n"));
 
-        List<Integer> starts = IntStream.range(0, tokens.size() / 3).filter(i -> tokens.get(i * 3).asInt() == 2).map(i -> tokens.get(i * 3 + 1).asInt()).boxed().toList();
-        assertEquals(List.of(0, 27), starts, "each unit starts with a token equal to no other");
+        List<String> images = IntStream.range(0, tokens.size() / 3).mapToObj(i -> tokens.get(i * 3).asString()).toList();
+        assertEquals(List.of(
+                "a.ts0", "const", "one", "=", "(", ")", "=>", "literal",
+                "a.ts47", "const", "two", "=", "(", ")", "=>", "literal"), images, "each unit starts with a token equal to no other");
     }
     private List<String> callerNames(Path target, Path... files) throws IOException {
-        sidecar.ask("open", Map.of("root", root.toString(), "files", strings(files), "manifests", strings(Stream.of("shared", "web").map(name -> root.resolve(name).resolve("package.json")).filter(Files::exists).toArray(Path[]::new))));
+        Path[] manifests = Stream.of("shared", "web").map(name -> root.resolve(name).resolve("package.json")).filter(Files::exists).toArray(Path[]::new);
+        sidecar.ask("open", Map.of("root", root.toString(), "files", strings(files), "manifests", strings(manifests)));
         ReadUnit unit = read(target).getUnits().iterator().next();
         JsonNode callers = sidecar.ask("callers", Map.of("units", List.of(Map.of("path", target.toString(), "position", unit.getNameAt())))).iterator().next();
         return callers.valueStream().map(caller -> caller.path("name").asString("a module")).sorted().toList();
@@ -225,5 +323,21 @@ class TypeScriptLanguageSpecTest {
     }
     private static List<String> strings(Path... paths) {
         return Arrays.stream(paths).map(Path::toString).toList();
+    }
+
+    private static final class NoopLog implements Log {
+        private static final LogFactory FACTORY = _ -> new NoopLog();
+
+        @Override
+        public boolean isLoggable(Level level) {
+            return false;
+        }
+        @Override
+        public void logEx(Level level, String message, Object[] formatArgs, Throwable error) {
+        }
+        @Override
+        public int numErrors() {
+            return 0;
+        }
     }
 }

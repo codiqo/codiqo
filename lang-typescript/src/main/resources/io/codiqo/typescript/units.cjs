@@ -16,6 +16,12 @@ module.exports = function (ts) {
   const LOOPS = new Set([K.ForStatement, K.ForInStatement, K.ForOfStatement, K.WhileStatement, K.DoStatement]);
   const LITERALS = new Set([K.StringLiteral, K.NumericLiteral, K.BigIntLiteral, K.RegularExpressionLiteral, K.NoSubstitutionTemplateLiteral, K.TemplateHead, K.TemplateMiddle, K.TemplateTail, K.JsxText]);
   const LOGICAL = new Set([K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken]);
+  /** what adds a path through the code, besides the logical operators */
+  const BRANCHES = new Set([...LOOPS, K.IfStatement, K.ConditionalExpression, K.CatchClause, K.CaseClause, K.ThrowStatement]);
+  /** what makes a branch inside it cost more to follow */
+  const NESTING = new Set([...LOOPS, K.IfStatement, K.ConditionalExpression, K.CatchClause, K.SwitchStatement]);
+  /** the compiler ends a line at Unicode's two separators as well */
+  const LINE_BREAK = /[\r\n\u2028\u2029]/;
   /** counts past this say nothing more, and an unbounded product leaves the range a JSON number holds exactly */
   const NPATH_CAP = 1e9;
 
@@ -161,57 +167,33 @@ module.exports = function (ts) {
   /** the comments of a file, as spans in order: JSX text and string contents are never taken for one */
   function comments(sf) {
     const spans = new Map();
-    const read = (position) => {
-      for (const range of [...(ts.getLeadingCommentRanges(sf.text, position) ?? []), ...(ts.getTrailingCommentRanges(sf.text, position) ?? [])]) {
-        spans.set(range.pos, range.end);
-      }
-    };
     const visit = (node) => {
+      /** the parts of a JSDoc are nodes too, and a // after a link in it would be found as a comment within the comment */
+      if (ts.isJSDoc(node)) return;
       const children = node.getChildren(sf);
-      if (children.length === 0) {
-        if (node.kind !== K.JsxText) {
-          read(node.pos);
-          if (node.parent?.kind !== K.JsxText && node.kind !== K.JsxTextAllWhiteSpaces) trailing(node);
-        }
-        return;
-      }
       children.forEach(visit);
-    };
-    /** a trailing comment after a token whose next sibling is JSX text would be that text */
-    const trailing = (node) => {
-      if (node.kind !== K.GreaterThanToken && node.kind !== K.CloseBraceToken) {
-        for (const range of ts.getTrailingCommentRanges(sf.text, node.end) ?? []) spans.set(range.pos, range.end);
+      if (children.length > 0 || node.kind === K.JsxText) return;
+      for (const range of [...(ts.getLeadingCommentRanges(sf.text, node.pos) ?? []), ...(ts.getTrailingCommentRanges(sf.text, node.pos) ?? [])]) {
+        spans.set(range.pos, range.end);
       }
     };
     visit(sf);
     return [...spans].sort((a, b) => a[0] - b[0]);
   }
-  /** for each line of the file, whether [from, to) holds code and whether it holds a comment on it */
+  /** how many lines of [from, to) hold code, and how many hold a comment: one line can count as both */
   function lineCounts(sf, spans, from, to) {
-    const starts = sf.getLineStarts();
-    const first = sf.getLineAndCharacterOfPosition(from).line;
-    const last = sf.getLineAndCharacterOfPosition(to).line;
-    let code = 0;
-    let comment = 0;
-    let index = spans.findIndex((span) => span[1] > from);
-    if (index < 0) index = spans.length;
-    for (let line = first; line <= last; line++) {
-      const start = Math.max(starts[line], from);
-      const end = Math.min(starts[line + 1] ?? sf.text.length, to);
-      while (index < spans.length && spans[index][1] <= start) index++;
-      let hasCode = false;
-      let hasComment = false;
-      let position = start;
-      for (let i = index; i < spans.length && spans[i][0] < end; i++) {
-        hasComment = true;
-        hasCode ||= /\S/.test(sf.text.slice(position, Math.max(position, spans[i][0])));
-        position = Math.max(position, spans[i][1]);
-      }
-      hasCode ||= position < end && /\S/.test(sf.text.slice(position, end));
-      if (hasCode) code++;
-      if (hasComment) comment++;
+    const lineOf = (position) => sf.getLineAndCharacterOfPosition(position).line;
+    const commented = new Set();
+    let code = '';
+    let position = from;
+    for (const [start, end] of spans.filter((span) => span[1] > from && span[0] < to)) {
+      for (let line = lineOf(Math.max(start, from)); line <= lineOf(Math.min(end, to) - 1); line++) commented.add(line);
+      /** of a comment only its line breaks are kept, so what stands before it and after it stays on lines of its own */
+      code += sf.text.slice(position, start) + sf.text.slice(start, end).replace(/./g, '');
+      position = end;
     }
-    return [code, comment];
+    code += sf.text.slice(position, to);
+    return [code.split(LINE_BREAK).filter((line) => /\S/.test(line)).length, commented.size];
   }
 
   /** a call whose receiver is a call too continues a fluent chain, which is one operation however long it is */
@@ -221,92 +203,85 @@ module.exports = function (ts) {
   const isComponentTag = (tag) => ts.isPropertyAccessExpression(tag) || (ts.isIdentifier(tag) && /^[A-Z]/.test(tag.text));
   const isJsx = (node) => { const inner = unwrap(node); return ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner) || ts.isJsxFragment(inner); };
 
+  const isLogical = (node) => ts.isBinaryExpression(node) && LOGICAL.has(node.operatorToken.kind);
+  const isElseIf = (node) => ts.isIfStatement(node) && ts.isIfStatement(node.parent) && node.parent.elseStatement === node;
+  const hasElse = (node) => ts.isIfStatement(node) && node.elseStatement !== undefined && !ts.isIfStatement(node.elseStatement);
+  const isCountedStatement = (node) => ts.isStatement(node) && !ts.isBlock(node) && !ts.isEmptyStatement(node);
+  const isClause = (node) => ts.isCaseOrDefaultClause(node) || ts.isCatchClause(node);
+  const returnsExpression = (node) => ts.isFunctionLike(node) && node.body !== undefined && !ts.isBlock(node.body);
+  function isInvocation(node) {
+    if (ts.isCallExpression(node)) return !isChained(node);
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) return isComponentTag(node.tagName);
+    return ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node);
+  }
+
   function measure(sf, unit, imported) {
-    let cyclo = 1;
-    let cognitive = 0;
-    let ncss = 1;
-    const invocations = [];
-    const uses = new Set();
-    const line = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-
-    function visit(node, nesting) {
+    const nodes = executed(unit.body);
+    const count = (counted) => nodes.filter(counted).length;
+    /** the unit's own function is one of the nodes when a call takes it, as in memo(() => ...), and lies around them otherwise */
+    const returning = new Set([unit.fn, ...nodes].filter(returnsExpression));
+    return {
+      cyclo: 1 + count((node) => BRANCHES.has(node.kind) || isLogical(node)),
+      cognitive: cognitive(unit, unit.body, 0),
+      ncss: 1 + count(isCountedStatement) + count(hasElse) + count(isClause) + returning.size,
+      npath: Math.min(npath(unit.fn?.body ?? unit.body), NPATH_CAP),
+      fanOut: new Set(nodes.filter(ts.isIdentifier).map((node) => node.text).filter((name) => imported.has(name))).size,
+      invocations: nodes.filter(isInvocation).map((node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1),
+    };
+  }
+  /** a node and everything below it that runs, in source order: types are left out */
+  function executed(root) {
+    const found = [];
+    const visit = (node) => {
       if (ts.isTypeNode(node)) return;
-      const kind = node.kind;
-      if (ts.isStatement(node) && !ts.isBlock(node) && kind !== K.EmptyStatement) ncss++;
-      if (kind === K.Identifier && imported.has(node.text)) uses.add(node.text);
-
-      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-        if (ts.isNewExpression(node) || !isChained(node)) invocations.push(line(node));
-      } else if (ts.isTaggedTemplateExpression(node)) {
-        invocations.push(line(node));
-      } else if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && isComponentTag(node.tagName)) {
-        invocations.push(line(node));
-      }
-
-      if (ts.isIfStatement(node)) {
-        const isElseIf = ts.isIfStatement(node.parent) && node.parent.elseStatement === node;
-        cyclo++;
-        cognitive += isElseIf ? 1 : 1 + nesting;
-        const inner = isElseIf ? nesting : nesting + 1;
-        visit(node.expression, nesting);
-        visit(node.thenStatement, inner);
-        if (node.elseStatement) {
-          if (ts.isIfStatement(node.elseStatement)) {
-            visit(node.elseStatement, inner);
-          } else {
-            ncss++;
-            cognitive++;
-            visit(node.elseStatement, inner);
-          }
-        }
-        return;
-      }
-      if (LOOPS.has(kind) || kind === K.ConditionalExpression || kind === K.SwitchStatement || kind === K.CatchClause) {
-        if (kind !== K.SwitchStatement) cyclo++;
-        if (kind === K.CatchClause) ncss++;
-        cognitive += 1 + nesting;
-        ts.forEachChild(node, (child) => visit(child, nesting + 1));
-        return;
-      }
-      if (kind === K.CaseClause) cyclo++;
-      if (kind === K.CaseClause || kind === K.DefaultClause) ncss++;
-      if (kind === K.ThrowStatement) cyclo++;
-      if ((ts.isBreakStatement(node) || ts.isContinueStatement(node)) && node.label) cognitive++;
-      if (ts.isBinaryExpression(node) && LOGICAL.has(node.operatorToken.kind)) {
-        cyclo++;
-        const operator = node.operatorToken.kind;
-        const outer = node.parent;
-        const continues = ts.isBinaryExpression(outer) && outer.operatorToken.kind === operator;
-        /** {open && <Dialog/>} is how JSX writes an if without a nesting level, which SonarJS leaves out as well */
-        if (!continues && !isJsx(node.right)) cognitive++;
-      }
-      if (node !== unit.fn && ts.isFunctionLike(node)) {
-        ncss += node.body && !ts.isBlock(node.body) ? 1 : 0;
-        ts.forEachChild(node, (child) => visit(child, nesting + 1));
-        return;
-      }
-      ts.forEachChild(node, (child) => visit(child, nesting));
+      found.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(root);
+    return found;
+  }
+  /** SonarSource's cognitive complexity: a branch costs one, and one more for each branch or function it stands in */
+  function cognitive(unit, node, nesting) {
+    if (ts.isTypeNode(node)) return 0;
+    let cost = 0;
+    let inner = nesting;
+    if (isElseIf(node)) {
+      cost = 1;
+    } else if (NESTING.has(node.kind)) {
+      cost = 1 + nesting;
+      inner = nesting + 1;
+    } else if (ts.isFunctionLike(node) && node !== unit.fn) {
+      inner = nesting + 1;
+    } else if (startsCondition(node) || (ts.isBreakOrContinueStatement(node) && node.label)) {
+      cost = 1;
     }
-
-    if (unit.fn?.body && !ts.isBlock(unit.fn.body)) ncss++;
-    visit(unit.body, 0);
-    return { cyclo, cognitive, ncss, npath: Math.min(npath(unit.fn?.body ?? unit.body), NPATH_CAP), fanOut: uses.size, invocations };
+    if (hasElse(node)) cost++;
+    ts.forEachChild(node, (child) => {
+      cost += cognitive(unit, child, ts.isIfStatement(node) && child === node.expression ? nesting : inner);
+    });
+    return cost;
+  }
+  /**
+   * Whether a run of one logical operator starts here: a && b && c is one condition. {open && <Dialog/>} is how JSX
+   * writes an if without a nesting level, which SonarJS leaves out as well.
+   */
+  function startsCondition(node) {
+    return isLogical(node) && node.parent.operatorToken?.kind !== node.operatorToken.kind && !isJsx(node.right);
   }
   /** the acyclic paths through a statement, as PMD counts them: sequences multiply, branches add */
   function npath(node) {
-    if (!node) return 1;
     if (ts.isBlock(node) || ts.isCaseOrDefaultClause(node)) return node.statements.reduce((paths, inner) => Math.min(paths * npath(inner), NPATH_CAP), 1);
     if (ts.isIfStatement(node)) return npath(node.thenStatement) + (node.elseStatement ? npath(node.elseStatement) : 1) + conditions(node.expression);
     if (LOOPS.has(node.kind)) return npath(node.statement) + 1 + conditions(node.expression);
     if (ts.isSwitchStatement(node)) return Math.max(1, node.caseBlock.clauses.reduce((paths, clause) => paths + npath(clause), 0));
-    if (ts.isTryStatement(node)) return npath(node.tryBlock) + npath(node.catchClause?.block) * (node.catchClause ? 1 : 0) + (node.finallyBlock ? npath(node.finallyBlock) - 1 : 0);
+    if (ts.isTryStatement(node)) return npath(node.tryBlock) + (node.catchClause ? npath(node.catchClause.block) : 0) + (node.finallyBlock ? npath(node.finallyBlock) - 1 : 0);
     return 1 + conditions(node);
   }
   function conditions(node) {
     let count = 0;
     const visit = (inner) => {
       if (!inner || ts.isFunctionLike(inner) || ts.isStatement(inner) && inner !== node) return;
-      if (ts.isConditionalExpression(inner) || (ts.isBinaryExpression(inner) && LOGICAL.has(inner.operatorToken.kind))) count++;
+      if (ts.isConditionalExpression(inner) || isLogical(inner)) count++;
       ts.forEachChild(inner, visit);
     };
     visit(node);
@@ -364,7 +339,7 @@ module.exports = function (ts) {
         from, to, nameAt: unit.nameNode ? unit.nameNode.getStart(sf) : -1,
         startLine: start.line + 1, startColumn: start.character + 1, endLine: end.line + 1, endColumn: end.character + 1,
         codeLines, commentLines, bodyCodeLines, bodyCommentLines,
-        declarationCodeLines: bodyFrom > from ? lineCounts(sf, spans, from, bodyFrom)[0] : 0,
+        declarationCodeLines: lineCounts(sf, spans, from, bodyFrom)[0],
         bodyStartLine: sf.getLineAndCharacterOfPosition(bodyFrom).line + 1,
         bodyEndLine: sf.getLineAndCharacterOfPosition(unit.body.end).line + 1,
         ...measure(sf, unit, imported),
@@ -374,44 +349,32 @@ module.exports = function (ts) {
   }
 
   /**
-   * The file's tokens for copy-paste detection, as [literal, start, end] triples, literal being 1 for one whose text
-   * two copies may differ in and 2 the first token of a unit. Only functions are read: imports,
-   * types and constants belong to no unit a clone could be charged to, and tables of data, whose literals all count as
-   * equal, repeat themselves without end. No clone spans two units: one that does lies in no unit, and only a class would
-   * enclose it, so a whole file copied would be reported for nobody. JSX text is one token.
+   * The tokens of the file's units for copy-paste detection, as [image, start, end] triples: two tokens are the same to
+   * it when their images are. Every literal has one image, so a copy with other texts and numbers is found. The first
+   * token of a unit has an image of its own, so no clone spans two units: it would lie in neither, and nobody could be
+   * charged for it. What stands outside the units is left out, since a table of data repeats itself without end.
    */
   function tokens(sf) {
-    const ranges = collect(sf).map(({ range }) => [range.getStart(sf), range.end]).sort((a, b) => a[0] - b[0]);
     const out = [];
-    let at = 0;
-    let gap = true;
-    const visit = (node) => {
-      while (at < ranges.length && ranges[at][1] <= node.pos) {
-        at++;
-        gap = true;
-      }
-      if (at === ranges.length || node.end <= ranges[at][0]) {
-        gap = true;
-        return;
-      }
-      if ( node.kind === K.EndOfFileToken || ts.isJSDoc(node)) return;
-      const children = node.getChildren(sf);
-      if (children.length > 0) {
+    for (const { range } of collect(sf)) {
+      const first = range.getStart(sf);
+      const visit = (node) => {
+        if (ts.isJSDoc(node)) return;
+        const children = node.getChildren(sf);
         children.forEach(visit);
-        return;
-      }
-      const start = node.getStart(sf);
-      if (node.end > start && !(node.kind === K.JsxText && node.containsOnlyTriviaWhiteSpaces)) {
-        if (start < ranges[at][0]) {
-          gap = true;
-          return;
-        }
-        out.push(gap ? 2 : LITERALS.has(node.kind) ? 1 : 0, start, node.end);
-        gap = false;
-      }
-    };
-    visit(sf);
+        const start = node.getStart(sf);
+        if (children.length > 0 || node.end === start || (node.kind === K.JsxText && node.containsOnlyTriviaWhiteSpaces)) return;
+        const image = LITERALS.has(node.kind) ? 'literal' : sf.text.slice(start, node.end);
+        out.push(start === first ? sf.fileName + start : image, start, node.end);
+      };
+      visit(range);
+    }
     return out;
   }
-  return { source, read, tokens, collect };
+  /** the innermost node below the given one whose text covers the position, or the given one */
+  function nodeAt(sf, position, node = sf) {
+    const child = node.getChildren(sf).find((inner) => inner.getStart(sf) <= position && position < inner.end);
+    return child ? nodeAt(sf, position, child) : node;
+  }
+  return { source, read, tokens, collect, nodeAt };
 };

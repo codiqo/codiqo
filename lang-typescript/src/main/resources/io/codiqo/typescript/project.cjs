@@ -10,7 +10,7 @@ const nodePath = require('node:path');
  * so nothing they need is missing, and the answer does not depend on whether an old lockfile can still be installed.
  */
 module.exports = function (ts, units) {
-  const navigation = require('./navigation.cjs')(ts);
+  const navigation = require('./navigation.cjs')(ts, units);
   const K = ts.SyntaxKind;
   const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.d.ts'];
   const EMITTED = /\.(d\.[cm]?ts|[cm]?jsx?)$/;
@@ -190,14 +190,6 @@ module.exports = function (ts, units) {
       }
       return true;
     }
-    function tokenAt(sf, position) {
-      let found = sf;
-      for (;;) {
-        const child = found.getChildren(sf).find((inner) => inner.getStart(sf) <= position && position < inner.end);
-        if (!child) return found;
-        found = child;
-      }
-    }
     const read = new Map();
     function unitsOf(path) {
       if (!read.has(path)) read.set(path, units.collect(service.getProgram().getSourceFile(path)));
@@ -210,7 +202,7 @@ module.exports = function (ts, units) {
         for (const reference of symbol.references) {
           if (reference.isDefinition) continue;
           const sf = service.getProgram().getSourceFile(reference.fileName);
-          const node = tokenAt(sf, reference.textSpan.start);
+          const node = units.nodeAt(sf, reference.textSpan.start);
           /** a mention in a comment ({@link save}) is a reference too, but no token stands there, and nothing calls from it */
           if (!ts.isToken(node) || !uses(node)) continue;
           const at = reference.textSpan.start;
@@ -235,6 +227,6 @@ module.exports = function (ts, units) {
       return { startLine: start.line + 1, startColumn: start.character + 1, endLine: end.line + 1, endColumn: end.character + 1 };
     }
     service.getProgram();
-    return { callers, resolve, navigate: navigation(service, known, callers) };
+    return { callers, navigate: navigation(service, known, callers) };
   };
 };

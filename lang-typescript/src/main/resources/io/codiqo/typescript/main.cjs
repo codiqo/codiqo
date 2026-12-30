@@ -18,11 +18,9 @@ const methods = {
   tokens: ({ path, text }) => units.tokens(units.source(path, text)),
   /** the files that have a run of {window} tokens in common with a changed one, the changed ones included */
   sharing: ({ changed, files, window }) => {
-    const ids = new Map();
-    const wanted = new Set();
-    changed.forEach((path) => windows(path, window, ids, (hash) => { wanted.add(hash); }));
-    const asked = new Set(changed);
-    return files.filter((path) => asked.has(path) || windows(path, window, ids, (hash) => wanted.has(hash)));
+    const letters = new Map();
+    const wanted = new Set(changed.flatMap((path) => runs(path, window, letters)));
+    return files.filter((path) => changed.includes(path) || runs(path, window, letters).some((run) => wanted.has(run)));
   },
   open: ({ root, files, manifests }) => {
     project = openProject(root, files, manifests);
@@ -33,32 +31,18 @@ const methods = {
 };
 
 /**
- * Passes the hash of each run of {window} tokens of a file to {found} until it answers true. Two 32-bit hashes make one,
- * so files that only share a hash are rare, and one that does is merely read for nothing.
+ * Every run of {window} tokens of a file, as a string with one letter per token. A token has the same letter in every
+ * file. Two tokens share one when a repository has more of them than there are letters: a file is then read for
+ * nothing, and none is missed.
  */
-function windows(path, window, ids, found) {
-  const text = fs.readFileSync(path, 'utf8');
-  const tokens = units.tokens(units.source(path, text));
-  const values = [];
-  let [low, high, lowOut, highOut] = [0, 0, 1, 1];
-  for (let i = 0; i < window; i++) {
-    lowOut = Math.imul(lowOut, 0x01000193);
-    highOut = Math.imul(highOut, 0x5bd1e995);
-  }
+function runs(path, window, letters) {
+  const tokens = units.tokens(units.source(path, fs.readFileSync(path, 'utf8')));
+  let text = '';
   for (let i = 0; i < tokens.length; i += 3) {
-    let value = 0;
-    if (tokens[i] !== 1) {
-      const image = tokens[i] === 2 ? `${path}:${tokens[i + 1]}` : text.slice(tokens[i + 1], tokens[i + 2]);
-      value = ids.get(image) ?? ids.size + 1;
-      ids.set(image, value);
-    }
-    values.push(value);
-    const old = values[values.length - 1 - window] ?? 0;
-    low = (Math.imul(low, 0x01000193) + value - Math.imul(old, lowOut)) | 0;
-    high = (Math.imul(high, 0x5bd1e995) + value - Math.imul(old, highOut)) | 0;
-    if (values.length >= window && found((low >>> 0) * 0x200000 + (high >>> 11))) return true;
+    if (!letters.has(tokens[i])) letters.set(tokens[i], String.fromCharCode(letters.size));
+    text += letters.get(tokens[i]);
   }
-  return false;
+  return Array.from({ length: Math.max(0, text.length - window + 1) }, (_, i) => text.slice(i, i + window));
 }
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
