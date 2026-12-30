@@ -337,6 +337,44 @@ public class VolumeScoreCalculator {
         }
         return new StaticAnalysisPreComputed(totalCount, introducedCount, testOnlyIntroducedCount, preExistingCount, category, Precision.round(impact, RunArgs.SCORE_PRECISION));
     }
+    /**
+     * A file of a language with code outside its units ({@link FileKind#isCodeOutsideUnits()}) that changed only there
+     * has no code block, so a value changed in a table of constants would earn nothing. A file whose only changed units
+     * are trivial has none either and is priced here too. Each such file is priced by its changed lines at the config
+     * discount, seeded from its added lines and as many deleted ones, since a changed value is one of each. The deleted
+     * lines past those are a removal, of a whole unit as a rule, and no value anyone wrote. All of them together are
+     * paid for at most {@code linesOutsideUnitsMax} lines, every file scaled alike. A file that only lost lines is
+     * priced by calculateDeletionOnlyFileEfforts instead.
+     */
+    private List<CodeBlockEffort> calculateOutsideUnitsEfforts(List<FileChange> fileChanges, Set<String> scoredCodeFiles, double modifyMult, double testMult) {
+        List<FileChange> outside = CollectionUtils.emptyIfNull(fileChanges).stream()
+                .filter(not(FileChange::isConfig))
+                .filter(fc -> BooleanUtils.and(new boolean[] { BooleanUtils.negate(scoredCodeFiles.contains(fc.getPath())), fc.getLinesAdded() > 0 }))
+                .filter(fc -> FileKinds.of(fc.getPath()).filter(FileKind::isCodeOutsideUnits).isPresent())
+                .toList();
+        int total = outside.stream().mapToInt(VolumeScoreCalculator::linesWritten).sum();
+        double scale = Math.min(1.0, args.getLinesOutsideUnitsMax() / (double) Math.max(1, total));
+
+        List<CodeBlockEffort> toReturn = Lists.newArrayList();
+        for (FileChange fc : outside) {
+            int rawLines = linesWritten(fc);
+            double driverScore = rawLines * scale;
+            double testWeight = fc.isTest() ? testMult : 1.0;
+            toReturn.add(CodeBlockEffort.builder()
+                    .file(fc.getPath())
+                    .name(fc.getPath())
+                    .operation(LlmScoringRequest.Operation.MODIFY)
+                    .effectiveLinesChanged(rawLines)
+                    .scaledLines(driverScore)
+                    .driverScore(driverScore)
+                    .cappedStatements((int) Math.round(driverScore))
+                    .effort(driverScore * modifyMult * testWeight * args.getConfigFileScoreMultiplier())
+                    .isTest(fc.isTest())
+                    .isConfig(true)
+                    .build());
+        }
+        return toReturn;
+    }
     public static List<CodeBlockEffort> calculateCodeBlockEfforts(
             List<CodeBlockChange> codeBlocks,
             DriverScaler methodScalerProd,
@@ -485,44 +523,6 @@ public class VolumeScoreCalculator {
                     .driverScore(driverScore)
                     .cappedStatements((int) Math.round(driverScore))
                     .effort(effort)
-                    .isConfig(true)
-                    .build());
-        }
-        return toReturn;
-    }
-    /**
-     * A file of a language with code outside its units ({@link FileKind#isCodeOutsideUnits()}) that changed only there
-     * has no code block, so a value changed in a table of constants would earn nothing. A file whose only changed units
-     * are trivial has none either and is priced here too. Each such file is priced by its changed lines at the config
-     * discount, seeded from its added lines and as many deleted ones, since a changed value is one of each. The deleted
-     * lines past those are a removal, of a whole unit as a rule, and no value anyone wrote. All of them together are
-     * paid for at most {@code linesOutsideUnitsMax} lines, every file scaled alike. A file that only lost lines is
-     * priced by calculateDeletionOnlyFileEfforts instead.
-     */
-    private List<CodeBlockEffort> calculateOutsideUnitsEfforts(List<FileChange> fileChanges, Set<String> scoredCodeFiles, double modifyMult, double testMult) {
-        List<FileChange> outside = CollectionUtils.emptyIfNull(fileChanges).stream()
-                .filter(not(FileChange::isConfig))
-                .filter(fc -> BooleanUtils.and(new boolean[] { BooleanUtils.negate(scoredCodeFiles.contains(fc.getPath())), fc.getLinesAdded() > 0 }))
-                .filter(fc -> FileKinds.of(fc.getPath()).filter(FileKind::isCodeOutsideUnits).isPresent())
-                .toList();
-        int total = outside.stream().mapToInt(VolumeScoreCalculator::linesWritten).sum();
-        double scale = Math.min(1.0, args.getLinesOutsideUnitsMax() / (double) Math.max(1, total));
-
-        List<CodeBlockEffort> toReturn = Lists.newArrayList();
-        for (FileChange fc : outside) {
-            int rawLines = linesWritten(fc);
-            double driverScore = rawLines * scale;
-            double testWeight = fc.isTest() ? testMult : 1.0;
-            toReturn.add(CodeBlockEffort.builder()
-                    .file(fc.getPath())
-                    .name(fc.getPath())
-                    .operation(LlmScoringRequest.Operation.MODIFY)
-                    .effectiveLinesChanged(rawLines)
-                    .scaledLines(driverScore)
-                    .driverScore(driverScore)
-                    .cappedStatements((int) Math.round(driverScore))
-                    .effort(driverScore * modifyMult * testWeight * args.getConfigFileScoreMultiplier())
-                    .isTest(fc.isTest())
                     .isConfig(true)
                     .build());
         }

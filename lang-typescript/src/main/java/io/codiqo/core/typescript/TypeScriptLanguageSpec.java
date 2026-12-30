@@ -113,27 +113,24 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
     /** the tracked sources only, since the build beside the review writes compiled copies of them into the work tree */
     @Override
     public void importWorkTree() {
-        for (;;) {
-            try {
-                File workTree = args.getGit().getWorkTree();
-                List<String> sources = Lists.newArrayList();
-                List<String> manifests = Lists.newArrayList();
-                DirCache index = args.getGit().readDirCache();
-                for (int i = 0; i < index.getEntryCount(); i++) {
-                    File file = new File(workTree, index.getEntry(i).getPathString());
-                    if (BooleanUtils.and(new boolean[] { file.isFile(), BooleanUtils.negate(args.isExcludedPath(workTree, file)) })) {
-                        if (MANIFEST.equals(file.getName())) {
-                            manifests.add(file.getPath());
-                        } else if (FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions())) {
-                            sources.add(file.getPath());
-                        }
+        try {
+            File workTree = args.getGit().getWorkTree();
+            List<String> sources = Lists.newArrayList();
+            List<String> manifests = Lists.newArrayList();
+            DirCache index = args.getGit().readDirCache();
+            for (int i = 0; i < index.getEntryCount(); i++) {
+                File file = new File(workTree, index.getEntry(i).getPathString());
+                if (BooleanUtils.and(new boolean[] { file.isFile(), BooleanUtils.negate(args.isExcludedPath(workTree, file)) })) {
+                    if (MANIFEST.equals(file.getName())) {
+                        manifests.add(file.getPath());
+                    } else if (FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions())) {
+                        sources.add(file.getPath());
                     }
                 }
-                open(workTree, sources, manifests);
-                return;
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
             }
+            open(workTree, sources, manifests);
+        } catch (IOException err) {
+            ExceptionUtils.wrapAndThrow(err);
         }
     }
     @Override

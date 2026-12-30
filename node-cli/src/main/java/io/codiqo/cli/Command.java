@@ -24,18 +24,16 @@ public class Command {
         builder.environment().putAll(environment);
         Process process = builder.start();
         process.getOutputStream().close();
-        for (;;) {
-            try {
-                if (process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                    return process.exitValue();
-                }
-                return TIMED_OUT;
-            } catch (InterruptedException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            } finally {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
+        try {
+            if (process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                return process.exitValue();
             }
+            return TIMED_OUT;
+        } catch (InterruptedException err) {
+            return ExceptionUtils.wrapAndThrow(err);
+        } finally {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
         }
     }
 }
