@@ -5,7 +5,7 @@ import java.util.Set;
 
 /**
  * What a local review needs to know about one language, supplied by that language's module so the review itself knows
- * none: how reviewers are told to name a code unit, how the name they wrote is compared with an indexed unit, and which
+ * none: how reviewers are told to name a code unit, how the name they wrote is compared with an indexed unit, which
  * static-analysis tools' findings are put to the triage, and whether a change its author explained is reported.
  */
 public interface ReviewLanguage {

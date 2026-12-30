@@ -43,7 +43,6 @@ public class Toolchain {
     private static final String REGISTRY = "https://registry.npmjs.org/";
 
     String nodeVersion;
-    Path nodeBin;
     String packageManager;
     String packageManagerVersion;
     /** starts the package manager; its shim directory is on the path too, since a project's scripts call it by name */
@@ -93,7 +92,7 @@ public class Toolchain {
             throw new IOException("could not make " + shim + " executable");
         }
 
-        return new Toolchain(nodeVersion, nodeBin, manager, managerVersion, command, Map.of(
+        return new Toolchain(nodeVersion, manager, managerVersion, command, Map.of(
                 "PATH", shims + File.pathSeparator + nodeBin + File.pathSeparator + System.getenv("PATH"),
                 "CI", "true",
                 /** a git hook installed into the analysis clone would run on nothing, and its installer can fail there */

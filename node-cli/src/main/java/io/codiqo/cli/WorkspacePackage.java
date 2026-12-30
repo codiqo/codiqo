@@ -59,6 +59,10 @@ public class WorkspacePackage implements PackageProjectSpec {
     public File coverageDirectory() {
         return new File(reports, "coverage");
     }
+    /** what the package's test runner reports, in Jest's JSON */
+    public File testResults() {
+        return new File(reports, "results.json");
+    }
     @Override
     public Optional<File> lintReport() {
         return Optional.of(new File(reports, "eslint.json")).filter(File::isFile);

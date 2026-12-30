@@ -232,7 +232,7 @@ public class TestRuns {
      * exception and prints one the root cause suppressed below the root cause, so an indented cause counts only in a
      * trace that has no other: taken for the root, a long one left the real root cause out.
      */
-    private static String shortened(String output) {
+    public static String shortened(String output) {
         if (output.length() <= MAX_FAILURE_OUTPUT) {
             return output;
         }
