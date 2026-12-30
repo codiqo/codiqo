@@ -292,7 +292,7 @@ public class GradleModelCollector {
      * resolved like the API key, so a key naming an unset variable fails here and not after a paid review; the index
      * task reads it too, for the exclusions it stores
      */
-    static Optional<String> resolveSourceHashKey(Project root, CodiqoExtension ext) {
+    public static Optional<String> resolveSourceHashKey(Project root, CodiqoExtension ext) {
         String configured = GradleSettings.text(root, "codiqo.sourceHashKey", ext.getSourceHashKey());
         if (StringUtils.isBlank(configured)) {
             return Optional.empty();
@@ -342,14 +342,12 @@ public class GradleModelCollector {
                 + "declare a repository that serves it (codiqo's README, \"Snapshot repositories\"), or set codiqo.jdtLombokAgent=false for a project that does not use lombok", coordinate, Joiner.on("; ").join(failures)));
     }
     private static String pinnedVersion(String key) {
-        for (;;) {
-            try (InputStream stream = GradleModelCollector.class.getClassLoader().getResourceAsStream(VERSIONS_RESOURCE)) {
-                Properties versions = new Properties();
-                versions.load(Objects.requireNonNull(stream, VERSIONS_RESOURCE + " missing from the plugin classpath"));
-                return Objects.requireNonNull(versions.getProperty(key), key + " missing from " + VERSIONS_RESOURCE);
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try (InputStream stream = GradleModelCollector.class.getClassLoader().getResourceAsStream(VERSIONS_RESOURCE)) {
+            Properties versions = new Properties();
+            versions.load(Objects.requireNonNull(stream, VERSIONS_RESOURCE + " missing from the plugin classpath"));
+            return Objects.requireNonNull(versions.getProperty(key), key + " missing from " + VERSIONS_RESOURCE);
+        } catch (IOException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

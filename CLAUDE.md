@@ -1399,68 +1399,42 @@ try {
 try {
     riskyOperation();
 } catch (IOException e) {
-    throw new ProcessingException("Failed to process: " + context, e);
+    throw new UncheckedIOException("Failed to process: " + context, e);
 }
 ```
 
-### ExceptionUtils.wrapAndThrow — Always Wrap with `for (;;) {}`
+### No Custom Exceptions
 
-`ExceptionUtils.wrapAndThrow(err)` always throws, but the compiler doesn't know that. **Always** wrap the entire try-catch in `for (;;) {}` — both for methods returning a value and void methods. Void methods add `return;` at the end of the try block. The `for (;;)` gets its own `{}` block with `try` properly indented inside:
+**Never declare a new exception class.** Throw the JDK or third-party exception that fits best, preferably one of the
+library in use at that spot, such as `IllegalArgumentException` for invalid input. The exception classes that already
+exist stay until their code changes for another reason.
+
+An expected outcome that the caller has to tell apart is a return value, not an exception: an `Optional` of the reason,
+or a `sealed` result type when there is a result as well (`CommitOutcome`).
 
 ```java
-// Good - non-void: for(;;) {} wraps the try-catch
-public Result apply(Input input) {
-    for (;;) {
-        try {
-            return doWork(input);
-        } catch (Exception err) {
-            ExceptionUtils.wrapAndThrow(err);
-        }
-    }
-}
+// Good
+Optional<RejectionReason> rejection = store.register(link);
 
-// Good - void: for(;;) {} wraps the try-catch, return; at end of try block
-public void accept(Context ctx) {
-    for (;;) {
-        try {
-            doWork(ctx);
-            return;
-        } catch (Exception err) {
-            ExceptionUtils.wrapAndThrow(err);
-        }
-    }
-}
+// Bad - one class per rejection reason, and a catch block for each
+public class LinkAlreadyExistsException extends IllegalStateException {}
+```
 
-// Bad - for(;;) try on same line without {} block
-public Result apply(Input input) {
-    for (;;) try {
-        return doWork(input);
-    } catch (Exception err) {
-        ExceptionUtils.wrapAndThrow(err);
-    }
-}
+### ExceptionUtils.wrapAndThrow
 
-// Bad - fake return value after wrapAndThrow, triggers PMD violations
+`ExceptionUtils.wrapAndThrow(err)` always throws and is declared to return a value, so a method that returns one writes
+`return ExceptionUtils.wrapAndThrow(err);` and a void method just calls it. Do not wrap the try-catch in `for (;;) {}`:
+
+```java
+// Good
 public Result apply(Input input) {
     try {
         return doWork(input);
     } catch (Exception err) {
-        ExceptionUtils.wrapAndThrow(err);
-        return null;
-    }
-}
-
-// Bad - plain try-catch without for(;;), even for void methods
-public void accept(Context ctx) {
-    try {
-        doWork(ctx);
-    } catch (Exception err) {
-        ExceptionUtils.wrapAndThrow(err);
+        return ExceptionUtils.wrapAndThrow(err);
     }
 }
 ```
-
-**When the try-catch wraps only part of the method body** (setup code before try, or code after), `for (;;) {}` still applies to the try-catch block itself — just ensure `return;` is placed correctly within the try block.
 
 ## Avoid Over-Engineering
 

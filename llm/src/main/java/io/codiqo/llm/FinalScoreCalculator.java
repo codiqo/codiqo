@@ -674,7 +674,7 @@ public class FinalScoreCalculator {
     private static CodeBlockEffortView toCodeBlockEffortView(CodeBlockEffort cbe, int collapsed) {
         int effectiveLinesChanged = Math.max(0, cbe.getEffectiveLinesChanged() - collapsed);
         double changeRatio = cbe.getChangeRatio();
-        if (collapsed > 0 && cbe.getBodyCodeLines() > 0) {
+        if (BooleanUtils.and(new boolean[] { collapsed > 0, cbe.getBodyCodeLines() > 0 })) {
             changeRatio = Math.min(1.0, (double) effectiveLinesChanged / cbe.getBodyCodeLines());
             changeRatio = Precision.round(changeRatio, RunArgs.SCORE_PRECISION);
         }
@@ -779,7 +779,7 @@ public class FinalScoreCalculator {
     private static boolean blockContainsPair(CodeBlockEffort block, LinePair pair) {
         int bodyStartLine = block.getBodyStartLine();
         int bodyEndLine = block.getBodyEndLine();
-        if (bodyStartLine <= 0 || bodyEndLine < bodyStartLine) {
+        if (BooleanUtils.or(new boolean[] { bodyStartLine <= 0, bodyEndLine < bodyStartLine })) {
             return false;
         }
         return pair.getAdded() >= bodyStartLine && pair.getAdded() <= bodyEndLine
@@ -791,7 +791,7 @@ public class FinalScoreCalculator {
             CodeBlockEffort block = blocks.get(i);
             int bodyStartLine = block.getBodyStartLine();
             int bodyEndLine = block.getBodyEndLine();
-            if (bodyStartLine <= 0 || bodyEndLine < bodyStartLine) {
+            if (BooleanUtils.or(new boolean[] { bodyStartLine <= 0, bodyEndLine < bodyStartLine })) {
                 continue;
             }
             if (line >= bodyStartLine && line <= bodyEndLine + endSlack) {
@@ -819,7 +819,7 @@ public class FinalScoreCalculator {
                 ? block.getEffectiveInvocationsChanged()
                 : block.getDirectInvocationCount();
         double driverComponents = DriverScore.weightedSum(block.getScaledLines(), block.getScaledNcss(), block.getScaledInvocations());
-        if (billedInvocations <= 0 || block.getScaledInvocations() <= 0 || driverComponents <= 0) {
+        if (BooleanUtils.or(new boolean[] { billedInvocations <= 0, block.getScaledInvocations() <= 0, driverComponents <= 0 })) {
             return 1.0;
         }
 

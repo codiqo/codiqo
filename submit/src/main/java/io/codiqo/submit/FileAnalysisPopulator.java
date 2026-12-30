@@ -210,17 +210,14 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
         }
     }
     private static void callerPath(SubmissionContext ctx, CallerModel callerModel, Path callerPath, Path workTreeRealPath) {
-        for (;;) {
-            try {
-                File file = callerPath.toFile();
-                if (file.exists()) {
-                    ctx.getModules().owner(file).ifPresent(fileSpec -> callerModel.setIsTest(fileSpec.isTestResource(file)));
-                }
-                callerModel.setPath(workTreeRealPath.relativize(callerPath.toRealPath()).toString());
-                return;
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
+        try {
+            File file = callerPath.toFile();
+            if (file.exists()) {
+                ctx.getModules().owner(file).ifPresent(fileSpec -> callerModel.setIsTest(fileSpec.isTestResource(file)));
             }
+            callerModel.setPath(workTreeRealPath.relativize(callerPath.toRealPath()).toString());
+        } catch (IOException err) {
+            ExceptionUtils.wrapAndThrow(err);
         }
     }
     private static void populateCoverage(FileAnalysis fileAnalysis, CodeBlockInfo block, CodeUnitModel codeUnitModel) {
@@ -299,7 +296,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
         metricsModel.setBodyCodeLines(metrics.bodyCodeLines());
         metricsModel.setBodyCommentLines(metrics.bodyCommentLines());
 
-        if (metrics.bodyStartLine() > 0 && metrics.bodyEndLine() >= metrics.bodyStartLine()) {
+        if (BooleanUtils.and(new boolean[] { metrics.bodyStartLine() > 0, metrics.bodyEndLine() >= metrics.bodyStartLine() })) {
             LocationModel location = codeUnitModel.getLocation();
             location.setBodyStartLine(metrics.bodyStartLine());
             location.setBodyEndLine(metrics.bodyEndLine());
@@ -381,12 +378,10 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
         return toReturn;
     }
     private static Path resolveRealPath(Path path) {
-        for (;;) {
-            try {
-                return path.toRealPath();
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return path.toRealPath();
+        } catch (IOException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

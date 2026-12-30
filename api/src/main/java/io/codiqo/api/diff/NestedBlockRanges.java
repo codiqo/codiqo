@@ -21,7 +21,7 @@ public class NestedBlockRanges {
         for (int[] range : blockRanges) {
             boolean inside = range[0] >= startLine && range[1] <= endLine;
             boolean smaller = range[1] - range[0] < endLine - startLine;
-            if (inside && smaller) {
+            if (BooleanUtils.and(new boolean[] { inside, smaller })) {
                 toReturn.add(range);
             }
         }

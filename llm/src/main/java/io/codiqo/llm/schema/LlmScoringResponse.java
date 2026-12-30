@@ -260,10 +260,13 @@ public class LlmScoringResponse {
         private List<Integer> pureAdd = Lists.newArrayList();
         @Builder.Default
         private List<Integer> pureDelete = Lists.newArrayList();
-        // LLM-cited wrapped-continuation tail: added-side overflow of a lengthened statement whose tokens are carried over from the deleted form, 0 effort, counted as an in-place collapse rather than cosmetic
+        /**
+         * LLM-cited wrapped-continuation tail: added-side overflow of a lengthened statement whose tokens are carried
+         * over from the deleted form, 0 effort, counted as an in-place collapse rather than cosmetic
+         */
         @Builder.Default
         private List<Integer> inPlaceCollapsedAdded = Lists.newArrayList();
-        // server-derived from confirmed move candidates; a cross-file pair splits its sides across two entries
+        /** server-derived from confirmed move candidates; a cross-file pair splits its sides across two entries */
         @Builder.Default
         private List<Integer> movedAdded = Lists.newArrayList();
         @Builder.Default

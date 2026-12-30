@@ -67,12 +67,10 @@ public class MojoSettings {
     }
     /** empty for a parameter the goal was not given, which Maven leaves null */
     private Optional<Object> read(Object mojo, String field) {
-        for (;;) {
-            try {
-                return Optional.ofNullable(FieldUtils.readField(mojo, field, true));
-            } catch (IllegalAccessException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return Optional.ofNullable(FieldUtils.readField(mojo, field, true));
+        } catch (IllegalAccessException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

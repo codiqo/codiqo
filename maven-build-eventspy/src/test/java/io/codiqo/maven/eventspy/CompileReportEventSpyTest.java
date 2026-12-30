@@ -480,12 +480,10 @@ class CompileReportEventSpyTest {
         return toReturn;
     }
     private static Xpp3Dom configuration(String xml) {
-        for (;;) {
-            try {
-                return Xpp3DomBuilder.build(new StringReader(xml));
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return Xpp3DomBuilder.build(new StringReader(xml));
+        } catch (Exception err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     private static ExecutionEvent event(ExecutionEvent.Type type, MavenSession session, MavenProject project, MojoExecution mojo, Exception error) {

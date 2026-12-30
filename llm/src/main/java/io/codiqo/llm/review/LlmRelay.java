@@ -409,6 +409,53 @@ public final class LlmRelay implements AutoCloseable {
         return ObjectUtils.min(Duration.ofMillis(Math.round(wait.toMillis() * spread)), rateLimitMaxBackoff);
     }
     /**
+     * The wait a 429 is passed on with, which OpenCode keeps before it calls again; empty once the rounds ran out.
+     * OpenCode 2 retries a rate-limited call itself (ten times, 2 seconds doubling to at most 10, or the answer's
+     * {@code retry-after-ms} up to 15 minutes, read from its binary) and has no setting for it, so the
+     * relay steers that retry instead of retrying on top of it. The provider's own error body goes on with the wait: OpenCode 2.0.25 reads it to tell a rate limit, which
+     * it retries, from an exhausted quota or budget ({@code insufficient_quota}, "quota exceeded"), which it does not. A
+     * body of the relay's own would make every exhausted quota look like a rate limit and keep the review waiting
+     * through every round, about 35 minutes with the defaults, for a quota that is not coming back.
+     */
+    private Optional<Duration> rateLimitRound(HttpExchange exchange, String path, HttpResponse<?> answer, String providerSays) {
+        Instant now = Instant.now();
+        synchronized (rateLimitLock) {
+            if (now.isBefore(rateLimitRoundEnds)) {
+                return Optional.of(Duration.between(now, rateLimitRoundEnds));
+            }
+            int round = rateLimitRound.incrementAndGet();
+            if (round > rateLimitRetries) {
+                rateLimitExhausted.set(true);
+                log.error("llm relay: the provider still answered 429 after %d rounds of waiting; every further call of this review is refused. It said: %s",
+                        rateLimitRetries, providerSays);
+                return Optional.empty();
+            }
+            rateLimitRoundStarted = now;
+            rateLimitRoundEnds = now.plus(rateLimitWait(answer, round - 1));
+            log.warn("llm relay: %s %s answered 429; rate-limit round %d of %d, every call comes back in %s. The provider said: %s",
+                    exchange.getRequestMethod(),
+                    path,
+                    round,
+                    rateLimitRetries,
+                    Duration.between(now, rateLimitRoundEnds),
+                    providerSays);
+            return Optional.of(Duration.between(now, rateLimitRoundEnds));
+        }
+    }
+    /**
+     * Ends the rate limit's rounds, but only for a call sent after the current round started. A parallel call sent
+     * before the provider began refusing can succeed after a round started; it says nothing about the limit having
+     * lifted, and resetting on it would restart the schedule at its shortest round, so a mixed burst could keep the
+     * review waiting past every configured round.
+     */
+    private void rateLimitRecovered(Instant sentAt) {
+        synchronized (rateLimitLock) {
+            if (sentAt.isAfter(rateLimitRoundStarted)) {
+                rateLimitRound.set(0);
+            }
+        }
+    }
+    /**
      * The provider's own words for a 429: the OpenAI error's {@code message}, the plain {@code error} string some
      * providers send instead, or the raw body, followed by {@code Retry-After} and the {@code x-ratelimit-*} headers,
      * where providers say which limit was hit and when it resets.
@@ -471,53 +518,6 @@ public final class LlmRelay implements AutoCloseable {
                 header.accept(HttpHeaderNames.AUTHORIZATION.toString(), RequestAuthorizer.bearer(apiKey));
             }
         };
-    }
-    /**
-     * The wait a 429 is passed on with, which OpenCode keeps before it calls again; empty once the rounds ran out.
-     * OpenCode 2 retries a rate-limited call itself (ten times, 2 seconds doubling to at most 10, or the answer's
-     * {@code retry-after-ms} up to 15 minutes, read from its binary) and has no setting for it, so the
-     * relay steers that retry instead of retrying on top of it. The provider's own error body goes on with the wait: OpenCode 2.0.25 reads it to tell a rate limit, which
-     * it retries, from an exhausted quota or budget ({@code insufficient_quota}, "quota exceeded"), which it does not. A
-     * body of the relay's own would make every exhausted quota look like a rate limit and keep the review waiting
-     * through every round, about 35 minutes with the defaults, for a quota that is not coming back.
-     */
-    private Optional<Duration> rateLimitRound(HttpExchange exchange, String path, HttpResponse<?> answer, String providerSays) {
-        Instant now = Instant.now();
-        synchronized (rateLimitLock) {
-            if (now.isBefore(rateLimitRoundEnds)) {
-                return Optional.of(Duration.between(now, rateLimitRoundEnds));
-            }
-            int round = rateLimitRound.incrementAndGet();
-            if (round > rateLimitRetries) {
-                rateLimitExhausted.set(true);
-                log.error("llm relay: the provider still answered 429 after %d rounds of waiting; every further call of this review is refused. It said: %s",
-                        rateLimitRetries, providerSays);
-                return Optional.empty();
-            }
-            rateLimitRoundStarted = now;
-            rateLimitRoundEnds = now.plus(rateLimitWait(answer, round - 1));
-            log.warn("llm relay: %s %s answered 429; rate-limit round %d of %d, every call comes back in %s. The provider said: %s",
-                    exchange.getRequestMethod(),
-                    path,
-                    round,
-                    rateLimitRetries,
-                    Duration.between(now, rateLimitRoundEnds),
-                    providerSays);
-            return Optional.of(Duration.between(now, rateLimitRoundEnds));
-        }
-    }
-    /**
-     * Ends the rate limit's rounds, but only for a call sent after the current round started. A parallel call sent
-     * before the provider began refusing can succeed after a round started; it says nothing about the limit having
-     * lifted, and resetting on it would restart the schedule at its shortest round, so a mixed burst could keep the
-     * review waiting past every configured round.
-     */
-    private void rateLimitRecovered(Instant sentAt) {
-        synchronized (rateLimitLock) {
-            if (sentAt.isAfter(rateLimitRoundStarted)) {
-                rateLimitRound.set(0);
-            }
-        }
     }
     /**
      * The answer once the rounds ran out: a 429 OpenCode is told not to retry ({@code x-should-retry: false}, which its

@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.List;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -165,7 +166,7 @@ public class PMDCopyPasteDetectionSummary implements CopyPasteDetectionSummary {
                     }
                     last = buffer[read - 1];
                 }
-                if (last >= 0 && last != CharUtils.LF) {
+                if (BooleanUtils.and(new boolean[] { last >= 0, last != CharUtils.LF })) {
                     toReturn++;
                 }
             } catch (IOException err) {

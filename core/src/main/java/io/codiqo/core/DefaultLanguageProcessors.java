@@ -323,27 +323,24 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                         .filter(file -> FilenameUtils.isExtension(file.getName(), language.getExtensions()))
                         .toList();
                 if (CollectionUtils.isNotEmpty(matching)) {
-                    for (;;) {
-                        try {
-                            ParsedSources parsed = processor.parse(group.getKey(), matching);
-                            parsedFiles.addAll(parsed.getParsedFiles());
-                            types.addAll(parsed.getTypes());
-                            references.addAll(parsed.getReferences());
-                            parsed.getBlocks().forEach(block -> {
-                                synchronized (blocks) {
-                                    blocks.put(block.getFile(), block);
-                                }
+                    try {
+                        ParsedSources parsed = processor.parse(group.getKey(), matching);
+                        parsedFiles.addAll(parsed.getParsedFiles());
+                        types.addAll(parsed.getTypes());
+                        references.addAll(parsed.getReferences());
+                        parsed.getBlocks().forEach(block -> {
+                            synchronized (blocks) {
+                                blocks.put(block.getFile(), block);
+                            }
 
-                                if (block.isTrivial()) {
-                                    skippedTrivial.incrementAndGet();
-                                } else {
-                                    totalSymbols.incrementAndGet();
-                                }
-                            });
-                            return;
-                        } catch (IOException err) {
-                            ExceptionUtils.wrapAndThrow(err);
-                        }
+                            if (block.isTrivial()) {
+                                skippedTrivial.incrementAndGet();
+                            } else {
+                                totalSymbols.incrementAndGet();
+                            }
+                        });
+                    } catch (IOException err) {
+                        ExceptionUtils.wrapAndThrow(err);
                     }
                 }
             }));
@@ -463,86 +460,6 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
         log.info("identified %d potentially affected symbols and %d removed code units", identified.get(), removed);
     }
     /**
-     * the extensions of the languages a registry loads, known before one is built: a commit that changes none of them
-     * (and no supported config file) is excluded before its build, and neither the build nor the local review runs for it
-     */
-    public static Set<String> supportedExtensions(RunArgs args) {
-        return languages(args).stream().flatMap(language -> language.language().getExtensions().stream()).collect(Collectors.toCollection(Sets::newHashSet));
-    }
-    /** the registered languages, as each declares itself: its wire value and the extensions written in it */
-    @VisibleForTesting
-    public static List<SourceLanguage> supportedLanguages() {
-        return LANGUAGES.stream().map(LanguageSupport::language).toList();
-    }
-    /** what the local review needs to know about each registered language, known before a registry is built */
-    public static List<ReviewLanguage> reviewLanguages(RunArgs args) {
-        return languages(args).stream().map(LanguageSupport::review).toList();
-    }
-    /**
-     * Fails when this machine cannot run what a registered language's full analysis starts
-     * ({@link LanguageSupport#requireRuntime}). Both plugins call it before the commit is built and before a failed run
-     * can halt the project: Maven before it records the commit as one that may halt, Gradle when its task graph is
-     * ready, in the daemon, while only the analysis worker halts. What the machine lacks is the machine's to fix, so a
-     * refusal here fails the run and halts nothing.
-     */
-    public static void requireRuntime(RunArgs args) throws IOException {
-        for (LanguageSupport language : languages(args)) {
-            language.requireRuntime(args);
-        }
-    }
-    /**
-     * Downloads what every registered language's full analysis starts ({@link LanguageSupport#downloadRuntime}).
-     * CommitRun calls it through its LanguageStarter before the local review starts, so a download that fails is never
-     * paid for with a review.
-     */
-    public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException {
-        downloadRuntime(logFactory, args, fetch, languages(args));
-    }
-    @VisibleForTesting
-    public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch, List<LanguageSupport> languages) throws IOException {
-        for (LanguageSupport language : languages) {
-            language.downloadRuntime(logFactory, args, fetch);
-        }
-    }
-    /** the languages of the run's build tool; a run that names none is a JVM build's, the only kind that leaves it out */
-    private static List<LanguageSupport> languages(RunArgs args) {
-        BuildTool buildTool = Optional.ofNullable(args.getBuildTool()).orElse(BuildTool.MAVEN);
-        return LANGUAGES.stream().filter(language -> language.buildTools().contains(buildTool)).toList();
-    }
-    private static int identifyRemoved(LanguageSpec processor, ProjectSpec owner, Map<GitFileAnalysis, Set<Integer>> removedLinesByFile) throws IOException {
-        List<PreviousRevision> revisions = removedLinesByFile.keySet().stream()
-                .map(gitAnalysis -> new PreviousRevision(gitAnalysis.getFile(), gitAnalysis.getOldPath(), gitAnalysis.getContentBefore()))
-                .toList();
-        Multimap<File, CodeBlockInfo> before = processor.parseRemoved(owner, revisions);
-
-        int toReturn = 0;
-        for (Entry<GitFileAnalysis, Set<Integer>> entry : removedLinesByFile.entrySet()) {
-            for (CodeBlockInfo block : before.get(entry.getKey().getFile())) {
-                int startLine = block.getLocation().getStartLine();
-                int endLine = block.getLocation().getEndLine();
-                if (entry.getValue().stream().anyMatch(line -> line >= startLine && line <= endLine)) {
-                    entry.getKey().removedSymbol(processor.symbol(block));
-                    toReturn++;
-                }
-            }
-        }
-        return toReturn;
-    }
-    private static Set<Integer> removedLines(GitFileAnalysis gitAnalysis) {
-        Set<Integer> toReturn = Sets.newHashSet();
-        if (BooleanUtils.and(new boolean[] {
-                MODIFIED_IN_PLACE.contains(gitAnalysis.getChangeType()),
-                Objects.nonNull(gitAnalysis.getContentBefore()),
-                Objects.nonNull(gitAnalysis.getStructuredDiff()) })) {
-            for (GitDiffHunk hunk : gitAnalysis.getStructuredDiff().getHunks()) {
-                for (int line = hunk.getOldStartLine(); line < hunk.getOldEndLine(); line++) {
-                    toReturn.add(line + SourceLocation.GIT_OFFSET);
-                }
-            }
-        }
-        return toReturn;
-    }
-    /**
      * Runs one capture stage and reports what it cost. Peak heap rather than a before/after difference, because a
      * stage that allocates its way to the heap ceiling and then releases everything shows up as free in a
      * difference — CPD on a reactor holding two copies of the same tree is exactly that shape.
@@ -575,21 +492,6 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
         }
 
         MemoryReport.retained(summary, analysis).ifPresent(size -> log.info("memory (%s) retained(index+analysis)=%s", stage, size));
-    }
-    /**
-     * The index a build-failed commit is scored from: a pure source (PMD) pass with no {@code load()}, so the JDT
-     * language server is never started for a commit whose build produced no classes. Shared by both plugins so a
-     * copy cannot quietly reintroduce the {@code load()} this path exists to avoid.
-     *
-     * <p>The reader runs before the processors close, because the index's blocks resolve types lazily against the
-     * processors' loaders; reading the index after the try block would resolve against closed loaders.
-     */
-    public static <T> T sourceOnlyIndex(RunArgs args, ModuleSet modules, CommitAnalysis analysis, LogFactory logFactory, FailableFunction<IndexingSummary, T, Exception> reader) throws Exception {
-        try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
-            IndexingSummary index = registry.index(modules, analysis);
-            registry.identifyAffectedSymbols(index, analysis);
-            return reader.apply(index);
-        }
     }
     @Override
     public void captureCopyPaste(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
@@ -715,6 +617,101 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
         Exception err = IOUtil.closeAll(processors.keySet());
         if (Objects.nonNull(err)) {
             throw new LanguageTerminationException(err);
+        }
+    }
+    /**
+     * the extensions of the languages a registry loads, known before one is built: a commit that changes none of them
+     * (and no supported config file) is excluded before its build, and neither the build nor the local review runs for it
+     */
+    public static Set<String> supportedExtensions(RunArgs args) {
+        return languages(args).stream().flatMap(language -> language.language().getExtensions().stream()).collect(Collectors.toCollection(Sets::newHashSet));
+    }
+    /** the registered languages, as each declares itself: its wire value and the extensions written in it */
+    @VisibleForTesting
+    public static List<SourceLanguage> supportedLanguages() {
+        return LANGUAGES.stream().map(LanguageSupport::language).toList();
+    }
+    /** what the local review needs to know about each registered language, known before a registry is built */
+    public static List<ReviewLanguage> reviewLanguages(RunArgs args) {
+        return languages(args).stream().map(LanguageSupport::review).toList();
+    }
+    /**
+     * Fails when this machine cannot run what a registered language's full analysis starts
+     * ({@link LanguageSupport#requireRuntime}). Both plugins call it before the commit is built and before a failed run
+     * can halt the project: Maven before it records the commit as one that may halt, Gradle when its task graph is
+     * ready, in the daemon, while only the analysis worker halts. What the machine lacks is the machine's to fix, so a
+     * refusal here fails the run and halts nothing.
+     */
+    public static void requireRuntime(RunArgs args) throws IOException {
+        for (LanguageSupport language : languages(args)) {
+            language.requireRuntime(args);
+        }
+    }
+    /**
+     * Downloads what every registered language's full analysis starts ({@link LanguageSupport#downloadRuntime}).
+     * CommitRun calls it through its LanguageStarter before the local review starts, so a download that fails is never
+     * paid for with a review.
+     */
+    public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException {
+        downloadRuntime(logFactory, args, fetch, languages(args));
+    }
+    @VisibleForTesting
+    public static void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch, List<LanguageSupport> languages) throws IOException {
+        for (LanguageSupport language : languages) {
+            language.downloadRuntime(logFactory, args, fetch);
+        }
+    }
+    /** the languages of the run's build tool; a run that names none is a JVM build's, the only kind that leaves it out */
+    private static List<LanguageSupport> languages(RunArgs args) {
+        BuildTool buildTool = Optional.ofNullable(args.getBuildTool()).orElse(BuildTool.MAVEN);
+        return LANGUAGES.stream().filter(language -> language.buildTools().contains(buildTool)).toList();
+    }
+    private static int identifyRemoved(LanguageSpec processor, ProjectSpec owner, Map<GitFileAnalysis, Set<Integer>> removedLinesByFile) throws IOException {
+        List<PreviousRevision> revisions = removedLinesByFile.keySet().stream()
+                .map(gitAnalysis -> new PreviousRevision(gitAnalysis.getFile(), gitAnalysis.getOldPath(), gitAnalysis.getContentBefore()))
+                .toList();
+        Multimap<File, CodeBlockInfo> before = processor.parseRemoved(owner, revisions);
+
+        int toReturn = 0;
+        for (Entry<GitFileAnalysis, Set<Integer>> entry : removedLinesByFile.entrySet()) {
+            for (CodeBlockInfo block : before.get(entry.getKey().getFile())) {
+                int startLine = block.getLocation().getStartLine();
+                int endLine = block.getLocation().getEndLine();
+                if (entry.getValue().stream().anyMatch(line -> line >= startLine && line <= endLine)) {
+                    entry.getKey().removedSymbol(processor.symbol(block));
+                    toReturn++;
+                }
+            }
+        }
+        return toReturn;
+    }
+    private static Set<Integer> removedLines(GitFileAnalysis gitAnalysis) {
+        Set<Integer> toReturn = Sets.newHashSet();
+        if (BooleanUtils.and(new boolean[] {
+                MODIFIED_IN_PLACE.contains(gitAnalysis.getChangeType()),
+                Objects.nonNull(gitAnalysis.getContentBefore()),
+                Objects.nonNull(gitAnalysis.getStructuredDiff()) })) {
+            for (GitDiffHunk hunk : gitAnalysis.getStructuredDiff().getHunks()) {
+                for (int line = hunk.getOldStartLine(); line < hunk.getOldEndLine(); line++) {
+                    toReturn.add(line + SourceLocation.GIT_OFFSET);
+                }
+            }
+        }
+        return toReturn;
+    }
+    /**
+     * The index a build-failed commit is scored from: a pure source (PMD) pass with no {@code load()}, so the JDT
+     * language server is never started for a commit whose build produced no classes. Shared by both plugins so a
+     * copy cannot quietly reintroduce the {@code load()} this path exists to avoid.
+     *
+     * <p>The reader runs before the processors close, because the index's blocks resolve types lazily against the
+     * processors' loaders; reading the index after the try block would resolve against closed loaders.
+     */
+    public static <T> T sourceOnlyIndex(RunArgs args, ModuleSet modules, CommitAnalysis analysis, LogFactory logFactory, FailableFunction<IndexingSummary, T, Exception> reader) throws Exception {
+        try (Fetch fetch = new Fetch(args); LanguageProcessors registry = new DefaultLanguageProcessors(logFactory, args, fetch)) {
+            IndexingSummary index = registry.index(modules, analysis);
+            registry.identifyAffectedSymbols(index, analysis);
+            return reader.apply(index);
         }
     }
     @VisibleForTesting

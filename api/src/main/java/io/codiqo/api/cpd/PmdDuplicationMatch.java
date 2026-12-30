@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import com.google.common.base.Suppliers;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.DuplicateMark;
@@ -20,7 +21,8 @@ import lombok.Getter;
 public class PmdDuplicationMatch implements DuplicationMatch {
     private final int tokenCount;
     private final int lineCount;
-    private final Collection<DuplicateMark> marks;
+    @Builder.Default
+    private final Collection<DuplicateMark> marks = Lists.newArrayList();
     @Builder.Default
     private final Set<CodeBlockInfo> blocks = Sets.newLinkedHashSet();
     @Builder.Default
