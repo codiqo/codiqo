@@ -279,7 +279,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         int linesOverlapping = 0;
         int totalCloneLines = Math.max(1, endLine - startLine + 1);
         Set<Integer> addedLines = fileContext.addedLinesAt(filePath);
-        if (startLine > 0 && endLine >= startLine) {
+        if (BooleanUtils.and(new boolean[] { startLine > 0, endLine >= startLine })) {
             for (int line = startLine; line <= endLine; line++) {
                 if (addedLines.contains(line)) {
                     linesOverlapping++;
@@ -462,7 +462,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                         continue;
                     }
                     CodeBlockChange block = mapCodeBlockChange(file, codeUnit, fileContext);
-                    // a modify block whose only changed lines belong to nested blocks carries no effective change of its own
+                    /** a modify block whose only changed lines belong to nested blocks carries no effective change of its own */
                     if (BooleanUtils.and(new boolean[] { block.isModify(), block.getTotalLinesChanged() == 0, block.getEffectiveInvocationsChanged() == 0 })) {
                         continue;
                     }
@@ -524,14 +524,14 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         DiffLines lines = fileContext.diffLinesFor(file);
         int effectiveLinesChanged = Optional.ofNullable(codeUnit.getEffectiveLinesChanged()).orElse(0);
         if (effectiveLinesChanged <= 0) {
-            if (rangeStart > 0 && rangeEnd >= rangeStart) {
+            if (BooleanUtils.and(new boolean[] { rangeStart > 0, rangeEnd >= rangeStart })) {
                 effectiveLinesChanged = countEffectiveAddedInRange(lines.getUnitAddedLines(), rangeStart, rangeEnd, nestedRanges);
             }
         }
 
         int effectiveLinesDeleted = 0;
         Collection<Integer> deletionAnchors = lines.getDeletedAnchors().values();
-        if (rangeStart > 0 && rangeEnd >= rangeStart) {
+        if (BooleanUtils.and(new boolean[] { rangeStart > 0, rangeEnd >= rangeStart })) {
             effectiveLinesDeleted = countEffectiveDeletionsInRange(deletionAnchors, rangeStart, rangeEnd, nestedRanges);
         }
 
@@ -629,12 +629,12 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 continue;
             }
 
-            // files without code units (config, resources) always count their lines
+            /** files without code units (config, resources) always count their lines */
             if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
                 linesAdded += lines.getEffectiveAdded().size();
                 linesDeleted += lines.getEffectiveDeleted().size();
 
-                // line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files
+                /** line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files */
                 boolean lineCountScored = LanguageCapabilities.isLineCountScored(file);
                 if (lineCountScored) {
                     filesWithChanges++;
@@ -774,7 +774,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     private static int countEffectiveAddedInRange(Set<Integer> effectiveAdded, int startLine, int endLine, List<int[]> nestedRanges) {
         int count = 0;
         for (int line = startLine; line <= endLine; line++) {
-            if (effectiveAdded.contains(line) && BooleanUtils.negate(NestedBlockRanges.coversLine(nestedRanges, line))) {
+            if (BooleanUtils.and(new boolean[] { effectiveAdded.contains(line), BooleanUtils.negate(NestedBlockRanges.coversLine(nestedRanges, line)) })) {
                 count++;
             }
         }

@@ -545,7 +545,7 @@ public final class MavenFork implements AutoCloseable {
             Files.copy(compileReportFile.toPath(), reactorReport.toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
 
-        if (timedOut || result.getExitCode() != 0) {
+        if (BooleanUtils.or(new boolean[] { timedOut, result.getExitCode() != 0 })) {
             /**
              * A module whose tests ran without the coverage agent is codiqo's failure, not the commit's: classified as a
              * build failure it would be scored in degraded mode as one the author broke, as a production commit once was,

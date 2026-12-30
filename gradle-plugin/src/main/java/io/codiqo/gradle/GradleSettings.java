@@ -133,12 +133,10 @@ public class GradleSettings {
         return Optional.ofNullable(FieldUtils.getField(CodiqoExtension.class, property, true)).flatMap(_ -> read(ext, "get" + StringUtils.capitalize(property)));
     }
     private Optional<Object> read(CodiqoExtension ext, String getter) {
-        for (;;) {
-            try {
-                return Optional.ofNullable(MethodUtils.invokeMethod(ext, getter));
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return Optional.ofNullable(MethodUtils.invokeMethod(ext, getter));
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

@@ -200,32 +200,30 @@ public class Maven {
     @SuppressWarnings("deprecation")
     public static Collection<File> resolveWithPluginRepositories(RepositorySystem repositorySystem, RepositorySystemSession session, List<RemoteRepository> projectRepositories,
             List<RemoteRepository> pluginRepositories, Artifact artifact) {
-        for (;;) {
-            try {
-                /**
-                 * codiqo extension artifacts (time-machine, coverage-injector, eventspy) are hosted on the repository
-                 * the plugin itself was resolved from (a pluginRepository, e.g. central-snapshots), which the analyzed
-                 * project's <repositories> typically does not list — so plugin repositories are consulted as fallback
-                 */
-                Map<String, RemoteRepository> repositories = Maps.newLinkedHashMap();
-                for (RemoteRepository repo : ListUtils.union(projectRepositories, pluginRepositories)) {
-                    repositories.putIfAbsent(repo.getId(), repo);
-                }
-
-                CollectRequest collect = new CollectRequest();
-                collect.setRoot(new Dependency(artifact, null));
-                collect.setRepositories(List.copyOf(repositories.values()));
-                DependencyRequest req = new DependencyRequest(collect, null);
-                DependencyResult result = repositorySystem.resolveDependencies(session, req);
-                return result
-                        .getArtifactResults()
-                        .stream()
-                        .map(ArtifactResult::getArtifact)
-                        .map(Artifact::getFile)
-                        .toList();
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
+        try {
+            /**
+             * codiqo extension artifacts (time-machine, coverage-injector, eventspy) are hosted on the repository
+             * the plugin itself was resolved from (a pluginRepository, e.g. central-snapshots), which the analyzed
+             * project's <repositories> typically does not list — so plugin repositories are consulted as fallback
+             */
+            Map<String, RemoteRepository> repositories = Maps.newLinkedHashMap();
+            for (RemoteRepository repo : ListUtils.union(projectRepositories, pluginRepositories)) {
+                repositories.putIfAbsent(repo.getId(), repo);
             }
+
+            CollectRequest collect = new CollectRequest();
+            collect.setRoot(new Dependency(artifact, null));
+            collect.setRepositories(List.copyOf(repositories.values()));
+            DependencyRequest req = new DependencyRequest(collect, null);
+            DependencyResult result = repositorySystem.resolveDependencies(session, req);
+            return result
+                    .getArtifactResults()
+                    .stream()
+                    .map(ArtifactResult::getArtifact)
+                    .map(Artifact::getFile)
+                    .toList();
+        } catch (Exception err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     /**

@@ -188,7 +188,7 @@ public class VolumeScoreCalculator {
             double movedFactor = perBlockMovedFactor.getOrDefault(key, 1.0);
             double scaledDriverScore = cbe.getDriverScore() * factor * movedFactor;
             double scaledEffort = cbe.getEffort() * factor * movedFactor * categoryCoeff;
-            // applyAbuseSignals recomputes these from the rescaled totals, so they are reset rather than carried over
+            /** applyAbuseSignals recomputes these from the rescaled totals, so they are reset rather than carried over */
             rescaled.add(cbe.toBuilder()
                     .driverScore(scaledDriverScore)
                     .effort(scaledEffort)
@@ -316,7 +316,7 @@ public class VolumeScoreCalculator {
         double impact;
         if (introducedCount == 0) {
             category = StaticAnalysisCategory.CLEAN;
-            // as with CPD: uncollected diagnostics are not evidence of clean code, so they earn no bonus
+            /** as with CPD: uncollected diagnostics are not evidence of clean code, so they earn no bonus */
             impact = args.isIgnoreDiagnostics() ? 0.0 : args.getStaticAnalysisCleanBonus();
         } else {
             category = StaticAnalysisCategory.HAS_VIOLATIONS;
@@ -711,7 +711,7 @@ public class VolumeScoreCalculator {
         return numerator.p50() / denominator.p50();
     }
     private static double relativeDeviation(int blockNumerator, int blockDenominator, double bucketRatio) {
-        if (blockDenominator <= 0 || bucketRatio <= 0.0) {
+        if (BooleanUtils.or(new boolean[] { blockDenominator <= 0, bucketRatio <= 0.0 })) {
             return 0.0;
         }
         double blockRatio = (double) blockNumerator / blockDenominator;

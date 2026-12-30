@@ -99,13 +99,10 @@ public class Settings {
         return true;
     }
     private void write(RunArgs args, Field field, Object value) {
-        for (;;) {
-            try {
-                field.set(args, value);
-                return;
-            } catch (IllegalAccessException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            field.set(args, value);
+        } catch (IllegalAccessException err) {
+            ExceptionUtils.wrapAndThrow(err);
         }
     }
     private ImmutableSortedMap<String, Field> byName() {

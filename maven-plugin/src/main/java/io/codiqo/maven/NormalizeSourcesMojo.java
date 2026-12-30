@@ -143,7 +143,7 @@ public class NormalizeSourcesMojo extends AbstractMojo {
             ModifierOrder.class,
             UseJavaStyleArrayDeclarations.class,
             ShortenFullyQualifiedTypeReferences.class,
-            // must stay last: these operate on the output of the recipes above
+            /** must stay last: these operate on the output of the recipes above */
             ReplaceLambdaWithMethodReference.class,
             LambdaBlockToExpression.class);
 

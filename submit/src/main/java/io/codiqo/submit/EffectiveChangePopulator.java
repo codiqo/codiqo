@@ -97,7 +97,7 @@ public class EffectiveChangePopulator implements SubmissionPopulator {
     private static List<int[]> collectBlockRanges(List<CodeUnitModel> codeUnits) {
         List<int[]> toReturn = Lists.newArrayList();
         for (CodeUnitModel codeUnit : CollectionUtils.emptyIfNull(codeUnits)) {
-            // a DELETE unit's range is in the previous content, so it cannot nest anything in the new file
+            /** a DELETE unit's range is in the previous content, so it cannot nest anything in the new file */
             if (BooleanUtils.or(new boolean[] { Boolean.TRUE.equals(codeUnit.getIsTrivial()), codeUnit.getOperation() == OperationEnum.DELETE })) {
                 continue;
             }

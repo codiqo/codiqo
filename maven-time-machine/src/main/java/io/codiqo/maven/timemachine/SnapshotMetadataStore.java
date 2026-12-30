@@ -50,72 +50,67 @@ public class SnapshotMetadataStore {
     private static final Pattern UNSAFE_FILENAME_CHARS = Pattern.compile("[^A-Za-z0-9._-]");
 
     public static void write(File metaDir, String groupId, String artifactId, String baseVersion, SnapshotResolution resolution) {
-        for (;;) {
-            try {
-                Path dir = metaDir.toPath();
-                Files.createDirectories(dir);
+        try {
+            Path dir = metaDir.toPath();
+            Files.createDirectories(dir);
 
-                Properties props = new Properties();
-                props.setProperty(KEY_GROUP_ID, groupId);
-                props.setProperty(KEY_ARTIFACT_ID, artifactId);
-                props.setProperty(KEY_BASE_VERSION, baseVersion);
-                props.setProperty(KEY_RESOLVED_VERSION, resolution.getResolvedVersion());
-                props.setProperty(KEY_DEPLOYED_AT, DateTimeFormatter.ISO_INSTANT.format(resolution.getDeployedAt()));
-                if (Objects.nonNull(resolution.getBuildNumber())) {
-                    props.setProperty(KEY_BUILD_NUMBER, resolution.getBuildNumber().toString());
-                }
-                if (StringUtils.isNotBlank(resolution.getRepositoryId())) {
-                    props.setProperty(KEY_REPOSITORY_ID, resolution.getRepositoryId());
-                }
-                if (StringUtils.isNotBlank(resolution.getRepositoryUrl())) {
-                    props.setProperty(KEY_REPOSITORY_URL, resolution.getRepositoryUrl());
-                }
-                props.setProperty(KEY_TARGET_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(resolution.getTargetTimestamp()));
-                props.setProperty(KEY_STALE_SECONDS, Long.toString(resolution.getStaleSeconds()));
-                props.setProperty(KEY_TARGET_OFFSET_SECONDS, Long.toString(resolution.getTargetOffsetSeconds()));
-
-                Path tmp = Files.createTempFile(dir, "snapshot-", ".tmp");
-                try (OutputStream os = Files.newOutputStream(tmp)) {
-                    props.store(os, "codiqo time-machine snapshot resolution");
-                }
-                Files.move(tmp, dir.resolve(fileName(groupId, artifactId, baseVersion)), StandardCopyOption.REPLACE_EXISTING);
-                return;
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
+            Properties props = new Properties();
+            props.setProperty(KEY_GROUP_ID, groupId);
+            props.setProperty(KEY_ARTIFACT_ID, artifactId);
+            props.setProperty(KEY_BASE_VERSION, baseVersion);
+            props.setProperty(KEY_RESOLVED_VERSION, resolution.getResolvedVersion());
+            props.setProperty(KEY_DEPLOYED_AT, DateTimeFormatter.ISO_INSTANT.format(resolution.getDeployedAt()));
+            if (Objects.nonNull(resolution.getBuildNumber())) {
+                props.setProperty(KEY_BUILD_NUMBER, resolution.getBuildNumber().toString());
             }
+            if (StringUtils.isNotBlank(resolution.getRepositoryId())) {
+                props.setProperty(KEY_REPOSITORY_ID, resolution.getRepositoryId());
+            }
+            if (StringUtils.isNotBlank(resolution.getRepositoryUrl())) {
+                props.setProperty(KEY_REPOSITORY_URL, resolution.getRepositoryUrl());
+            }
+            props.setProperty(KEY_TARGET_TIMESTAMP, DateTimeFormatter.ISO_INSTANT.format(resolution.getTargetTimestamp()));
+            props.setProperty(KEY_STALE_SECONDS, Long.toString(resolution.getStaleSeconds()));
+            props.setProperty(KEY_TARGET_OFFSET_SECONDS, Long.toString(resolution.getTargetOffsetSeconds()));
+
+            Path tmp = Files.createTempFile(dir, "snapshot-", ".tmp");
+            try (OutputStream os = Files.newOutputStream(tmp)) {
+                props.store(os, "codiqo time-machine snapshot resolution");
+            }
+            Files.move(tmp, dir.resolve(fileName(groupId, artifactId, baseVersion)), StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception err) {
+            ExceptionUtils.wrapAndThrow(err);
         }
     }
     public static Optional<SnapshotResolution> read(File metaDir, String groupId, String artifactId, String baseVersion) {
-        for (;;) {
-            try {
-                Path file = metaDir.toPath().resolve(fileName(groupId, artifactId, baseVersion));
-                if (Files.notExists(file)) {
-                    return Optional.empty();
-                }
-
-                Properties props = new Properties();
-                try (InputStream is = Files.newInputStream(file)) {
-                    props.load(is);
-                }
-
-                String resolvedVersion = props.getProperty(KEY_RESOLVED_VERSION);
-                String deployedAt = props.getProperty(KEY_DEPLOYED_AT);
-                if (StringUtils.isAnyBlank(resolvedVersion, deployedAt)) {
-                    return Optional.empty();
-                }
-                return Optional.of(SnapshotResolution.builder()
-                        .resolvedVersion(resolvedVersion)
-                        .deployedAt(Instant.from(DateTimeFormatter.ISO_INSTANT.parse(deployedAt)))
-                        .buildNumber(parseInteger(props.getProperty(KEY_BUILD_NUMBER)))
-                        .repositoryId(props.getProperty(KEY_REPOSITORY_ID))
-                        .repositoryUrl(props.getProperty(KEY_REPOSITORY_URL))
-                        .targetTimestamp(parseInstant(props.getProperty(KEY_TARGET_TIMESTAMP)))
-                        .staleSeconds(parseLong(props.getProperty(KEY_STALE_SECONDS)))
-                        .targetOffsetSeconds(parseLong(props.getProperty(KEY_TARGET_OFFSET_SECONDS)))
-                        .build());
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
+        try {
+            Path file = metaDir.toPath().resolve(fileName(groupId, artifactId, baseVersion));
+            if (Files.notExists(file)) {
+                return Optional.empty();
             }
+
+            Properties props = new Properties();
+            try (InputStream is = Files.newInputStream(file)) {
+                props.load(is);
+            }
+
+            String resolvedVersion = props.getProperty(KEY_RESOLVED_VERSION);
+            String deployedAt = props.getProperty(KEY_DEPLOYED_AT);
+            if (StringUtils.isAnyBlank(resolvedVersion, deployedAt)) {
+                return Optional.empty();
+            }
+            return Optional.of(SnapshotResolution.builder()
+                    .resolvedVersion(resolvedVersion)
+                    .deployedAt(Instant.from(DateTimeFormatter.ISO_INSTANT.parse(deployedAt)))
+                    .buildNumber(parseInteger(props.getProperty(KEY_BUILD_NUMBER)))
+                    .repositoryId(props.getProperty(KEY_REPOSITORY_ID))
+                    .repositoryUrl(props.getProperty(KEY_REPOSITORY_URL))
+                    .targetTimestamp(parseInstant(props.getProperty(KEY_TARGET_TIMESTAMP)))
+                    .staleSeconds(parseLong(props.getProperty(KEY_STALE_SECONDS)))
+                    .targetOffsetSeconds(parseLong(props.getProperty(KEY_TARGET_OFFSET_SECONDS)))
+                    .build());
+        } catch (Exception err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     private static String fileName(String groupId, String artifactId, String baseVersion) {

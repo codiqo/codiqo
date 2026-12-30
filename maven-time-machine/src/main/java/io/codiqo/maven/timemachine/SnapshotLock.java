@@ -86,15 +86,12 @@ public final class SnapshotLock {
         Optional<String> kept = Optional.ofNullable(versions.get(coordinates));
         if (BooleanUtils.and(new boolean[] { kept.isEmpty(), VERSION_FILE_PATTERN.matcher(version).matches() })) {
             String line = Joiner.on(COORDINATE_SEPARATOR).join(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion()) + VERSION_SEPARATOR + version + StringUtils.LF;
-            for (;;) {
-                try {
-                    Files.writeString(file.toPath(), line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-                    versions.put(coordinates, version);
-                    log.info("{}:{}:{} kept at {} for the rest of the job", artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion(), version);
-                    break;
-                } catch (IOException err) {
-                    ExceptionUtils.wrapAndThrow(err);
-                }
+            try {
+                Files.writeString(file.toPath(), line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                versions.put(coordinates, version);
+                log.info("{}:{}:{} kept at {} for the rest of the job", artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion(), version);
+            } catch (IOException err) {
+                ExceptionUtils.wrapAndThrow(err);
             }
         }
         return kept;
@@ -123,12 +120,10 @@ public final class SnapshotLock {
         return Triple.of(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
     private static List<String> readLines(File file) {
-        for (;;) {
-            try {
-                return Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
-            } catch (IOException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
+        } catch (IOException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
 }

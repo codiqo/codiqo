@@ -75,7 +75,7 @@ public class JavaBinaryFormat {
             sb.append('>');
         }
 
-        if (includeReturnType && BooleanUtils.negate(sig.isConstructor())) {
+        if (BooleanUtils.and(new boolean[] { includeReturnType, BooleanUtils.negate(sig.isConstructor()) })) {
             sb.append(" : ");
             sb.append(TypePrettyPrint.prettyPrintWithSimpleNames(sig.getReturnType()));
         }

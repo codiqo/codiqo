@@ -156,9 +156,8 @@ public class TimeMachineVersionResolver implements VersionResolver {
                 Optional<SnapshotWithMetadata> found = before
                         ? repoClient.closestSnapshotBefore(session, artifact, repo, target)
                         : repoClient.closestSnapshotAfter(session, artifact, repo, target);
-                SnapshotWithMetadata candidate = found.orElse(null);
-                if (Objects.nonNull(candidate) && isCloser(candidate, best, target)) {
-                    best = candidate;
+                if (found.isPresent() && isCloser(found.get(), best, target)) {
+                    best = found.get();
                 }
             }
         }

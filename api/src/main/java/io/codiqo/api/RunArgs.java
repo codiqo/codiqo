@@ -1573,13 +1573,11 @@ public class RunArgs {
             jdtlsArchiveName = JDTLS_MIRRORED_ARCHIVE;
             return jdtlsArchiveName;
         }
-        for (;;) {
-            try {
-                jdtlsArchiveName = jdtlsUseSnapshot ? latestJdtlsArchiveName() : pinnedJdtlsArchiveName(Fetch.CACHE);
-                return jdtlsArchiveName;
-            } catch (Exception err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            jdtlsArchiveName = jdtlsUseSnapshot ? latestJdtlsArchiveName() : pinnedJdtlsArchiveName(Fetch.CACHE);
+            return jdtlsArchiveName;
+        } catch (Exception err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     public URL jdtlsArchiveUrl() {

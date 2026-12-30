@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -62,6 +63,7 @@ public class SubmissionSummaryPrinter implements SubmissionPopulator {
     private static final int COMMIT_SHA_LENGTH = 12;
     private static final String NONE = "-";
     private static final String NOT_APPLICABLE = "—";
+    private static final EnumSet<SymbolKindModel> METHOD_KINDS = EnumSet.of(SymbolKindModel.METHOD, SymbolKindModel.CONSTRUCTOR);
 
     private static final TemplateEngine TEMPLATE_ENGINE;
 
@@ -135,7 +137,7 @@ public class SubmissionSummaryPrinter implements SubmissionPopulator {
 
         List<BlockRow> changedBlocks = scoredRows.orElse(Collections.emptyList());
         List<BlockRow> trivialBlocks = buildTrivialRows(submission);
-        toReturn.setVariable("blocks", scoredRows.map(rows -> countChangedBlocks(rows, trivialBlocks)).orElse(null));
+        scoredRows.ifPresent(rows -> toReturn.setVariable("blocks", countChangedBlocks(rows, trivialBlocks)));
         toReturn.setVariable("changedBlocks", changedBlocks);
         toReturn.setVariable("trivialBlocks", trivialBlocks);
         toReturn.setVariable("outliers", changedBlocks.stream()
@@ -323,7 +325,7 @@ public class SubmissionSummaryPrinter implements SubmissionPopulator {
         return String.format(Locale.ROOT, "%.0f%%", ratio * 100);
     }
     private static boolean isMethodOrConstructor(SymbolKindModel kind) {
-        return kind == SymbolKindModel.METHOD || kind == SymbolKindModel.CONSTRUCTOR;
+        return METHOD_KINDS.contains(kind);
     }
     private static String kindLabel(SymbolKindModel kind) {
         return kind == SymbolKindModel.CONSTRUCTOR ? SymbolKind.Constructor.name() : SymbolKind.Method.name();

@@ -162,12 +162,10 @@ public class MavenModuleDependencies implements ModuleDependencies {
         return toReturn;
     }
     private static URI uriOf(String url) {
-        for (;;) {
-            try {
-                return new URI(RepositoryUrls.withoutCredentials(url));
-            } catch (URISyntaxException err) {
-                ExceptionUtils.wrapAndThrow(err);
-            }
+        try {
+            return new URI(RepositoryUrls.withoutCredentials(url));
+        } catch (URISyntaxException err) {
+            return ExceptionUtils.wrapAndThrow(err);
         }
     }
     private static Triple<String, String, String> coordinate(Artifact artifact) {

@@ -321,27 +321,24 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                         .filter(file -> FilenameUtils.isExtension(file.getName(), language.getExtensions()))
                         .toList();
                 if (CollectionUtils.isNotEmpty(matching)) {
-                    for (;;) {
-                        try {
-                            ParsedSources parsed = processor.parse(group.getKey(), matching);
-                            parsedFiles.addAll(parsed.getParsedFiles());
-                            types.addAll(parsed.getTypes());
-                            references.addAll(parsed.getReferences());
-                            parsed.getBlocks().forEach(block -> {
-                                synchronized (blocks) {
-                                    blocks.put(block.getFile(), block);
-                                }
+                    try {
+                        ParsedSources parsed = processor.parse(group.getKey(), matching);
+                        parsedFiles.addAll(parsed.getParsedFiles());
+                        types.addAll(parsed.getTypes());
+                        references.addAll(parsed.getReferences());
+                        parsed.getBlocks().forEach(block -> {
+                            synchronized (blocks) {
+                                blocks.put(block.getFile(), block);
+                            }
 
-                                if (block.isTrivial()) {
-                                    skippedTrivial.incrementAndGet();
-                                } else {
-                                    totalSymbols.incrementAndGet();
-                                }
-                            });
-                            return;
-                        } catch (IOException err) {
-                            ExceptionUtils.wrapAndThrow(err);
-                        }
+                            if (block.isTrivial()) {
+                                skippedTrivial.incrementAndGet();
+                            } else {
+                                totalSymbols.incrementAndGet();
+                            }
+                        });
+                    } catch (IOException err) {
+                        ExceptionUtils.wrapAndThrow(err);
                     }
                 }
             }));

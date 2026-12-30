@@ -57,10 +57,10 @@ public class ConventionGuidance {
             ".junie/guidelines.md",
             "CONVENTIONS.md");
 
-    // applied only when expanding a rules directory — an explicitly named file is taken whatever it is called
+    /** applied only when expanding a rules directory — an explicitly named file is taken whatever it is called */
     private static final Set<String> TEXT_EXTENSIONS = Set.of("md", "mdc", "txt");
 
-    // UTF-8 spends at most four bytes per char, so a byte total above cap × 4 cannot decode to a char total within cap
+    /** UTF-8 spends at most four bytes per char, so a byte total above cap × 4 cannot decode to a char total within cap */
     private static final long MAX_BYTES_PER_CHAR = 4;
 
     public static String read(RunArgs args, Log log) throws IOException {
@@ -151,7 +151,7 @@ public class ConventionGuidance {
     }
     private static void expand(Path directory, Path root, Set<Path> sink, Log log) {
         try (Stream<Path> tree = Files.walk(directory)) {
-            // terminal operation stays inside the try: Files.walk reports mid-traversal failures as UncheckedIOException
+            /** terminal operation stays inside the try: Files.walk reports mid-traversal failures as UncheckedIOException */
             for (Path file : tree.filter(Files::isRegularFile).filter(ConventionGuidance::isTextFile).sorted().toList()) {
                 contained(file, root, log).ifPresent(sink::add);
             }
@@ -190,7 +190,7 @@ public class ConventionGuidance {
                 return Optional.of(new GuidanceFile(PromptFences.strip(root.relativize(file).toString()), content));
             }
         } catch (IOException err) {
-            // advisory input: an unreadable instruction file degrades bug triage, it does not invalidate the score
+            /** advisory input: an unreadable instruction file degrades bug triage, it does not invalidate the score */
             log.error("could not read agent instruction file %s (%s)", file, ExceptionUtils.getRootCauseMessage(err));
         }
         return Optional.empty();

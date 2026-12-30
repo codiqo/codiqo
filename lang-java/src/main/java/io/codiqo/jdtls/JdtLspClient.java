@@ -231,7 +231,7 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
         compItem.setResolveSupport(new CompletionItemResolveSupportCapabilities(List.of("documentation", "detail", "additionalTextEdits")));
         compItem.setLabelDetailsSupport(true);
         completion.setCompletionItem(compItem);
-        // the enum is the range: a hardcoded 1..n silently declines support for any kind lsp4j adds
+        /** the enum is the range: a hardcoded 1..n silently declines support for any kind lsp4j adds */
         completion.setCompletionItemKind(new CompletionItemKindCapabilities(Arrays.asList(CompletionItemKind.values())));
         textDocument.setCompletion(completion);
         textDocument.setHover(new HoverCapabilities(List.of(MarkupKind.MARKDOWN, MarkupKind.PLAINTEXT), true));
@@ -534,7 +534,7 @@ public class JdtLspClient implements LanguageClient, Supplier<LanguageServer>, C
             }
         }).get(args.getImportTimeout().getSeconds(), TimeUnit.SECONDS);
 
-        // the LSP spec requires this notification, and it is what makes JDT LS copy shared indexes
+        /** the LSP spec requires this notification, and it is what makes JDT LS copy shared indexes */
         remoteProxy.initialized(new org.eclipse.lsp4j.InitializedParams());
 
         return initResult;
