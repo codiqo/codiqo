@@ -172,12 +172,14 @@ public class RunArgs {
      * Default ceiling on the assembled agent-instruction text, sized above a single large instruction file. Exceeding
      * {@link #llmConventionFilesMaxChars} fails the analysis rather than trimming, and a failure on codiqo's side halts
      * the project, so a default below one such file stops every scheduled run on that repository until someone changes
-     * its CI configuration: under a 64 KiB ceiling, a CLAUDE.md of 67,070 bytes did exactly that.
-     * Instruction files of 80 and 180 KB exist too. The text goes into the system prompt of every review agent, about
-     * a quarter of a token per character, so the ceiling also bounds what each agent's context spends on it: 128 KiB
-     * is about 33,000 tokens, which leaves the review room, while 180 KB would take about 46,000.
+     * its CI configuration: a CLAUDE.md of 67,070 bytes did exactly that under a 64 KiB ceiling, and one of 152,410
+     * under 128 KiB, after a single commit had added 54,000 to it.
+     * The text goes into the system prompt of every review agent, about a quarter of a token per character, so the
+     * ceiling also bounds what each agent's context spends on it: 256 KiB is about 66,000 tokens, a third of
+     * {@link #reviewContextWindow}. Much more would leave an agent too little room for the code it reviews before
+     * OpenCode compacts its conversation.
      */
-    public static final int DEFAULT_CONVENTION_FILES_MAX_CHARS = 128 * 1024;
+    public static final int DEFAULT_CONVENTION_FILES_MAX_CHARS = 256 * 1024;
     public static final int DEFAULT_SEED = 42;
     public static final Duration PER_TEST_TIMEOUT_MAX = Duration.ofMinutes(15);
     /**
