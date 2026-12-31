@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -189,7 +190,8 @@ public final class OpenCodeServer implements Closeable {
     @VisibleForTesting
     public static String configurationJson(ObjectNode config) {
         String json = JsonMapper.builder().build().writeValueAsString(config);
-        return Strings.CS.replace(Strings.CS.replace(json, "{file:", "\\u007bfile:"), "{env:", "\\u007benv:");
+        String escapedBrace = CharUtils.unicodeEscaped('{');
+        return Strings.CS.replace(Strings.CS.replace(json, "{file:", escapedBrace + "file:"), "{env:", escapedBrace + "env:");
     }
     /**
      * Takes out of the environment OpenCode starts with, which every command its agents run inherits, OpenCode's own
