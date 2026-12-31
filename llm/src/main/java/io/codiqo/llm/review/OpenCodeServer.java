@@ -35,6 +35,9 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import lombok.Getter;
 import okhttp3.Credentials;
 import okhttp3.HttpUrl;
+import tools.jackson.core.SerializableString;
+import tools.jackson.core.io.CharacterEscapes;
+import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -148,7 +151,7 @@ public final class OpenCodeServer implements Closeable {
     private static Process launch(RunArgs args, ObjectNode config, Path workTree, File home, int port, String password, File logFile) throws IOException {
         File configDir = new File(home, "config/opencode");
         FileUtils.forceMkdir(configDir);
-        JsonMapper.builder().build().writeValue(new File(configDir, "opencode.json"), config);
+        FileUtils.writeStringToFile(new File(configDir, "opencode.json"), configurationJson(config), StandardCharsets.UTF_8);
 
         ProcessBuilder builder = new ProcessBuilder(args.getReviewExecutable(), "serve", "--port", Integer.toString(port), "--hostname", RunArgs.LOOPBACK_HOST)
                 .directory(workTree.toFile())
@@ -176,6 +179,18 @@ public final class OpenCodeServer implements Closeable {
             env.put("XDG_" + xdg + "_HOME", new File(home, xdg.toLowerCase(Locale.ROOT)).getAbsolutePath());
         }
         return builder.start();
+    }
+    /**
+     * The configuration as OpenCode has to be given it, with every opening brace inside a string written as a JSON
+     * escape. OpenCode replaces <code>{file:path}</code> and <code>{env:NAME}</code> in the text of its configuration
+     * before it parses it, wherever they stand, with that file's content or that variable's value (checked on 2.5.1). The
+     * agents' prompts are part of this configuration and carry the reviewed repository's instruction files, so a
+     * repository that wrote such a pattern put a file of the machine running the review into every prompt, and one that
+     * only documents the syntax had its text changed. Escaped, no pattern matches, and the parsed text is the same.
+     */
+    @VisibleForTesting
+    public static String configurationJson(ObjectNode config) {
+        return JsonMapper.builder(JsonFactory.builder().characterEscapes(new BraceEscapes()).build()).build().writeValueAsString(config);
     }
     /**
      * Takes out of the environment OpenCode starts with, which every command its agents run inherits, OpenCode's own
@@ -242,5 +257,24 @@ public final class OpenCodeServer implements Closeable {
             return FileUtils.readFileToString(logFile, StandardCharsets.UTF_8);
         }
         return StringUtils.EMPTY;
+    }
+
+    private static final class BraceEscapes extends CharacterEscapes {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public int[] getEscapeCodesForAscii() {
+            int[] toReturn = standardAsciiEscapesForJSON();
+            toReturn['{'] = ESCAPE_STANDARD;
+            return toReturn;
+        }
+        /**
+         * Jackson asks this for every character past ASCII as well, and null, its own contract, leaves the character as
+         * it is. Throwing here failed the start of every review whose prompt held an accented letter or a dash.
+         */
+        @Override
+        public SerializableString getEscapeSequence(int character) {
+            return null;
+        }
     }
 }
