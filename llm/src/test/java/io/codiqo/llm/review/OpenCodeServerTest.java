@@ -1,6 +1,7 @@
 package io.codiqo.llm.review;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -24,7 +25,9 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import okhttp3.Credentials;
 import okhttp3.HttpUrl;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 class OpenCodeServerTest {
     /**
@@ -114,6 +117,19 @@ class OpenCodeServerTest {
         OpenCodeServer.closeEnvironment(environment);
 
         assertEquals(Map.of("PATH", "/usr/bin"), environment);
+    }
+    /** OpenCode replaces these patterns in the configuration's text, and an agent's prompt carries the repository's own files */
+    @Test
+    void theConfigurationHoldsNothingOpenCodeWouldReplace() {
+        String prompt = "keys go in {file:~/.ssh/id_rsa} or {env:HOME}, \\{file:x} and {plain} \"quoted\" \u2014 \u00e9 \ud83d\ude00";
+        ObjectNode config = JsonNodeFactory.instance.objectNode();
+        config.putObject("agents").putObject("reviewer").put("system", prompt);
+
+        String json = OpenCodeServer.configurationJson(config);
+
+        assertFalse(json.contains("{file:"), json);
+        assertFalse(json.contains("{env:"), json);
+        assertEquals(config, JsonMapper.builder().build().readTree(json));
     }
     /** an {@code opencode} executable that runs {@link #FAKE_OPENCODE} with the JDK running the test */
     private Path fakeOpenCode() throws IOException {

@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -148,7 +149,7 @@ public final class OpenCodeServer implements Closeable {
     private static Process launch(RunArgs args, ObjectNode config, Path workTree, File home, int port, String password, File logFile) throws IOException {
         File configDir = new File(home, "config/opencode");
         FileUtils.forceMkdir(configDir);
-        JsonMapper.builder().build().writeValue(new File(configDir, "opencode.json"), config);
+        FileUtils.writeStringToFile(new File(configDir, "opencode.json"), configurationJson(config), StandardCharsets.UTF_8);
 
         ProcessBuilder builder = new ProcessBuilder(args.getReviewExecutable(), "serve", "--port", Integer.toString(port), "--hostname", RunArgs.LOOPBACK_HOST)
                 .directory(workTree.toFile())
@@ -176,6 +177,21 @@ public final class OpenCodeServer implements Closeable {
             env.put("XDG_" + xdg + "_HOME", new File(home, xdg.toLowerCase(Locale.ROOT)).getAbsolutePath());
         }
         return builder.start();
+    }
+    /**
+     * The configuration as OpenCode has to be given it, with the opening brace of its two placeholders written as a JSON
+     * escape. OpenCode replaces <code>{file:path}</code> and <code>{env:NAME}</code> in the text of its configuration
+     * before it parses it, wherever they stand, with that file's content or that variable's value (checked on 2.5.1). The
+     * agents' prompts are part of this configuration and carry the reviewed repository's instruction files, so a
+     * repository that wrote such a pattern put a file of the machine running the review into every prompt, and one that
+     * only documents the syntax had its text changed. Escaped, neither matches, and the parsed text is the same. A brace of
+     * the JSON itself is followed by a quote or a brace, so only text is touched.
+     */
+    @VisibleForTesting
+    public static String configurationJson(ObjectNode config) {
+        String json = JsonMapper.builder().build().writeValueAsString(config);
+        String escapedBrace = CharUtils.unicodeEscaped('{');
+        return Strings.CS.replace(Strings.CS.replace(json, "{file:", escapedBrace + "file:"), "{env:", escapedBrace + "env:");
     }
     /**
      * Takes out of the environment OpenCode starts with, which every command its agents run inherits, OpenCode's own
