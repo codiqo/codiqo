@@ -12,12 +12,21 @@ module.exports = function (ts, units) {
   const LINES_AFTER = 40;
   const MAX_LINE_LENGTH = 240;
   const MAX_BY_NAME = 20;
+  /** the compiler's, whose line numbers the answers carry */
+  const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
   const NAME = /^(?:(.+)\.)?(#?[\p{ID_Start}$_][\p{ID_Continue}$]*)$/u;
+  const K = ts.SyntaxKind;
+  const PASSING_ON = new Set([ts.ScriptElementKind.alias, ts.ScriptElementKind.moduleElement]);
 
-  /** @param known the absolute paths of the repository's own sources; @param callers the callers of a unit by its name's position */
-  return function navigation(service, known, callers) {
+  /**
+   * @param known the absolute paths of the repository's own sources
+   * @param written the text of a source by its path
+   * @param callers the callers of a unit by its name's position
+   */
+  return function navigation(service, known, written, callers) {
     const source = (path) => service.getProgram().getSourceFile(path);
     const lineOf = (sf, position) => sf.getLineAndCharacterOfPosition(position).line + 1;
+    const pathOf = (node) => node.getSourceFile().fileName;
 
     function parts(symbol) {
       const match = NAME.exec(symbol.trim());
@@ -47,20 +56,71 @@ module.exports = function (ts, units) {
       return at;
     }
     /**
-     * Where the repository declares the symbol. A name that comes from a package or from the language itself has no
-     * declaration here, and a search from it would find this file's own uses and pass them for all of them.
+     * Where the repository declares the symbol, each time as the token the compiler lists the declaration by. A name that
+     * comes from a package or from the language itself has no declaration here, and a search from it would find this
+     * file's own uses and pass them for all of them.
      */
     function declared(at, symbol) {
-      const found = (service.getDefinitionAtPosition(at.sf.fileName, at.start) ?? []).filter(({ fileName, textSpan }) => known.has(fileName) && !isImported(fileName, textSpan.start));
-      if (found.length > 0) return found;
+      const names = definitions(at.sf.fileName, at.start).filter((name) => !isImported(name));
+      const file = names.find(ts.isSourceFile);
+      if (file) throw refused(`\`${symbol}\` is everything ${file.fileName} exports: read that file, or ask for one of the names it exports`);
+      if (names.length > 0) return new Set(names);
       const from = importedFrom(at);
-      const where = from ? `is imported from '${from}', which is no source of this repository: read the package under node_modules, where the install put it,` : 'is declared by no source of this repository:';
-      throw refused(`\`${symbol}\` ${where} or grep the repository for its name`);
+      if (from) throw refused(`\`${symbol}\` is imported from '${from}', which is no TypeScript or JavaScript source of this repository: read it there (a package is under node_modules) or grep the repository for its name`);
+      throw refused(`\`${symbol}\` has no declaration in this repository that the compiler can look it up by: grep the repository for its name`);
     }
-    const declaredAt = (at, symbol) => new Set(declared(at, symbol).map(({ fileName, textSpan }) => `${fileName}:${textSpan.start}`));
-    function isImported(path, position) {
-      return Boolean(ts.findAncestor(units.nodeAt(source(path), position), ts.isImportDeclaration));
+    /**
+     * A use of import * as api leads to that import, and so does { save } to the import of save: only the import itself
+     * leads to what it names, or nowhere when that is no source of this repository.
+     */
+    function definitions(path, position) {
+      return shownAt(path, position)
+        .map(nameOf)
+        .filter(Boolean)
+        .flatMap((name) => {
+          const isItself = pathOf(name) === path && name.getStart() === position;
+          return isImported(name) && !isItself ? definitions(pathOf(name), name.getStart()) : [name];
+        });
     }
+    /** the declarations in this repository, as the compiler shows them */
+    function shownAt(path, position) {
+      return (service.getDefinitionAtPosition(path, position) ?? []).filter(({ fileName }) => known.has(fileName));
+    }
+    /**
+     * The compiler lists a function's uses by what it is bound to, but shows the function as a whole, as in a class's
+     * load = () => ..., or by a name that only the function itself can use, as in load = function run() { ... }. It shows
+     * the function that memoize returns for load = memoize(...) too, which has neither: that one starts with its first
+     * parameter, whose uses are not those of load.
+     */
+    function nameOf({ fileName, textSpan: { start, length } }) {
+      const sf = source(fileName);
+      const token = units.nodeAt(sf, start);
+      const shown = ts.findAncestor(token, (node) => node.getStart(sf) === start && node.end === start + length) ?? token;
+      const declaration = shown.parent?.name === shown ? shown.parent : shown;
+      if (units.isFunction(declaration)) {
+        const name = boundTo(declaration) ?? declaration.name;
+        return name && units.nameWithin(name);
+      }
+      /** of module.exports it shows the second word */
+      return units.nameWithin(ts.isPropertyAccessExpression(declaration) ? declaration : shown);
+    }
+    /** nothing for a function that is only part of what a name holds, as in load = function () { ... }.bind(store) */
+    function boundTo(fn) {
+      const { parent } = fn;
+      if (ts.isExportAssignment(parent)) return parent;
+      if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === K.EqualsToken) return parent.left;
+      return parent.initializer === fn ? parent.name : undefined;
+    }
+    /** import sum = Tools.sum gives a second name to what the file already has, and imports nothing */
+    function isImported(node) {
+      return Boolean(ts.findAncestor(node, (at) => ts.isImportDeclaration(at) || (ts.isImportEqualsDeclaration(at) && ts.isExternalModuleReference(at.moduleReference))));
+    }
+    /** an import, an export or a require, or the path it names; a renamed one has the kind of what it names instead of its own */
+    function passesOn(found) {
+      const name = nameOf(found);
+      return PASSING_ON.has(found.kind) || (name && ts.isImportOrExportSpecifier(name.parent));
+    }
+    /** what a name, or the value it is a member of, is imported from, unless that is a source of this repository */
     function importedFrom({ sf, node }) {
       let root = node;
       while (ts.isPropertyAccessExpression(root.parent) && root.parent.name === root) root = root.parent.expression;
@@ -71,21 +131,19 @@ module.exports = function (ts, units) {
           if (ts.isIdentifier(inner) && inner.text === root.text) names = true;
           ts.forEachChild(inner, visit);
         })(statement.importClause);
-        if (names) return statement.moduleSpecifier.text;
+        if (names && shownAt(sf.fileName, statement.moduleSpecifier.getStart()).length === 0) return statement.moduleSpecifier.text;
       }
       return undefined;
     }
-    function isType(path, position) {
-      const { parent } = units.nodeAt(source(path), position);
-      if (!parent) return false;
-      return ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent) || ts.isTypeParameterDeclaration(parent);
+    function isType({ parent }) {
+      return Boolean(parent) && (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent) || ts.isTypeParameterDeclaration(parent));
     }
     function place(path, line, member, before, after) {
-      const lines = source(path).text.split(/\r?\n/);
+      const lines = written.get(path).split(LINE_BREAK);
       const excerpt = lines.slice(Math.max(0, line - 1 - before), line + after).map((text) => text.slice(0, MAX_LINE_LENGTH)).join('\n');
       return { path, line, member, excerpt: before + after === 0 ? excerpt.trim() : excerpt };
     }
-    const shown = ({ fileName, textSpan }) => place(fileName, lineOf(source(fileName), textSpan.start), undefined, LINES_BEFORE, LINES_AFTER);
+    const placeAt = (path, position, before = 0, after = 0) => place(path, lineOf(source(path), position), undefined, before, after);
 
     /** a name the file does not hold, looked for among everything the repository declares, a member as {Type.member} */
     function byName(symbol) {
@@ -94,38 +152,50 @@ module.exports = function (ts, units) {
         .filter((item) => item.name === name && item.matchKind === 'exact' && known.has(item.fileName))
         .filter((item) => !qualifier || item.containerName === qualifier)
         .slice(0, MAX_BY_NAME)
-        .map(shown);
+        .map(({ fileName, textSpan }) => placeAt(fileName, textSpan.start, LINES_BEFORE, LINES_AFTER));
     }
     const questions = {
       callers(at, symbol) {
-        const from = declared(at, symbol);
-        if (from.every(({ fileName, textSpan }) => isType(fileName, textSpan.start))) throw refused(`\`${symbol}\` is a type, so nothing calls it: find_references lists where it is used`);
-        return from.flatMap(({ fileName, textSpan }) => callers(fileName, textSpan.start))
-          .flatMap((caller) => caller.callSites.map(({ startLine }) => place(caller.path, startLine, [...caller.container, caller.name].filter(Boolean).join('.') || undefined, 0, 0)));
-      },
-      /** an import names the symbol for the uses below it, which are listed, and would double every file */
-      references(at, symbol) {
-        const own = declaredAt(at, symbol);
+        const names = [...declared(at, symbol)];
+        if (names.every(isType)) throw refused(`\`${symbol}\` is a type, so nothing calls it: find_references lists where it is used`);
+        /** each signature of an overloaded function is a declaration, and all of them have the same callers */
         const lines = new Map();
-        for (const { references } of service.findReferences(at.sf.fileName, at.start) ?? []) {
-          for (const { fileName, textSpan } of references) {
-            if (own.has(`${fileName}:${textSpan.start}`) || !known.has(fileName) || isImported(fileName, textSpan.start)) continue;
-            const found = place(fileName, lineOf(source(fileName), textSpan.start), undefined, 0, 0);
-            lines.set(`${fileName}:${found.line}`, found);
+        for (const caller of names.flatMap((name) => callers(pathOf(name), name.getStart()))) {
+          const member = [...caller.container, caller.name].filter(Boolean).join('.') || undefined;
+          for (const { startLine } of caller.callSites) lines.set(`${caller.path}:${startLine}:${member}`, [caller.path, startLine, member]);
+        }
+        return [...lines.values()].map(([path, line, member]) => place(path, line, member, 0, 0));
+      },
+      references(at, symbol) {
+        const names = new Set([...declared(at, symbol)].flatMap(units.listedBy));
+        const listed = new Set();
+        const lines = new Map();
+        for (const node of [at.node, ...names]) {
+          /** an import of what export default save names leads to that line alone, and not to the uses of save beside it */
+          if (listed.has(node)) continue;
+          for (const { fileName, textSpan } of (service.findReferences(pathOf(node), node.getStart()) ?? []).flatMap(({ references }) => references)) {
+            if (!known.has(fileName)) continue;
+            const token = units.nodeAt(source(fileName), textSpan.start);
+            listed.add(token);
+            /** an import names the symbol for the uses below it, which are listed, and would double every file */
+            if (names.has(token) || isImported(token)) continue;
+            const use = placeAt(fileName, textSpan.start);
+            lines.set(`${fileName}:${use.line}`, use);
           }
         }
         return [...lines.values()];
       },
       implementations(at, symbol) {
-        const own = declaredAt(at, symbol);
+        const names = declared(at, symbol);
         return (service.getImplementationAtPosition(at.sf.fileName, at.start) ?? [])
-          .filter(({ fileName, textSpan }) => known.has(fileName) && !own.has(`${fileName}:${textSpan.start}`))
-          .map(({ fileName, textSpan }) => place(fileName, lineOf(source(fileName), textSpan.start), undefined, 0, 0));
+          .filter(({ fileName }) => known.has(fileName))
+          .filter((found) => !names.has(nameOf(found)) && !passesOn(found))
+          .map(({ fileName, textSpan }) => placeAt(fileName, textSpan.start));
       },
-      definitions: (at, symbol) => declared(at, symbol).map(shown),
+      definitions: (at, symbol) => [...declared(at, symbol)].map((name) => placeAt(pathOf(name), name.getStart(), LINES_BEFORE, LINES_AFTER)),
     };
 
-    return function ask({ question, path, line, symbol }) {
+    return function ask({ question, path, line, symbol, timeout }) {
       try {
         if (!known.has(path)) throw refused(`${path} is no TypeScript or JavaScript source of this repository`);
         if (question === 'definitions' && !locate(path, line, symbol)) {
@@ -136,6 +206,7 @@ module.exports = function (ts, units) {
         return { line: at.line, places: questions[question](at, symbol) };
       } catch (error) {
         if (error.refusal) return { refused: error.message };
+        if (error instanceof ts.OperationCanceledException) return { refused: `the compiler did not find the ${question} of \`${symbol}\` within ${timeout / 1000} s: grep the repository for its name` };
         throw error;
       }
     };

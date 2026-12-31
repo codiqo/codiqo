@@ -9,7 +9,7 @@
     </parent>
     <artifactId>codiqo-node-cli</artifactId>
     <name>Codiqo CLI for Node Projects</name>
-    <description>Analyses a commit of a Node workspace: installs its pinned toolchain, runs its tests and submits the analysis.</description>
+    <description>Analyses a commit of a Node workspace: installs its pinned toolchain, runs its tests and linter, and writes the submission it would send.</description>
     <dependencies>
         <dependency>
             <groupId>org.apache.commons</groupId>
@@ -91,6 +91,11 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-api</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-params</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

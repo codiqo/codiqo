@@ -2,6 +2,7 @@ package io.codiqo.core.typescript;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -25,6 +26,7 @@ import tools.jackson.databind.JsonNode;
 public class TypeScriptNavigation implements CodeNavigation {
     private final Sidecar sidecar;
     private final Path workTree;
+    private final Duration timeout;
     private final Predicate<Path> tests;
 
     @Override
@@ -46,7 +48,12 @@ public class TypeScriptNavigation implements CodeNavigation {
         return ask("definitions", path, line, symbol);
     }
     private CodeAnswer ask(String question, String path, int line, String symbol) throws IOException {
-        JsonNode answer = sidecar.ask("navigate", Map.of("question", question, "path", workTree.resolve(path).normalize().toString(), "line", line, "symbol", symbol));
+        JsonNode answer = sidecar.ask("navigate", Map.of(
+                "question", question,
+                "path", workTree.resolve(path).normalize().toString(),
+                "line", line,
+                "symbol", symbol,
+                "timeout", timeout.toMillis()));
         if (answer.has("refused")) {
             throw new IllegalArgumentException(answer.get("refused").asString().replace(workTree + "/", StringUtils.EMPTY));
         }

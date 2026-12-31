@@ -607,6 +607,17 @@ class SubmissionToRequestMapperTest {
         frontend.getFiles().add(new FileChangeModel().path("src/App.ts").language(FileChangeModel.LanguageEnum.TYPESCRIPT).changeType(FileChangeModel.ChangeTypeEnum.ADD).diff("+export const get = () => 1\n"));
         assertEquals(List.of("src/App.ts"), scoredPaths(frontend));
     }
+    /** VolumeScoreCalculator prices such a file by its lines, so it is one of the files the commit had to coordinate */
+    @Test
+    void aFileChangedOnlyOutsideItsUnitsIsAChangedFile() {
+        AnalysisSubmissionModel submission = baseSubmission();
+        submission.setFiles(Lists.newArrayList(
+                script("limits.ts", "@@ -1 +1 @@\n-export const LIMIT = 3\n+export const LIMIT = 4\n"),
+                script("trivial.ts", "@@ -1 +1 @@\n-export const RATE = 1\n+export const RATE = 2\n").codeUnits(List.of(modifyMethod("rate", "rate", 3, 3).isTrivial(true))),
+                script("types.ts", "@@ -1 +0,0 @@\n-export type Old = string\n")));
+
+        assertEquals(2, mapper.apply(submission).getChangeSummary().getTotalFilesChanged(), "a file that only lost lines wrote no value");
+    }
     @Test
     void aGeneratedFileIsNotScored() {
         AnalysisSubmissionModel submission = baseSubmission();
@@ -885,6 +896,10 @@ class SubmissionToRequestMapperTest {
         return submission;
     }
 
+    private static FileChangeModel script(String path, String hunk) {
+        return new FileChangeModel().path(path).changeType(FileChangeModel.ChangeTypeEnum.MODIFY).language(FileChangeModel.LanguageEnum.TYPESCRIPT)
+                .diff("--- a/" + path + "\n+++ b/" + path + "\n" + hunk);
+    }
     private static CodeUnitModel modifyMethod(String name, String signature, int startLine, int endLine) {
         CodeUnitModel toReturn = new CodeUnitModel();
         toReturn.setName(name);

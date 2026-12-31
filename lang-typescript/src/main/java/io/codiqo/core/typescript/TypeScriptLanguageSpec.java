@@ -137,7 +137,7 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
     public Optional<CodeNavigation> navigation() {
         if (opened.get()) {
             Path workTree = args.getGit().getWorkTree().toPath();
-            return Optional.of(new TypeScriptNavigation(sidecar.orElseThrow(), workTree, file -> isTest(workTree.relativize(file))));
+            return Optional.of(new TypeScriptNavigation(sidecar.orElseThrow(), workTree, args.getLspQueryTimeout(), file -> isTest(workTree.relativize(file))));
         }
         return Optional.empty();
     }

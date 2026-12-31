@@ -1,5 +1,7 @@
 package io.codiqo.cli;
 
+import static java.util.function.Predicate.not;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
@@ -26,9 +29,10 @@ import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevWalk;
 
-import com.google.common.collect.LinkedHashMultimap;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Multimap;
+import com.google.common.collect.Maps;
+import com.google.common.collect.Sets;
 import com.google.common.hash.Hashing;
 
 import io.codiqo.api.ModuleSet;
@@ -168,7 +172,7 @@ public final class NodeCommitBuild implements CommitBuild {
     @Override
     public BuildVerdict test() throws Exception {
         StopWatch stopWatch = StopWatch.createStarted();
-        Multimap<WorkspacePackage, Path> changed = changedSources();
+        Map<WorkspacePackage, Set<Path>> changed = changedSources();
         int unfinished = 0;
         if (installCut) {
             unfinished = changed.keySet().size();
@@ -178,14 +182,18 @@ public final class NodeCommitBuild implements CommitBuild {
             if (CollectionUtils.isNotEmpty(changed.keySet())) {
                 checks.buildDependencies(changed.keySet(), new File(args.getOutputDirectory(), "build-" + args.getCommitId() + ".log"));
             }
-            for (WorkspacePackage pkg : changed.keySet()) {
+            for (Map.Entry<WorkspacePackage, Set<Path>> entry : changed.entrySet()) {
+                WorkspacePackage pkg = entry.getKey();
+                Set<Path> files = entry.getValue();
                 if (prepare.isPresent()) {
                     checks.prepare(pkg, prepare.get());
                 }
-                if (BooleanUtils.negate(checks.test(pkg, changed.get(pkg)))) {
+                if (BooleanUtils.negate(checks.test(pkg, files))) {
                     unfinished++;
                 }
-                checks.lint(pkg, changed.get(pkg));
+                if (CollectionUtils.isNotEmpty(files)) {
+                    checks.lint(pkg, files);
+                }
             }
         }
         /** a package's build may rewrite tracked files, its manifest's exports among them, and the analysis reads the commit's own */
@@ -248,18 +256,36 @@ public final class NodeCommitBuild implements CommitBuild {
         log.warn("the workspace could not be installed (exit %d after %s, see %s), so it is analysed without tests and lint", exit, stopWatch, output);
         return Optional.empty();
     }
-    /** the changed sources still in the work tree, each relative to its package */
-    private Multimap<WorkspacePackage, Path> changedSources() throws IOException {
-        Multimap<WorkspacePackage, Path> toReturn = LinkedHashMultimap.create();
+    /**
+     * The packages whose sources the commit changed, each with those still in the work tree, relative to it. One that
+     * only lost files has none, but it has tests: an import left behind of what was deleted shows in nothing else. A file
+     * that went with a whole package was never a source of the package around it.
+     */
+    @VisibleForTesting
+    public Map<WorkspacePackage, Set<Path>> changedSources() throws IOException {
+        File workTree = args.getGit().getWorkTree();
+        List<File> changed = JGit.changedPaths(args.getGit(), args.getCommitId()).stream().map(path -> new File(workTree, path)).toList();
+        List<Path> removedPackages = changed.stream()
+                .filter(file -> MANIFEST.equals(file.getName()))
+                .filter(not(File::isFile))
+                .map(manifest -> manifest.getParentFile().toPath())
+                .toList();
+
+        Map<WorkspacePackage, Set<Path>> toReturn = Maps.newLinkedHashMap();
         ModuleSet modules = projects();
-        for (String path : JGit.changedPaths(args.getGit(), args.getCommitId())) {
-            File file = new File(args.getGit().getWorkTree(), path);
+        for (File file : changed) {
             boolean read = BooleanUtils.and(new boolean[] {
-                    FilenameUtils.isExtension(path, FileKinds.TYPESCRIPT.getExtensions()),
-                    file.isFile(),
-                    BooleanUtils.negate(args.isExcludedPath(args.getGit().getWorkTree(), file)) });
+                    FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions()),
+                    BooleanUtils.negate(args.isExcludedPath(workTree, file)) });
             if (read) {
-                modules.owner(file).map(WorkspacePackage.class::cast).ifPresent(pkg -> toReturn.put(pkg, pkg.getBaseDirectory().toPath().relativize(file.toPath())));
+                modules.owner(file).map(WorkspacePackage.class::cast)
+                        .filter(pkg -> file.isFile() || removedPackages.stream().filter(file.toPath()::startsWith).noneMatch(removed -> removed.startsWith(pkg.getBaseDirectory().toPath())))
+                        .ifPresent(pkg -> {
+                            Set<Path> files = toReturn.computeIfAbsent(pkg, _ -> Sets.newLinkedHashSet());
+                            if (file.isFile()) {
+                                files.add(pkg.getBaseDirectory().toPath().relativize(file.toPath()));
+                            }
+                        });
             }
         }
         return toReturn;

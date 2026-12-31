@@ -90,7 +90,7 @@ public class PortedUnits {
         }
         return Optional.empty();
     }
-    /** the innermost unit, since a function declared inside another is a unit of its own */
+    /** the shortest unit around the copy: units overlap where one line declares several, and where a language reports one inside another */
     private static Optional<CodeBlockChange> unitAt(LlmScoringRequest request, CloneLocation location) {
         return CollectionUtils.emptyIfNull(request.getCodeBlockChanges()).stream()
                 .filter(unit -> unit.getFile().equals(location.getFile()))

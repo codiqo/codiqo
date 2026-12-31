@@ -64,15 +64,45 @@ module.exports = function (ts) {
     if (ts.isTaggedTemplateExpression(node)) return calleeText(node.tag);
     return 'call';
   }
-  function memberName(name) {
-    if (!name) return undefined;
+  /**
+   * The node the compiler finds a unit's uses from. A declaration can start with something else: Card.preload = ... with
+   * Card, whose uses are not preload's, ['save'](), private constructor() and export default () => ... with a token that
+   * nothing refers to. module.exports is listed by its first word. What is assigned to Card[key] has no name to find.
+   */
+  function nameWithin(node) {
+    if (ts.isBinaryExpression(node)) return nameWithin(node.left);
+    if (isModuleExports(node)) return node.expression;
+    if (ts.isPropertyAccessExpression(node)) return node.name;
+    if (ts.isElementAccessExpression(node)) return ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression : undefined;
+    if (ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)) return node.expression;
+    if (ts.isConstructorDeclaration(node)) return node.getChildren().find(({ kind }) => kind === K.ConstructorKeyword);
+    if (ts.isExportAssignment(node) || ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
+      return (node.modifiers ?? node.getChildren()).find(({ kind }) => kind === K.DefaultKeyword) ?? node.getFirstToken();
+    }
+    return node;
+  }
+  const isModuleExports = (node) => ts.isPropertyAccessExpression(node) && node.expression.getText() === 'module' && node.name.text === 'exports';
+  /**
+   * The tokens the compiler lists a unit's uses by, given the one that names it. A function that is all a module exports,
+   * as in module.exports = function save() { ... }, has two: a require used where it stands, as in require('./save')(),
+   * is listed by module.exports, and the uses of what a require or an import is bound to by the function's own name.
+   */
+  function listedBy(name) {
+    const { parent } = name;
+    let whole;
+    if (ts.isExportAssignment(parent) && parent.isExportEquals) whole = unwrap(parent.expression);
+    if (isModuleExports(parent)) whole = unwrap(parent.parent.right);
+    return whole && isFunction(whole) && whole.name ? [name, whole.name] : [name];
+  }
+  function memberName(member) {
+    const name = nameWithin(member.name);
     if (ts.isComputedPropertyName(name)) return `[${name.expression.getText()}]`;
     return ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : name.getText();
   }
 
   function collect(sf) {
     const found = [];
-    const add = (kind, name, container, range, fn, body, nameNode) => found.push({ kind, name, container, range, fn, body: body ?? range, nameNode });
+    const add = (kind, name, container, range, fn, body, nameNode) => found.push({ kind, name, container, range, fn, body: body ?? range, nameNode: nameNode && nameWithin(nameNode) });
 
     function classMembers(node, name, container) {
       const inner = [...container, name];
@@ -81,20 +111,20 @@ module.exports = function (ts) {
           add('CONSTRUCTOR', 'constructor', inner, member, member, member.body, member);
         } else if ((ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body) {
           const accessor = ts.isGetAccessor(member) ? 'get ' : ts.isSetAccessor(member) ? 'set ' : '';
-          add('METHOD', accessor + memberName(member.name), inner, member, member, member.body, member.name);
+          add('METHOD', accessor + memberName(member), inner, member, member, member.body, member.name);
         } else if (ts.isClassStaticBlockDeclaration(member)) {
           add('METHOD', 'static', inner, member, undefined, member.body);
         } else if (ts.isPropertyDeclaration(member) && member.initializer) {
-          value(member.initializer, memberName(member.name), inner, member, member.name, 'METHOD');
+          value(member.initializer, memberName(member), inner, member, member.name, 'METHOD');
         }
       }
     }
     function objectMembers(node, container) {
       for (const member of node.properties) {
         if ((ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body) {
-          add('METHOD', memberName(member.name), container, member, member, member.body, member.name);
+          add('METHOD', memberName(member), container, member, member, member.body, member.name);
         } else if (ts.isPropertyAssignment(member)) {
-          value(member.initializer, memberName(member.name), container, member, member.name, 'METHOD');
+          value(member.initializer, memberName(member), container, member, member.name, 'METHOD');
         }
       }
     }
@@ -133,8 +163,10 @@ module.exports = function (ts) {
         }
       } else if (ts.isExportAssignment(node)) {
         value(node.expression, 'default', container, node, node, 'FUNCTION');
-      } else if (ts.isModuleDeclaration(node) && node.body && ts.isModuleBlock(node.body)) {
-        node.body.statements.forEach((inner) => statement(inner, [...container, node.name.text]));
+      } else if (ts.isModuleDeclaration(node) && node.body) {
+        /** the body of namespace A.B { ... } is another declaration, of B inside A */
+        const inside = ts.isModuleBlock(node.body) ? node.body.statements : [node.body];
+        inside.forEach((inner) => statement(inner, [...container, node.name.text]));
       } else if (ts.isExpressionStatement(node)) {
         call(node, container);
       } else if (ts.isBlock(node) || LOOPS.has(node.kind) || ts.isIfStatement(node)) {
@@ -271,14 +303,17 @@ module.exports = function (ts) {
   function startsCondition(node) {
     return isLogical(node) && node.parent.operatorToken?.kind !== node.operatorToken.kind && !isJsx(node.right);
   }
-  /** the acyclic paths through a statement, as PMD counts them: sequences multiply, branches add */
+  /**
+   * The acyclic paths through a statement: what runs one after the other multiplies, what excludes each other adds. The
+   * count PMD makes for Java also ends a path at a return, so a run of early returns has fewer paths there than here.
+   */
   function npath(node) {
     if (ts.isBlock(node) || ts.isCaseOrDefaultClause(node)) return node.statements.reduce((paths, inner) => Math.min(paths * npath(inner), NPATH_CAP), 1);
     if (ts.isIfStatement(node)) return npath(node.thenStatement) + (node.elseStatement ? npath(node.elseStatement) : 1) + conditions(node.expression);
     if (LOOPS.has(node.kind)) return npath(node.statement) + 1 + conditions(node.expression);
     if (ts.isLabeledStatement(node)) return npath(node.statement);
     if (ts.isSwitchStatement(node)) return Math.max(1, node.caseBlock.clauses.reduce((paths, clause) => paths + npath(clause), 0));
-    if (ts.isTryStatement(node)) return npath(node.tryBlock) + (node.catchClause ? npath(node.catchClause.block) : 0) + (node.finallyBlock ? npath(node.finallyBlock) - 1 : 0);
+    if (ts.isTryStatement(node)) return (npath(node.tryBlock) + (node.catchClause ? npath(node.catchClause.block) : 0)) * (node.finallyBlock ? npath(node.finallyBlock) : 1);
     return 1 + conditions(node);
   }
   function conditions(node) {
@@ -375,10 +410,13 @@ module.exports = function (ts) {
     }
     return out;
   }
-  /** the innermost node below the given one whose text covers the position, or the given one */
+  /**
+   * The innermost node below the given one whose text covers the position, or the given one. A name in a JSDoc is one as
+   * well: JavaScript declares its types there, as in @property {() => void} save.
+   */
   function nodeAt(sf, position, node = sf) {
-    const child = node.getChildren(sf).find((inner) => inner.getStart(sf) <= position && position < inner.end);
+    const child = node.getChildren(sf).find((inner) => inner.getStart(sf, true) <= position && position < inner.end);
     return child ? nodeAt(sf, position, child) : node;
   }
-  return { source, read, tokens, collect, nodeAt };
+  return { source, read, tokens, collect, nodeAt, nameWithin, listedBy, isFunction };
 };

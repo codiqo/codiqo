@@ -17,7 +17,11 @@ import lombok.experimental.UtilityClass;
 public class Command {
     public static final int TIMED_OUT = -1;
 
-    /** the exit code, or {@link #TIMED_OUT} once the process and everything it started were stopped at the timeout */
+    /**
+     * The exit code, or {@link #TIMED_OUT} once the process and everything below it were stopped at the timeout. A
+     * process whose parent has already ended, as one a script left in the background, is no longer below it and keeps
+     * running.
+     */
     public int run(File directory, Map<String, String> environment, Duration timeout, File output, List<String> command) throws IOException {
         FileUtils.forceMkdirParent(output);
         ProcessBuilder builder = new ProcessBuilder(command).directory(directory).redirectErrorStream(true).redirectOutput(output);

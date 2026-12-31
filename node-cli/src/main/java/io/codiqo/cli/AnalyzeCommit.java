@@ -65,13 +65,15 @@ public final class AnalyzeCommit {
         args.setOutputDirectory(FileUtils.getFile(arguments[2]).getAbsoluteFile());
         args.setExcludePaths(StringUtils.isEmpty(args.getExcludePaths()) ? INSTALLED : INSTALLED + "," + args.getExcludePaths());
 
-        try (Repository git = JGit.openRepository(FileUtils.getFile(arguments[0])); Fetch fetch = new Fetch(args)) {
+        /** the clone is made from another directory, where a relative path leads elsewhere */
+        File repository = FileUtils.getFile(arguments[0]).getAbsoluteFile();
+        try (Repository git = JGit.openRepository(repository); Fetch fetch = new Fetch(args)) {
             args.setGit(git);
             args.setCommitId(JGit.resolveCommit(git, arguments[1]));
             args.setRemoteUrls(JGit.detectRemoteUrls(git));
 
             DryRunServer server = new DryRunServer(logFactory.getLogger(DryRunServer.class));
-            String name = git.getWorkTree().getName();
+            String name = repository.toPath().normalize().getFileName().toString();
             CommitRun commit = new CommitRun(
                     args,
                     server,

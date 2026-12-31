@@ -58,9 +58,13 @@ class ToolPinsTest {
     @Test
     void misePinsThePackageManagerWhenTheManifestDoesNot() throws IOException {
         write("package.json", "{}");
+        write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
         write("mise.toml", "[tools]\nnode = \"22.19.0\"\n\"npm:pnpm\" = \"10.2.1\"\n");
 
         assertEquals(new Pin("pnpm", "10.2.1", "mise.toml"), ToolPins.read(root.toFile()).getPackageManager());
+
+        write("mise.toml", "[tools]\npnpm = \"latest\"\n");
+        assertEquals(new Pin("pnpm", ">=9", "pnpm-lock.yaml"), ToolPins.read(root.toFile()).getPackageManager(), "latest is no version, and only the lockfile says which one reads it");
     }
     /** a frozen install refuses a lockfile of another major, so the lockfile's version says which pnpm wrote it */
     @Test
@@ -71,7 +75,23 @@ class ToolPinsTest {
         ToolPins pins = ToolPins.read(root.toFile());
 
         assertEquals(Optional.of(new Pin("node", "^16.13", "package.json engines")), pins.getNode());
-        assertEquals(new Pin("pnpm", "^7", "pnpm-lock.yaml"), pins.getPackageManager());
+        assertEquals(new Pin("pnpm", "<8", "pnpm-lock.yaml"), pins.getPackageManager());
+    }
+    @Test
+    void aManagerTheManifestPinsIsNotGuessedFromTheLockfile() throws IOException {
+        write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+        write("package.json", "{\"volta\": {\"node\": \"20.11.1\", \"pnpm\": \"9.3.0\"}}");
+        assertEquals(new Pin("pnpm", "9.3.0", "package.json volta"), ToolPins.read(root.toFile()).getPackageManager());
+
+        write("package.json", """
+                {"devEngines": {
+                  "runtime": [{"name": "bun", "version": "^1.1"}, {"name": "node", "version": "^22"}],
+                  "packageManager": {"name": "pnpm", "version": "^10.2"}
+                }}
+                """);
+        ToolPins pins = ToolPins.read(root.toFile());
+        assertEquals(new Pin("pnpm", "^10.2", "package.json devEngines"), pins.getPackageManager());
+        assertEquals(Optional.of(new Pin("node", "^22", "package.json devEngines")), pins.getNode());
     }
     @Test
     void aProjectThatPinsNothingUsesTheNpmOfItsNode() throws IOException {

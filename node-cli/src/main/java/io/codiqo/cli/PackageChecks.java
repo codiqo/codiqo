@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -70,10 +71,12 @@ public class PackageChecks {
         }
     }
     /**
-     * The package's unit tests with coverage of the changed files.
+     * The package's unit tests with coverage of the changed files. Its script only tells which runner they need: the
+     * options it passes, and a runner it reaches through another script, are not followed.
      *
-     * @return false when the time ran out before the tests and their coverage were reported in full. A runner writes both
-     *         once every test ended, and one that then never exits has still run them all.
+     * @param changed relative to the package, empty when the commit only deleted files there, which leaves none to cover
+     * @return false when the time ran out before the tests, and the coverage asked for, were reported in full. A runner
+     *         writes both once every test ended, and one that then never exits has still run them all.
      */
     public boolean test(WorkspacePackage pkg, Collection<Path> changed) throws IOException {
         String script = pkg.getManifest().at("/scripts/test").asString(StringUtils.EMPTY);
@@ -102,17 +105,19 @@ public class PackageChecks {
             changed.forEach(file -> withCoverage.add("--collectCoverageFrom=" + literally(file)));
         }
 
-        int exit = run(pkg, "test", Lists.newArrayList(Iterables.concat(command, withCoverage)));
+        boolean covering = CollectionUtils.isNotEmpty(changed);
+        int exit = run(pkg, "test", covering ? Lists.newArrayList(Iterables.concat(command, withCoverage)) : command);
         /** Vitest runs no test at all when the project has not installed a coverage provider, which its own script never asks for */
-        if (BooleanUtils.and(new boolean[] { BooleanUtils.negate(results.isFile()), exit != Command.TIMED_OUT })) {
+        if (BooleanUtils.and(new boolean[] { covering, BooleanUtils.negate(results.isFile()), exit != Command.TIMED_OUT })) {
             log.warn("tests of %s exited with %d and reported nothing with coverage on, so they run without it", pkg.getId(), exit);
+            covering = false;
             exit = run(pkg, "test-without-coverage", command);
         }
         deleteIfCutOff(results);
         pkg.coverage().ifPresent(this::deleteIfCutOff);
         log.info("tests of %s exited with %d%s", pkg.getId(), exit, results.isFile() ? StringUtils.EMPTY : " and reported nothing, see " + pkg.getReports());
-        boolean reported = BooleanUtils.and(new boolean[] { results.isFile(), pkg.coverage().isPresent() });
-        return BooleanUtils.or(new boolean[] { exit != Command.TIMED_OUT, reported });
+        boolean coverageReported = BooleanUtils.or(new boolean[] { BooleanUtils.negate(covering), pkg.coverage().isPresent() });
+        return BooleanUtils.or(new boolean[] { exit != Command.TIMED_OUT, BooleanUtils.and(new boolean[] { results.isFile(), coverageReported }) });
     }
     public void lint(WorkspacePackage pkg, Collection<Path> changed) throws IOException {
         Optional<String> eslint = binary(pkg, "eslint");

@@ -18,6 +18,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -629,20 +630,19 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 continue;
             }
 
+            boolean scoredByLines = isScoredByLines(file, lines);
             /** files without code units (config, resources) always count their lines */
             if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
                 linesAdded += lines.getEffectiveAdded().size();
                 linesDeleted += lines.getEffectiveDeleted().size();
 
-                /** line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files */
-                boolean lineCountScored = LanguageCapabilities.isLineCountScored(file);
-                if (lineCountScored) {
+                if (scoredByLines) {
                     filesWithChanges++;
                 }
                 if (isTest) {
                     testLinesAdded += lines.getEffectiveAdded().size();
                     testLinesDeleted += lines.getEffectiveDeleted().size();
-                    if (lineCountScored) {
+                    if (scoredByLines) {
                         testFilesWithChanges++;
                     }
                 }
@@ -677,7 +677,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 extractPackageName(codeUnit).ifPresent(packagesAffected::add);
             }
 
-            if (BooleanUtils.or(new boolean[] { fileHasCodeBlockChange, fileHasClassChange })) {
+            if (BooleanUtils.or(new boolean[] { fileHasCodeBlockChange, fileHasClassChange, scoredByLines })) {
                 linesAdded += lines.getEffectiveAdded().size();
                 linesDeleted += lines.getEffectiveDeleted().size();
                 filesWithChanges++;
@@ -746,6 +746,16 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             diffLinesByPath.put(path, lines);
         }
         return new FileContext(testFiles, diffLinesByFile, diffLinesByPath, blockRangesByFile);
+    }
+    /**
+     * Whether VolumeScoreCalculator prices the file by its lines, so that it contributes scored effort without a code unit
+     * and counts as a changed file: a build descriptor (pom.xml, proto), or code written outside every unit of its file.
+     */
+    private static boolean isScoredByLines(FileChangeModel file, DiffLines lines) {
+        boolean codeOutsideUnits = FileKinds.of(resolveEffectivePath(file)).filter(FileKind::isCodeOutsideUnits).isPresent();
+        return BooleanUtils.or(new boolean[] {
+                LanguageCapabilities.isLineCountScored(file),
+                BooleanUtils.and(new boolean[] { codeOutsideUnits, MapUtils.isNotEmpty(lines.getEffectiveAdded()) }) });
     }
     /**
      * DELETE units are located in the previous content and carry no metrics, so scoring skips them: a method removed

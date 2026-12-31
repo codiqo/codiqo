@@ -3,12 +3,14 @@ package io.codiqo.core.typescript;
 import java.io.File;
 import java.util.Map;
 
-import org.apache.commons.lang3.mutable.MutableInt;
 import org.eclipse.collections.api.map.primitive.IntObjectMap;
 import org.eclipse.collections.api.map.primitive.MutableIntObjectMap;
 import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
 
+import com.google.common.collect.HashMultiset;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
+import com.google.common.collect.Multiset;
 
 import io.codiqo.api.coverage.LineCoverage;
 import io.codiqo.api.coverage.LineCoverage.Status;
@@ -17,8 +19,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Istanbul's {@code coverage-final.json}, which Vitest and Jest both write. A line has the hits of the statement that
- * starts on it, as Istanbul's own line figures do, and the branches whose choices start on it.
+ * Istanbul's {@code coverage-final.json}, which Vitest and Jest both write. As in Istanbul's own line figures, a line
+ * has the hits of the statement that starts on it. A branch belongs to the line it starts on, with all its choices,
+ * those written further down included. Where no statement starts, as with a condition inside a component's markup, the
+ * line is {@link Status#EMPTY}, which counts as no line, and still has its branches.
  */
 @UtilityClass
 public class IstanbulCoverage {
@@ -36,27 +40,26 @@ public class IstanbulCoverage {
             hits.merge(startLine(statement.getValue()), file.get("s").get(statement.getKey()).asInt(), Math::max);
         }
 
-        Map<Integer, MutableInt> covered = Maps.newHashMap();
-        Map<Integer, MutableInt> missed = Maps.newHashMap();
+        Multiset<Integer> covered = HashMultiset.create();
+        Multiset<Integer> missed = HashMultiset.create();
         for (Map.Entry<String, JsonNode> branch : file.get("branchMap").properties()) {
             JsonNode taken = file.get("b").get(branch.getKey());
             /** an if without an else has a second choice with no location, which is counted on the if's own line */
             int line = startLine(branch.getValue().get("loc"));
             for (JsonNode times : taken) {
-                (times.asInt() > 0 ? covered : missed).computeIfAbsent(line, _ -> new MutableInt()).increment();
+                (times.asInt() > 0 ? covered : missed).add(line);
             }
         }
 
         MutableIntObjectMap<LineCoverage> toReturn = new IntObjectHashMap<>();
-        hits.forEach((line, count) -> {
-            int coveredBranches = covered.getOrDefault(line, new MutableInt()).intValue();
-            int missedBranches = missed.getOrDefault(line, new MutableInt()).intValue();
-            Status status = Status.MISSED;
+        for (int line : Iterables.concat(hits.keySet(), covered.elementSet(), missed.elementSet())) {
+            int count = hits.getOrDefault(line, 0);
+            Status status = hits.containsKey(line) ? Status.MISSED : Status.EMPTY;
             if (count > 0) {
-                status = missedBranches > 0 ? Status.PARTIAL : Status.COVERED;
+                status = missed.contains(line) ? Status.PARTIAL : Status.COVERED;
             }
-            toReturn.put(line, new LineCoverage(status, count, coveredBranches, missedBranches));
-        });
+            toReturn.put(line, new LineCoverage(status, count, covered.count(line), missed.count(line)));
+        }
         return toReturn;
     }
     private int startLine(JsonNode location) {
