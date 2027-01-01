@@ -35,4 +35,23 @@ class ChangedLineCpdTest {
         assertEquals(2, report.getModifiedLines());
         assertEquals(1, report.getModifiedDuplicatedLines());
     }
+    /**
+     * Both lines the author wrote are copies. Taken over the six lines of the generated file as well, the share would
+     * say that a quarter of the change is copied.
+     */
+    @Test
+    void aGeneratedFileIsLeftOutOfTheShares() {
+        AnalysisSubmissionModel submission = new AnalysisSubmissionModel()
+                .files(List.of(new FileChangeModel().path("price.ts"), new FileChangeModel().path("client.ts").isGenerated(true)));
+        DuplicationReportModel report = new DuplicationReportModel();
+
+        DuplicationReportPopulator.populateChangedLineCpd(
+                SubmissionContext.builder().submissionModel(submission).build(),
+                report,
+                Map.of("price.ts", Set.of(1, 2)),
+                Map.of("price.ts", new ChangedLines(Set.of(1, 2), Set.of()), "client.ts", new ChangedLines(Set.of(1, 2, 3, 4, 5, 6), Set.of())));
+
+        assertEquals(100.0, report.getChangedLineCpdPercent(), 0.001);
+        assertEquals(2, report.getAddedLines());
+    }
 }

@@ -3,20 +3,36 @@ package io.codiqo.submit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.io.File;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
+import org.apache.commons.lang3.StringUtils;
+import org.eclipse.jgit.diff.DiffEntry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import com.google.common.base.Joiner;
+
+import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.code.CompilerFinding;
 import io.codiqo.api.code.UnitKind;
+import io.codiqo.api.coverage.LineCoverage;
+import io.codiqo.api.diff.CommitAnalysis;
+import io.codiqo.api.diff.FileAnalysis;
+import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.CodeUnitModel;
 import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.SymbolKindModel;
+import io.codiqo.core.diff.GitFileAnalysis;
 
 class FileAnalysisPopulatorTest {
     /** lines 3 and 4 of the new file are added, line 6 is context */
@@ -72,6 +88,40 @@ class FileAnalysisPopulatorTest {
         assertEquals(DiagnosticModel.SeverityEnum.WARNING, diagnostic.getSeverity());
         assertEquals("core/Service.java", diagnostic.getFilePath());
         assertEquals("flagged", diagnostic.getMessage());
+    }
+    /**
+     * The tests run the one line the author wrote. The generated file beside it, which no test runs, is not the author's
+     * work: counted, it would turn the bonus for a tested change into a penalty.
+     */
+    @Test
+    void aGeneratedFileIsLeftOutOfTheCoverageOfChangedLines() {
+        ProjectSpec module = mock(ProjectSpec.class);
+        when(module.getId()).thenReturn("shop");
+        when(module.coverageTool()).thenReturn("istanbul");
+        List<FileAnalysis> files = List.of(
+                newFile(module, "src/price.ts", LineCoverage.Status.COVERED, "export const price = net * tax"),
+                newFile(module, "src/client.ts", LineCoverage.Status.MISSED, "// @generated", "export const client = create()"));
+        CommitAnalysis commit = mock(CommitAnalysis.class);
+        when(commit.iterator()).thenReturn(files.iterator());
+        SubmissionContext ctx = SubmissionContext.builder().analysis(commit).workTree(Path.of(".")).submissionModel(new AnalysisSubmissionModel()).build();
+
+        new FileAnalysisPopulator().accept(ctx);
+
+        assertEquals(1, ctx.trackerFor("shop").changedCoveredLines().intValue());
+        assertEquals(1, ctx.trackerFor("shop").changedExecutableLines().intValue());
+    }
+    /** a new file, with what the tests did with its last line */
+    private static FileAnalysis newFile(ProjectSpec module, String path, LineCoverage.Status status, String... lines) {
+        GitFileAnalysis toReturn = new GitFileAnalysis();
+        toReturn.setFile(new File(path));
+        toReturn.setNewPath(path);
+        toReturn.setChangeType(DiffEntry.ChangeType.ADD);
+        toReturn.setContentAfter(Joiner.on(StringUtils.LF).join(lines));
+        toReturn.setDiffText("--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1," + lines.length + " @@\n"
+                + Arrays.stream(lines).map(line -> "+" + line).collect(Collectors.joining(StringUtils.LF)));
+        toReturn.accept(module);
+        toReturn.lineCoverage(lines.length, new LineCoverage(status, 1, 0, 0));
+        return toReturn;
     }
     private static CodeUnitModel unit(CodeUnitModel.OperationEnum operation, int start, int end) {
         return new CodeUnitModel().operation(operation).location(new LocationModel().startLine(start).endLine(end));

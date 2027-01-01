@@ -90,7 +90,14 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
 
             if (fileAnalysis.getLineCoverage().notEmpty()) {
                 fileChangeModel.setCoverage(buildCoverageModel(fileAnalysis.getLineCoverage(), coverageTool(fileAnalysis)));
-                populateChangedLineCoverage(ctx, fileChangeModel, fileAnalysis);
+                /**
+                 * The covered share of the changed lines moves the score of the whole commit, and the scorer, which drops
+                 * a generated file, only gets the finished share. Counted here, the lines of a generated client that no
+                 * test runs would turn the bonus of an author who tested their own change into a penalty.
+                 */
+                if (BooleanUtils.negate(fileAnalysis.isGenerated())) {
+                    populateChangedLineCoverage(ctx, fileChangeModel, fileAnalysis);
+                }
             }
 
             ctx.getSubmissionModel().getFiles().add(fileChangeModel);
