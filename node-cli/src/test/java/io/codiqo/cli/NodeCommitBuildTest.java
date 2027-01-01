@@ -150,12 +150,13 @@ class NodeCommitBuildTest {
     }
     /** shown as finished, it would hide from whoever follows the run why the commit has neither tests nor lint */
     @Test
-    void anInstallThatFailedIsAFailedStage(@TempDir File directory) throws Exception {
+    void anInstallThatFailedIsAFailedStageAndLeavesNoTestRun(@TempDir File directory) throws Exception {
         RunArgs args = new RunArgs();
         args.setBuildProgressFile(new File(directory, "progress.tsv"));
 
-        build(args, directory, Map.of(), "price.ts", "exit 1");
+        BuildVerdict.Passed tested = build(args, directory, Map.of(), "price.ts", "exit 1");
 
+        assertEquals(Optional.empty(), tested.getTestRun());
         List<String> ended = FileUtils.readLines(args.getBuildProgressFile(), StandardCharsets.UTF_8).stream()
                 .map(line -> StringUtils.split(line, ProgressStage.FIELD_SEPARATOR))
                 .filter(fields -> BooleanUtils.negate("STAGE_STARTED".equals(fields[1])))

@@ -220,7 +220,9 @@ public final class NodeCommitBuild implements CommitBuild {
         }
         /** a package's build may rewrite tracked files, its manifest's exports among them, and the analysis reads the commit's own */
         git(args.getGit().getWorkTree(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "HEAD", "--", ".");
-        if (args.isIgnoreCoverage()) {
+        /** without an install no test could run, and a run of no tests would read as if the commit had none */
+        boolean testable = BooleanUtils.or(new boolean[] { installed.isPresent(), installCut });
+        if (BooleanUtils.or(new boolean[] { args.isIgnoreCoverage(), BooleanUtils.negate(testable) })) {
             return BuildVerdict.passed(Optional.of(stopWatch.getDuration()));
         }
 

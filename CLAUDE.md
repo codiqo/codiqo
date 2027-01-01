@@ -1848,8 +1848,10 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   takes their values out of every chat completion, and those of the same files, since reviewers print
   `~/.m2/settings.xml` with its registry passwords. A word in one case (`postgres`) or a path of this machine stays in a
   chat completion, where masking it would falsify the code under review. Not covered: a secret in any other file, a proxy
-  variable's credentials that no other variable holds, a password under eight characters that does not mix both cases and
-  digits, and what an agent's command does with a file it reads.
+  variable's credentials that no other variable holds, a variable only the repository's own `.npmrc` names and whose own
+  name does not say that it holds a secret (the Action takes its name in `redact-env-names`), a token that stands in a URL
+  as the user without a password, a password under eight characters that does not mix both cases and digits, and what an
+  agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),

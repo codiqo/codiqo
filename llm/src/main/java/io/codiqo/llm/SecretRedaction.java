@@ -125,6 +125,7 @@ public class SecretRedaction {
         Stream<Path> named = NPMRC_LOCATION_VARIABLES.stream()
                 .map(process::get)
                 .filter(StringUtils::isNotEmpty)
+                .map(file -> NpmrcSecrets.resolved(file, process))
                 .map(file -> Strings.CS.startsWith(file, IN_HOME) ? home.resolve(Strings.CS.removeStart(file, IN_HOME)) : Path.of(file));
         return Stream.concat(Stream.of(home.resolve(".npmrc")), named).distinct().toList();
     }

@@ -29,8 +29,8 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     private static final Pattern CDATA = Pattern.compile("<!\\[CDATA\\[(.*?)]]>", Pattern.DOTALL);
     /** an element that holds text alone; possessive, since a long text would otherwise overflow the matcher's stack */
     private static final Pattern LEAF = Pattern.compile("<([\\w.:-]+)(?:\\s[^>]*)?>((?:<!\\[CDATA\\[.*?]]>|[^<]++)*+)</\\1\\s*>", Pattern.DOTALL);
-    /** the user and the password a URL carries, both percent-encoded there */
-    public static final Pattern URL_CREDENTIALS = Pattern.compile("://([^\\s/:@<]*):([^\\s/@<]+)@");
+    /** the user and the password a URL carries, both percent-encoded there; of several {@code @} the last one before the path ends a password that is not */
+    public static final Pattern URL_CREDENTIALS = Pattern.compile("://([^\\s/:@<]*):([^\\s/<]+)@");
     private static final Pattern PROPERTY = Pattern.compile("<property>(.*?)</property>", Pattern.DOTALL);
     /** headers whose names do not say secret or token: {@code Authorization}, {@code X-Auth}, {@code X-JFrog-Art-Api} */
     private static final Pattern CREDENTIAL_HEADER = Pattern.compile("(?i).*(?:auth|cookie|api).*");

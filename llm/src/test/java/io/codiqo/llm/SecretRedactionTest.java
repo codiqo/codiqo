@@ -114,14 +114,35 @@ class SecretRedactionTest {
         assertEquals("password ***, Basic ***", modelReads("password p&ss/w0rd-1, Basic " + base64("deployer:p&ss/w0rd-1"), environment));
         assertEquals(Set.of("PROXY_LOGIN", "REGISTRY_PASS", "CODIQO_NPMRC"), SecretRedaction.secretNames(environment));
     }
+    /**
+     * What a person types into the file: a comment that leaves a variable's brace open, a comment behind a token, a key in
+     * quotes, a login that is switched off, a token in the place of a user and its password, and a proxy's password with
+     * the sign that ends it in a URL.
+     */
+    @Test
+    void aModelRequestLosesTheLoginsOfAnNpmConfigurationWrittenByHand(@TempDir Path home) throws Exception {
+        Files.writeString(home.resolve(".npmrc"), "; the job sets ${NPM_TOKEN\n//a.example.com/:_authToken=token-first;of the robot\n\"//b.example.com/:_authToken\" = token-second\n"
+                + "; //c.example.com/:_authToken=token-third\n//d.example.com/:_auth=" + base64("token-fourth") + "\nhttps-proxy=http://builder:pr@xy-w0rd@proxy.example.com:3128\ncache=${HOME}/.npm\n");
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("PATH", "/usr/bin"), home);
+
+        assertEquals("***;of the robot, ***, ***, ***, ***", modelReads("token-first;of the robot, token-second, token-third, token-fourth, pr@xy-w0rd", environment));
+    }
+    /** pnpm takes the text behind the name when the variable has no value, and the file shows it either way */
+    @Test
+    void theDefaultBehindAVariableOfTheNpmConfigurationIsALoginToo(@TempDir Path home) throws Exception {
+        Files.writeString(home.resolve(".npmrc"), "//a.example.com/:_authToken=${ABSENT:-default-first}\n//b.example.com/:_authToken=${PRESENT-default-second}\n");
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("PRESENT", "job-login-value", "PATH", "/usr/bin"), home);
+
+        assertEquals("***, ***, ***", modelReads("default-first, default-second, job-login-value", environment));
+    }
     /** GitHub's setup-node names a file of its own, and a login writes to that one or to the home directory's, whichever its tool knows */
     @ParameterizedTest
-    @CsvSource({ "NPM_CONFIG_USERCONFIG, false", "npm_config_userconfig, false", "NPM_CONFIG_USERCONFIG, true" })
-    void theNpmConfigurationIsTheFileTheEnvironmentNamesAndTheHomeDirectorysOwn(String variable, boolean fromHome, @TempDir Path home) throws Exception {
-        Path named = Files.writeString(home.resolve("ci.npmrc"), "//npm.example.com/:_authToken=npm_0123456789abcdef");
+    @CsvSource({ "NPM_CONFIG_USERCONFIG, ~/ci.npmrc", "NPM_CONFIG_USERCONFIG, ${HOME}/ci.npmrc", "npm_config_userconfig, <home>/ci.npmrc" })
+    void theNpmConfigurationIsTheFileTheEnvironmentNamesAndTheHomeDirectorysOwn(String variable, String named, @TempDir Path home) throws Exception {
+        Files.writeString(home.resolve("ci.npmrc"), "//npm.example.com/:_authToken=npm_0123456789abcdef");
         Files.writeString(home.resolve(".npmrc"), "//old.example.com/:_authToken=npm_fedcba9876543210\n");
 
-        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of(variable, fromHome ? "~/ci.npmrc" : named.toString()), home);
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of(variable, named.replace("<home>", home.toString()), "HOME", home.toString()), home);
 
         assertEquals("tokens *** and ***", modelReads("tokens npm_0123456789abcdef and npm_fedcba9876543210", environment));
     }
@@ -188,12 +209,13 @@ class SecretRedactionTest {
                 <settings><mirrors>
                   <mirror><url>https://mirror-user:url%40pass+1@repo.example.com/maven</url></mirror>
                   <mirror><url>https://bot:50%off@repo.example.com/maven</url></mirror>
+                  <mirror><url>https://bot:raw@sign@repo.example.com/maven</url></mirror>
                   <mirror><url>https://bot:${env.MIRROR_PW}@repo.example.com:8443/maven</url></mirror>
                   <mirror><url>https://repo.example.com:8443/@scope/maven</url></mirror>
                 </mirrors></settings>
                 """, Map.of());
 
-        assertEquals(Set.of("", "url%40pass+1", "url@pass+1", "50%off"), settings.getValues());
+        assertEquals(Set.of("", "url%40pass+1", "url@pass+1", "50%off", "raw@sign"), settings.getValues());
         assertEquals(Set.of("MIRROR_PW"), settings.getVariables());
         assertEquals(Set.of("mirror-user", "bot"), settings.getUsernames());
     }

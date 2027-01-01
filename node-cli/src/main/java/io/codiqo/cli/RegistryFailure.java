@@ -48,8 +48,9 @@ public class RegistryFailure {
     private static final int MAX_LINE_LENGTH = 4_000;
 
     private static final List<String> LOGIN_REFUSED = List.of("401", "403");
-    /** a proxy wants a login, the request took too long, there were too many of them, or the server failed */
-    private static final List<String> OUT_OF_SERVICE = List.of("407", "408", "429", "5??");
+    private static final List<String> ASKED_TOO_OFTEN = List.of("429");
+    /** a proxy wants a login, the request took too long, or the server failed */
+    private static final List<String> OUT_OF_SERVICE = List.of("407", "408", "5??");
 
     /** the registry answered; pnpm 12 draws a branch in front of every cause of a failure, which tells it from what a script prints */
     private static final String ANSWERED = """
@@ -190,6 +191,14 @@ public class RegistryFailure {
         if (isPrinted(withStatus(LOGIN_REFUSED) + NO_LOGIN, lines)) {
             return Optional.of(new IOException("the login to a package registry is missing, has expired or may not read a package:"
                     + " the registry answered 401 or 403, or a variable that an .npmrc names is not set"));
+        }
+        if (isPrinted(withStatus(ASKED_TOO_OFTEN), lines)) {
+            /**
+             * The status in the words of Maven's resolver, which the GitHub Action searches a failed commit's log for: it then
+             * waits and tries the commit once more. Worded otherwise, the commit fails at once, and so do those after it for as
+             * long as the registry limits the runner.
+             */
+            return Optional.of(new DownloadFailedException("a package registry was asked too often, status code: 429"));
         }
         if (isPrinted(withStatus(OUT_OF_SERVICE) + unanswered, lines)) {
             return Optional.of(new DownloadFailedException("a package registry did not serve the install"));

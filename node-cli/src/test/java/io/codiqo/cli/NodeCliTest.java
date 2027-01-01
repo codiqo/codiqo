@@ -130,6 +130,10 @@ class NodeCliTest {
             assertEquals("the step reached its deadline", sent.get("reason").asString());
             assertEquals("tests of the shop\nKilled: 9\n", sent.get("detail").asString(), "a line cut in two may hold half a secret, which nothing recognises");
 
+            Files.writeString(log, StringUtils.repeat('x', 100_000) + " jest price.test.ts\n");
+            run(repository, codiqo, "halt-project", halt.toArray(String[]::new));
+            assertEquals("jest price.test.ts\n", codiqo.sent("POST /api/v1/projects/acme:shop/halt").get("detail").asString(), "one long line, such as a command with hundreds of files, still tells what ran last");
+
             codiqo.refuses("/halt");
             assertThrows(IOException.class, () -> run(repository, codiqo, "halt-project", halt.toArray(String[]::new)), "a halt nobody recorded lets the next run pay for the review again");
         }
@@ -137,6 +141,8 @@ class NodeCliTest {
     @ParameterizedTest
     @CsvSource(nullValues = "none", value = {
             "https://github.com/acme/shop.git, acme:shop, shop",
+            "https://github.com/acme/shop.git/, acme:shop, shop",
+            "ssh://git.example.com/acme/shop/.git, acme:shop, shop",
             "git@github.com:acme/shop.js, acme:shop.js, shop.js",
             "ssh://git@gitlab.example.com:2222/acme/web/shop, acme:web:shop, shop",
             "https://gitlab.example.com/acme.web/shop.git, acme.web:shop, shop",

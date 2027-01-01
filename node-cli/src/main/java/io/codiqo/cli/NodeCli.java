@@ -145,7 +145,8 @@ public class NodeCli {
         String code = name;
         Optional<String> remote = JGit.detectRemoteUrl(git);
         if (remote.isPresent()) {
-            List<String> path = Splitter.on('/').omitEmptyStrings().splitToList(Strings.CS.removeEnd(RepositoryUrls.toUri(remote.get()).getPath(), Constants.DOT_GIT_EXT));
+            String location = StringUtils.stripEnd(RepositoryUrls.toUri(remote.get()).getPath(), "/");
+            List<String> path = Splitter.on('/').omitEmptyStrings().splitToList(Strings.CS.removeEnd(location, Constants.DOT_GIT_EXT));
             name = path.getLast();
             code = Joiner.on(':').join(path);
         }

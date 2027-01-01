@@ -114,7 +114,9 @@ public class ProjectHalts {
     }
     /**
      * The end of a killed run's log, where its last words are: a build log runs to hundreds of megabytes, and no more than
-     * a halt's detail is read. It starts with a whole line, since half a secret is none that the redaction recognises.
+     * a halt's detail is read. It starts with a whole line, since half a secret is none that the redaction recognises. When
+     * the last line alone is longer than that, such as a command that names hundreds of files, it starts with a whole word
+     * of it: the halt would otherwise say nothing of what ran last.
      */
     public String tailOf(File log) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(log, "r")) {
@@ -122,8 +124,12 @@ public class ProjectHalts {
             byte[] tail = new byte[Math.toIntExact(file.length() - start)];
             file.seek(start);
             file.readFully(tail);
-            String toReturn = new String(tail, StandardCharsets.UTF_8);
-            return start > 0 ? StringUtils.substringAfter(toReturn, StringUtils.LF) : toReturn;
+            String text = new String(tail, StandardCharsets.UTF_8);
+            if (start == 0) {
+                return text;
+            }
+            String lines = StringUtils.substringAfter(text, StringUtils.LF);
+            return StringUtils.isBlank(lines) ? StringUtils.substringAfter(text, StringUtils.SPACE) : lines;
         }
     }
     /**
