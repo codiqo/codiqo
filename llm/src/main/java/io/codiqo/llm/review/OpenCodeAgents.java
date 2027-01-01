@@ -2,7 +2,6 @@ package io.codiqo.llm.review;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Objects;
 
 import io.codiqo.api.RunArgs;
@@ -32,7 +31,7 @@ public final class OpenCodeAgents implements ReviewAgents {
         return OpenCodeAnswerServer.calledName(toolName);
     }
     @Override
-    public ReviewSessions start(Path workTree, ReviewEndpoint model, ReviewAnswers answers, List<String> namingRules) throws IOException {
-        return OpenCodeSessions.start(args, endpoint -> OpenCodeReviewConfig.build(args, model, endpoint, conventionGuidance, namingRules, tags, navigation), answers, workTree, log);
+    public ReviewSessions start(Path workTree, ReviewEndpoint model, ReviewAnswers answers, LanguageRules rules) throws IOException {
+        return OpenCodeSessions.start(args, endpoint -> OpenCodeReviewConfig.build(args, model, endpoint, conventionGuidance, rules, tags, navigation), answers, workTree, log);
     }
 }

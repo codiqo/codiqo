@@ -177,7 +177,7 @@ public final class UncommittedRun {
         if (JGit.changedFileNames(args.getGit(), args.getCommitId()).isEmpty()) {
             return Optional.of("the working tree has no uncommitted changes");
         }
-        return CommitExclusions.beforeBuild(args.getGit(), args.getCommitId(), DefaultLanguageProcessors.supportedExtensions()).map(Exclusion::getReason);
+        return CommitExclusions.beforeBuild(args.getGit(), args.getCommitId(), DefaultLanguageProcessors.supportedExtensions(args)).map(Exclusion::getReason);
     }
     /**
      * The server attributes an uncommitted analysis to the developer by the commit's author address, and refuses one it

@@ -95,7 +95,7 @@ class CommitRunTest {
     private final List<String> steps = Lists.newArrayList();
     private final ScriptedBuild build = new ScriptedBuild(steps);
     private final AtomicInteger reviewsStarted = new AtomicInteger();
-    private ScriptedLanguages languages = new ScriptedLanguages(steps, DefaultLanguageProcessors.supportedExtensions());
+    private ScriptedLanguages languages = new ScriptedLanguages(steps, DefaultLanguageProcessors.supportedExtensions(new RunArgs()));
     private Git git;
 
     @BeforeEach

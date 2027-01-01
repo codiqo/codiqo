@@ -28,7 +28,7 @@ import io.codiqo.lang.config.FileKind;
 import io.codiqo.llm.lang.LanguageCapabilities;
 
 public class EffectiveChangePopulator implements SubmissionPopulator {
-    private static final EnumSet<SymbolKindModel> METHOD_OR_CONSTRUCTOR = EnumSet.of(SymbolKindModel.METHOD, SymbolKindModel.CONSTRUCTOR);
+    private static final EnumSet<SymbolKindModel> EXECUTABLE = EnumSet.of(SymbolKindModel.METHOD, SymbolKindModel.CONSTRUCTOR, SymbolKindModel.FUNCTION);
 
     @Override
     public void accept(SubmissionContext ctx) {
@@ -101,7 +101,7 @@ public class EffectiveChangePopulator implements SubmissionPopulator {
             if (BooleanUtils.or(new boolean[] { Boolean.TRUE.equals(codeUnit.getIsTrivial()), codeUnit.getOperation() == OperationEnum.DELETE })) {
                 continue;
             }
-            if (METHOD_OR_CONSTRUCTOR.contains(codeUnit.getKind())) {
+            if (EXECUTABLE.contains(codeUnit.getKind())) {
                 LocationModel location = codeUnit.getLocation();
                 if (Objects.nonNull(location) && Objects.nonNull(location.getStartLine()) && Objects.nonNull(location.getEndLine())) {
                     toReturn.add(new int[] { location.getStartLine(), location.getEndLine() });

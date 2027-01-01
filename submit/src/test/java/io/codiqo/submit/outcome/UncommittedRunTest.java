@@ -208,7 +208,7 @@ class UncommittedRunTest {
 
     /** the scripted language processors, with a download that never reaches the network */
     private final class Languages implements LanguageStarter.Languages {
-        private final LanguageProcessors processors = new ScriptedLanguages(steps, DefaultLanguageProcessors.supportedExtensions());
+        private final LanguageProcessors processors = new ScriptedLanguages(steps, DefaultLanguageProcessors.supportedExtensions(new RunArgs()));
 
         @Override
         public LanguageProcessors processors() {

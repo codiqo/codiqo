@@ -77,6 +77,9 @@ public class DiffClassificationDeriver {
         Set<Integer> movedAdded = Sets.filter(confirmed.addedFor(fc.getPath()), diffLines.getEffectiveAdded()::containsKey);
         Set<Integer> movedDeleted = Sets.filter(confirmed.deletedFor(fc.getPath()), diffLines.getEffectiveDeleted()::containsKey);
         RespacedLines cosmetic = respacedLines(fc.getPath(), diffLines, movedDeleted, movedAdded);
+        if (FileKinds.of(fc.getPath()).filter(FileKind::isFormatterOwned).isPresent()) {
+            addReflowedLines(diffLines, movedDeleted, movedAdded, cosmetic);
+        }
 
         List<LinePair> modifyPairs = Lists.newArrayList();
         List<Integer> pureAdd = Lists.newArrayList();
@@ -144,6 +147,21 @@ public class DiffClassificationDeriver {
             }
         }
         return toReturn;
+    }
+    /** adds the lines of each block whose only change is their layout ({@link ReflowedLines}) to the cosmetic ones */
+    private static void addReflowedLines(DiffLines diffLines, Set<Integer> movedDeleted, Set<Integer> movedAdded, RespacedLines cosmetic) {
+        for (ChangeBlock block : diffLines.getBlocks()) {
+            List<Integer> deleted = block.getDeletedLines().stream().filter(not(movedDeleted::contains)).toList();
+            List<Integer> added = block.getAddedLines().stream().filter(not(movedAdded::contains)).toList();
+            /** a block that only adds or only deletes has nothing to compare, so its lines are not read */
+            if (BooleanUtils.and(new boolean[] { CollectionUtils.isNotEmpty(deleted), CollectionUtils.isNotEmpty(added) })) {
+                ReflowedLines reflowed = ReflowedLines.of(
+                        deleted.stream().map(diffLines.getEffectiveDeleted()::get).toList(),
+                        added.stream().map(diffLines.getEffectiveAdded()::get).toList());
+                reflowed.getDeleted().forEach(index -> cosmetic.getDeleted().add(deleted.get(index)));
+                reflowed.getAdded().forEach(index -> cosmetic.getAdded().add(added.get(index)));
+            }
+        }
     }
     /**
      * The indexes of the deleted and added lines that read the same, paired by their longest common subsequence, or, above

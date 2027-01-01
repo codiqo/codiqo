@@ -2,7 +2,6 @@ package io.codiqo.llm.review;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.List;
 
 /**
  * Starts the agents of one local review: OpenCode in a build ({@link OpenCodeAgents}), scripted ones in a test that runs
@@ -21,7 +20,7 @@ public interface ReviewAgents {
      * @param model where the agents call the model: the review's relay, which counts what the provider failed
      * @param answers takes every call the agents make to the review's tools ({@link ReviewAnswers#call}), each answer
      *            through its {@link AnswerTool}
-     * @param namingRules how a reviewer writes a unit's signature, one rule per language the commit changes
+     * @param rules what the languages the commit changes add to the agents' prompts
      */
-    ReviewSessions start(Path workTree, ReviewEndpoint model, ReviewAnswers answers, List<String> namingRules) throws IOException;
+    ReviewSessions start(Path workTree, ReviewEndpoint model, ReviewAnswers answers, LanguageRules rules) throws IOException;
 }

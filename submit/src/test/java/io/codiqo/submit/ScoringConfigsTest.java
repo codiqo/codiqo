@@ -44,7 +44,8 @@ class ScoringConfigsTest {
             "configFileScoreMultiplier", "categoryMechanicalCoeff", "categoryRoutineCoeff", "categorySubstantiveCoeff",
             "categoryIntricateCoeff", "movedRunMaxGap", "qualityFactorWellCovered", "qualityFactorLowCoverage",
             "qualityFactorPoorCoverage", "qualityFactorTerribleCoverage", "qualityFactorUncovered", "qualityFactorUnmeasured",
-            "qualityFactorBlockingBug", "qualityFactorWithBugsMax", "architectureBonusImpactDiscount");
+            "qualityFactorBlockingBug", "qualityFactorWithBugsMax", "architectureBonusImpactDiscount", "linesOutsideUnitsMax",
+            "copiedUnitWeight");
     /**
      * Read on both sides, each from its own value: the client excludes a reverted original by the run's setting, and
      * the server keeps such an exclusion on a re-submission by its own (an organization's override, else its default),

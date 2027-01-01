@@ -584,6 +584,47 @@ class SubmissionToRequestMapperTest {
         assertEquals(1, request.getFileChanges().size(), "untracked .sql file must be excluded from the LLM request");
         assertEquals("Foo.java", request.getFileChanges().iterator().next().getPath(), "the tracked java file must remain");
     }
+    /** a script in a repository whose run reads no scripts, whether the commit changed sources, only its build file, or broke its build */
+    @Test
+    void aFileOfALanguageTheRunDidNotReadIsNotScored() {
+        FileChangeModel script = new FileChangeModel().path("src/main/resources/static/app.js").changeType(FileChangeModel.ChangeTypeEnum.ADD).diff("+export const get = () => 1\n");
+
+        AnalysisSubmissionModel withSources = baseSubmission();
+        withSources.getFiles().add(script);
+        assertEquals(List.of("Foo.java"), scoredPaths(withSources));
+
+        AnalysisSubmissionModel withBuildFile = baseSubmission();
+        withBuildFile.setFiles(Lists.newArrayList(new FileChangeModel().path("pom.xml").changeType(FileChangeModel.ChangeTypeEnum.MODIFY).diff("+<a/>\n"), script));
+        assertEquals(List.of("pom.xml"), scoredPaths(withBuildFile));
+
+        AnalysisSubmissionModel broken = diffOnlySubmission();
+        broken.getFiles().iterator().next().setLanguage(null);
+        broken.getFiles().add(script);
+        assertEquals(List.of("Foo.java"), scoredPaths(broken));
+
+        AnalysisSubmissionModel frontend = diffOnlySubmission();
+        frontend.getFiles().iterator().next().setLanguage(null);
+        frontend.getFiles().add(new FileChangeModel().path("src/App.ts").language(FileChangeModel.LanguageEnum.TYPESCRIPT).changeType(FileChangeModel.ChangeTypeEnum.ADD).diff("+export const get = () => 1\n"));
+        assertEquals(List.of("src/App.ts"), scoredPaths(frontend));
+    }
+    /** VolumeScoreCalculator prices such a file by its lines, so it is one of the files the commit had to coordinate */
+    @Test
+    void aFileChangedOnlyOutsideItsUnitsIsAChangedFile() {
+        AnalysisSubmissionModel submission = baseSubmission();
+        submission.setFiles(Lists.newArrayList(
+                script("limits.ts", "@@ -1 +1 @@\n-export const LIMIT = 3\n+export const LIMIT = 4\n"),
+                script("trivial.ts", "@@ -1 +1 @@\n-export const RATE = 1\n+export const RATE = 2\n").codeUnits(List.of(modifyMethod("rate", "rate", 3, 3).isTrivial(true))),
+                script("types.ts", "@@ -1 +0,0 @@\n-export type Old = string\n")));
+
+        assertEquals(2, mapper.apply(submission).getChangeSummary().getTotalFilesChanged(), "a file that only lost lines wrote no value");
+    }
+    @Test
+    void aGeneratedFileIsNotScored() {
+        AnalysisSubmissionModel submission = baseSubmission();
+        submission.getFiles().add(new FileChangeModel().path("api/client.ts").changeType(FileChangeModel.ChangeTypeEnum.ADD).language(FileChangeModel.LanguageEnum.TYPESCRIPT).isGenerated(true).diff("+export const get = () => 1\n"));
+
+        assertEquals(List.of("Foo.java"), scoredPaths(submission));
+    }
 
     @Test
     void enclosingBlockWhoseOnlyChangesBelongToNestedBlockIsDropped() {
@@ -777,6 +818,9 @@ class SubmissionToRequestMapperTest {
 
         assertEquals(without.getChangeSummary(), mapper.apply(submission).getChangeSummary());
     }
+    private List<String> scoredPaths(AnalysisSubmissionModel submission) {
+        return mapper.apply(submission).getFileChanges().stream().map(LlmScoringRequest.FileChange::getPath).toList();
+    }
     private static AnalysisSubmissionModel modifiedMethodSubmission() {
         AnalysisSubmissionModel toReturn = baseSubmission();
         toReturn.getFiles().get(0).setCodeUnits(Lists.newArrayList(List.of(modifyMethod("doWork", "com.example.Foo.doWork()", 1, 6))));
@@ -852,6 +896,10 @@ class SubmissionToRequestMapperTest {
         return submission;
     }
 
+    private static FileChangeModel script(String path, String hunk) {
+        return new FileChangeModel().path(path).changeType(FileChangeModel.ChangeTypeEnum.MODIFY).language(FileChangeModel.LanguageEnum.TYPESCRIPT)
+                .diff("--- a/" + path + "\n+++ b/" + path + "\n" + hunk);
+    }
     private static CodeUnitModel modifyMethod(String name, String signature, int startLine, int endLine) {
         CodeUnitModel toReturn = new CodeUnitModel();
         toReturn.setName(name);

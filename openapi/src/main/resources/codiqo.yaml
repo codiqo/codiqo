@@ -2698,6 +2698,9 @@ components:
         isTest:
           type: boolean
           default: false
+        isGenerated:
+          type: boolean
+          description: Whether a tool wrote the file, by its own header. A generated file is not scored. Absent when it was not.
         module:
           type: string
         diff:

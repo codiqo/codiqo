@@ -57,6 +57,25 @@ class DiffClassificationDeriverTest {
             "+b();",
             " context2");
 
+    /** only a kind whose layout a formatter owns: in Java the wrapped lines are priced as they always were */
+    @Test
+    void aWrappedStatementIsCosmeticOnlyWhereAFormatterOwnsTheLayout() {
+        String diff = Joiner.on(StringUtils.LF).join(
+                "--- a/Foo",
+                "+++ b/Foo",
+                "@@ -10,3 +10,5 @@",
+                " context",
+                "-save(first, second);",
+                "+save(",
+                "+first,",
+                "+second);",
+                " context2");
+
+        FileDiffClassification script = soleEntry(DiffClassificationDeriver.derive(requestWithDiff("foo.ts", diff), List.of()));
+        assertEquals(List.of(11), script.getCosmeticDeleted());
+        assertEquals(List.of(11, 12, 13), script.getCosmeticAdded());
+        assertTrue(soleEntry(DiffClassificationDeriver.derive(requestWithDiff("Foo.java", diff), List.of())).getCosmeticAdded().isEmpty());
+    }
     @Test
     void pairsEachBlockInDiffOrderAndLeavesTheExcessPure() {
         LlmScoringRequest request = requestWithDiff("Foo.java", DIFF);

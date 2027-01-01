@@ -18,6 +18,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -69,7 +70,7 @@ import io.codiqo.llm.schema.LlmScoringRequest;
 @RequiredArgsConstructor
 public class SubmissionToRequestMapper implements Function<AnalysisSubmissionModel, LlmScoringRequest> {
     private static final String DEV_NULL = "/dev/null";
-    private static final EnumSet<SymbolKindModel> METHOD_OR_CONSTRUCTOR = EnumSet.of(SymbolKindModel.METHOD, SymbolKindModel.CONSTRUCTOR);
+    private static final EnumSet<SymbolKindModel> EXECUTABLE = EnumSet.of(SymbolKindModel.METHOD, SymbolKindModel.CONSTRUCTOR, SymbolKindModel.FUNCTION);
     private static final int MAX_UNCOVERED_CHANGED_LINES = 20;
 
     /**
@@ -315,7 +316,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 continue;
             }
             for (CodeUnitModel codeUnit : scoredCodeUnits(file)) {
-                if (isMethodOrConstructor(codeUnit.getKind())) {
+                if (isExecutable(codeUnit.getKind())) {
                     MetricsModel metrics = codeUnit.getMetrics();
                     if (Objects.isNull(metrics)) {
                         continue;
@@ -457,7 +458,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 continue;
             }
             for (CodeUnitModel codeUnit : scoredCodeUnits(file)) {
-                if (isMethodOrConstructor(codeUnit.getKind())) {
+                if (isExecutable(codeUnit.getKind())) {
                     if (Boolean.TRUE.equals(codeUnit.getIsTrivial())) {
                         continue;
                     }
@@ -629,20 +630,19 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 continue;
             }
 
+            boolean scoredByLines = isScoredByLines(file, lines);
             /** files without code units (config, resources) always count their lines */
             if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
                 linesAdded += lines.getEffectiveAdded().size();
                 linesDeleted += lines.getEffectiveDeleted().size();
 
-                /** line-count-scored files (pom.xml, proto) contribute scored effort, so they count as changed files */
-                boolean lineCountScored = LanguageCapabilities.isLineCountScored(file);
-                if (lineCountScored) {
+                if (scoredByLines) {
                     filesWithChanges++;
                 }
                 if (isTest) {
                     testLinesAdded += lines.getEffectiveAdded().size();
                     testLinesDeleted += lines.getEffectiveDeleted().size();
-                    if (lineCountScored) {
+                    if (scoredByLines) {
                         testFilesWithChanges++;
                     }
                 }
@@ -654,7 +654,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             for (CodeUnitModel codeUnit : scoredCodeUnits(file)) {
                 SymbolKindModel kind = codeUnit.getKind();
                 OperationEnum operation = codeUnit.getOperation();
-                if (isMethodOrConstructor(kind)) {
+                if (isExecutable(kind)) {
                     if (Boolean.TRUE.equals(codeUnit.getIsTrivial())) {
                         continue;
                     }
@@ -677,7 +677,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 extractPackageName(codeUnit).ifPresent(packagesAffected::add);
             }
 
-            if (BooleanUtils.or(new boolean[] { fileHasCodeBlockChange, fileHasClassChange })) {
+            if (BooleanUtils.or(new boolean[] { fileHasCodeBlockChange, fileHasClassChange, scoredByLines })) {
                 linesAdded += lines.getEffectiveAdded().size();
                 linesDeleted += lines.getEffectiveDeleted().size();
                 filesWithChanges++;
@@ -748,6 +748,16 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         return new FileContext(testFiles, diffLinesByFile, diffLinesByPath, blockRangesByFile);
     }
     /**
+     * Whether VolumeScoreCalculator prices the file by its lines, so that it contributes scored effort without a code unit
+     * and counts as a changed file: a build descriptor (pom.xml, proto), or code written outside every unit of its file.
+     */
+    private static boolean isScoredByLines(FileChangeModel file, DiffLines lines) {
+        boolean codeOutsideUnits = FileKinds.of(resolveEffectivePath(file)).filter(FileKind::isCodeOutsideUnits).isPresent();
+        return BooleanUtils.or(new boolean[] {
+                LanguageCapabilities.isLineCountScored(file),
+                BooleanUtils.and(new boolean[] { codeOutsideUnits, MapUtils.isNotEmpty(lines.getEffectiveAdded()) }) });
+    }
+    /**
      * DELETE units are located in the previous content and carry no metrics, so scoring skips them: a method removed
      * beside other edits in the same file earns no deletion effort
      */
@@ -762,7 +772,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
             if (Boolean.TRUE.equals(codeUnit.getIsTrivial())) {
                 continue;
             }
-            if (isMethodOrConstructor(codeUnit.getKind())) {
+            if (isExecutable(codeUnit.getKind())) {
                 LocationModel location = codeUnit.getLocation();
                 if (Objects.nonNull(location) && Objects.nonNull(location.getStartLine()) && Objects.nonNull(location.getEndLine())) {
                     toReturn.add(new int[] { location.getStartLine(), location.getEndLine() });
@@ -858,8 +868,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         }
         return path;
     }
-    private static boolean isMethodOrConstructor(SymbolKindModel kind) {
-        return METHOD_OR_CONSTRUCTOR.contains(kind);
+    private static boolean isExecutable(SymbolKindModel kind) {
+        return EXECUTABLE.contains(kind);
     }
     private static Optional<String> extractPackageName(CodeUnitModel codeUnit) {
         return Optional.ofNullable(codeUnit.getJavaInfo()).map(JavaInfoModel::getPackageName);
@@ -882,10 +892,9 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     }
     /**
      * The language a file is scored in: the one the analysis resolved, else the wire value of the language its path
-     * names, else its extension. Whether a file is tracked, and the degraded scorer, compare this value with the wire
-     * values of the kinds scored by units, and a diff-only submission resolves no language: a language whose
-     * extension differs from its wire value ({@code ts} and {@code typescript}) would otherwise leave such a file
-     * untracked once it is scored by units.
+     * names, else its extension. The degraded scorer compares this value with the wire values of the kinds scored by
+     * units, and a diff-only submission resolves no language: a language whose extension differs from its wire value
+     * ({@code ts} and {@code typescript}) would otherwise not be recognised.
      */
     private static String mapLanguage(FileChangeModel file) {
         if (Objects.nonNull(file.getLanguage())) {
@@ -901,15 +910,33 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     /**
      * Only files of a line-filtering language or a line-count-scored config file are scored: an untracked file (.sql,
      * a model .xml, an arbitrary resource) has no ineffective-line filter and no scoring rule, so it is kept out of
-     * the request altogether; let in, its raw lines would enter the request's change totals unfiltered.
+     * the request altogether; let in, its raw lines would enter the request's change totals unfiltered. A generated
+     * file is nobody's work and is kept out as well.
      */
     private static List<FileChangeModel> trackedFiles(List<FileChangeModel> files) {
+        boolean scoredByPath = files.stream()
+                .map(FileChangeModel::getLanguage)
+                .filter(Objects::nonNull)
+                .flatMap(language -> FileKinds.ofLanguage(language.getValue()).stream())
+                .allMatch(FileKind::isScoredByPath);
         return files.stream()
-                .filter(SubmissionToRequestMapper::isTracked)
+                .filter(file -> isTracked(file, scoredByPath))
+                .filter(file -> BooleanUtils.isNotTrue(file.getIsGenerated()))
                 .collect(Collectors.toList());
     }
-    private static boolean isTracked(FileChangeModel file) {
-        return LanguageCapabilities.isLineCountScored(file) || LanguageCapabilities.isLineFilteringLanguage(mapLanguage(file));
+    /**
+     * A file without a resolved language is scored by the one its path names only where the kind allows it
+     * ({@link FileKind#isScoredByPath()}): a script in a Java repository is written in a language the run did not read,
+     * whether its build failed or not, and nobody analysed its lines.
+     *
+     * @param scoredByPath whether this run allows it at all. It does not once it read a language whose kind does not, such
+     *         as TypeScript: a Java file in that repository, a mobile application's for one, was not read either
+     */
+    private static boolean isTracked(FileChangeModel file, boolean scoredByPath) {
+        boolean source = Objects.isNull(file.getLanguage())
+                ? FileKinds.of(file.getPath()).filter(kind -> BooleanUtils.and(new boolean[] { scoredByPath, kind.isScoredByPath() })).isPresent()
+                : LanguageCapabilities.requiresLineFiltering(file);
+        return BooleanUtils.or(new boolean[] { LanguageCapabilities.isLineCountScored(file), source });
     }
     private static LlmScoringRequest.FileChangeType mapFileChangeType(FileChangeModel.ChangeTypeEnum changeType) {
         return switch (changeType) {

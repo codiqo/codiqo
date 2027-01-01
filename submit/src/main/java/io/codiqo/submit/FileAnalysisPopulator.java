@@ -65,6 +65,9 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             fileChangeModel.setPreviousPath(fileAnalysis.getOldPath());
             fileChangeModel.setPath(JGit.effectivePath(fileAnalysis.getChangeType(), fileAnalysis.getOldPath(), fileAnalysis.getNewPath()));
             fileChangeModel.setIsTest(fileAnalysis.isTestFile());
+            if (fileAnalysis.isGenerated()) {
+                fileChangeModel.setIsGenerated(true);
+            }
             if (Objects.nonNull(fileAnalysis.getLanguage())) {
                 fileChangeModel.setLanguage(FileChangeModel.LanguageEnum.fromValue(fileAnalysis.getLanguage().getWireId()));
             }
@@ -86,7 +89,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             }
 
             if (fileAnalysis.getLineCoverage().notEmpty()) {
-                fileChangeModel.setCoverage(buildCoverageModel(fileAnalysis.getLineCoverage()));
+                fileChangeModel.setCoverage(buildCoverageModel(fileAnalysis.getLineCoverage(), coverageTool(fileAnalysis)));
                 populateChangedLineCoverage(ctx, fileChangeModel, fileAnalysis);
             }
 
@@ -172,7 +175,7 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
         populateSymbolInfo(ctx, affectedSymbol, codeUnitModel, workTreeRealPath);
 
         List<Finding> findings = block.getFindings();
-        populateCoverage(block, codeUnitModel);
+        populateCoverage(fileAnalysis, block, codeUnitModel);
         populateDiagnostics(findings, codeUnitModel, fileAnalysis.getNewPath());
         populateMetrics(ctx, fileAnalysis, block, findings, codeUnitModel);
         populateAffectedCoverage(ctx, fileAnalysis, block);
@@ -214,16 +217,20 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             ExceptionUtils.wrapAndThrow(err);
         }
     }
-    private static void populateCoverage(CodeBlockInfo block, CodeUnitModel codeUnitModel) {
+    private static void populateCoverage(FileAnalysis fileAnalysis, CodeBlockInfo block, CodeUnitModel codeUnitModel) {
         if (block.coverage().hasCoverageData()) {
-            codeUnitModel.setCoverage(buildCoverageModel(block.getLineCoverage()));
+            codeUnitModel.setCoverage(buildCoverageModel(block.getLineCoverage(), coverageTool(fileAnalysis)));
         }
     }
-    private static CoverageModel buildCoverageModel(IntObjectMap<LineCoverage> lineCoverageMap) {
+    /** only a file a module owns has coverage, since each module names the file its tests wrote */
+    private static CoverageModel.ToolEnum coverageTool(FileAnalysis fileAnalysis) {
+        return CoverageModel.ToolEnum.fromValue(fileAnalysis.project().orElseThrow().coverageTool());
+    }
+    private static CoverageModel buildCoverageModel(IntObjectMap<LineCoverage> lineCoverageMap, CoverageModel.ToolEnum tool) {
         CodeBlockCoverage cov = CodeBlockCoverage.from(lineCoverageMap);
 
         CoverageModel coverageModel = new CoverageModel();
-        coverageModel.setTool(CoverageModel.ToolEnum.JACOCO);
+        coverageModel.setTool(tool);
         coverageModel.setCoveredLines(cov.getCovered() + cov.getPartial());
         coverageModel.setMissedLines(cov.getMissed());
         coverageModel.setLinePercent(cov.lineCoveragePercent());

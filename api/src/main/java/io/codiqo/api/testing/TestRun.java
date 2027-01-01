@@ -10,8 +10,8 @@ import lombok.Builder;
 import lombok.Value;
 
 /**
- * The commit's test run in the analysis build, summed over every JUnit XML report the build tool wrote. A report is
- * written by any JUnit-reporting runner, so the same reading serves Maven's surefire and failsafe and Gradle's test task.
+ * The commit's test run in the analysis build, summed over every report its test runners wrote. Maven's surefire and
+ * failsafe and Gradle's test task all write JUnit's XML, which {@link TestRuns} reads.
  */
 @Value
 @Builder(toBuilder = true)

@@ -11,6 +11,10 @@ public interface ProjectSpec {
     File getBaseDirectory();
     File getOutputDirectory();
     Optional<File> coverage();
+    /** the tool that wrote {@link #coverage}, as the submission's coverage names it */
+    default String coverageTool() {
+        return "jacoco";
+    }
     boolean isTestResource(File destination);
 
     default boolean contains(File filePath) {

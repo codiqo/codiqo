@@ -131,6 +131,46 @@ public class TestRuns {
         return Optional.empty();
     }
     /**
+     * A failure's output within {@link #MAX_FAILURE_OUTPUT}: its start, and below it the causes the cut would lose, the
+     * last of them first in line for the room, since a wrapped exception's root cause is the one that explains it. A
+     * cut through the middle alone kept the root cause's last frames, the runner's, and lost the line that names it. A
+     * root cause too long for the room is cut to it rather than left out. The JVM indents the causes of a suppressed
+     * exception and prints one the root cause suppressed below the root cause, so an indented cause counts only in a
+     * trace that has no other: taken for the root, a long one left the real root cause out.
+     */
+    public static String shortened(String output) {
+        if (output.length() <= MAX_FAILURE_OUTPUT) {
+            return output;
+        }
+
+        int room = MAX_FAILURE_OUTPUT / 2;
+        List<String> lines = Splitter.on(CharUtils.LF).splitToList(output);
+        boolean nested = lines.stream().noneMatch(line -> line.startsWith(CAUSED_BY));
+        int start = output.length() + 1;
+        String causes = StringUtils.EMPTY;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            start -= lines.get(i).length() + 1;
+            if ((nested ? lines.get(i).strip() : lines.get(i)).startsWith(CAUSED_BY)) {
+                String cause = Joiner.on(StringUtils.LF).join(lines.subList(i, Math.min(lines.size(), i + 1 + CAUSE_FRAMES)));
+                boolean shownByTheStart = start + cause.length() <= MAX_FAILURE_OUTPUT - Math.max(causes.length(), OUTPUT_CUT.length());
+                if (BooleanUtils.and(new boolean[] { shownByTheStart, causes.isEmpty() })) {
+                    return output.substring(0, MAX_FAILURE_OUTPUT - OUTPUT_CUT.length()) + OUTPUT_CUT;
+                }
+                if (causes.isEmpty()) {
+                    cause = StringUtils.abbreviate(cause, room - OUTPUT_CUT.length());
+                }
+                if (BooleanUtils.or(new boolean[] { shownByTheStart, OUTPUT_CUT.length() + cause.length() + causes.length() > room })) {
+                    break;
+                }
+                causes = OUTPUT_CUT + cause + causes;
+            }
+        }
+        if (causes.isEmpty()) {
+            return StringUtils.abbreviateMiddle(output, OUTPUT_CUT, MAX_FAILURE_OUTPUT);
+        }
+        return output.substring(0, MAX_FAILURE_OUTPUT - causes.length()) + causes;
+    }
+    /**
      * A report that cannot be read is left out with a warning: one truncated file, from a test JVM killed mid-write,
      * must not fail the analysis of a commit whose other reports are whole. Its counts are kept apart until the whole
      * file has been read: a report cut after its suite's start tag has already given its totals, and a killed JVM's
@@ -223,46 +263,6 @@ public class TestRuns {
         } catch (RuntimeException err) {
             throw new XMLStreamException(err.getMessage(), err);
         }
-    }
-    /**
-     * A failure's output within {@link #MAX_FAILURE_OUTPUT}: its start, and below it the causes the cut would lose, the
-     * last of them first in line for the room, since a wrapped exception's root cause is the one that explains it. A
-     * cut through the middle alone kept the root cause's last frames, the runner's, and lost the line that names it. A
-     * root cause too long for the room is cut to it rather than left out. The JVM indents the causes of a suppressed
-     * exception and prints one the root cause suppressed below the root cause, so an indented cause counts only in a
-     * trace that has no other: taken for the root, a long one left the real root cause out.
-     */
-    private static String shortened(String output) {
-        if (output.length() <= MAX_FAILURE_OUTPUT) {
-            return output;
-        }
-
-        int room = MAX_FAILURE_OUTPUT / 2;
-        List<String> lines = Splitter.on(CharUtils.LF).splitToList(output);
-        boolean nested = lines.stream().noneMatch(line -> line.startsWith(CAUSED_BY));
-        int start = output.length() + 1;
-        String causes = StringUtils.EMPTY;
-        for (int i = lines.size() - 1; i >= 0; i--) {
-            start -= lines.get(i).length() + 1;
-            if ((nested ? lines.get(i).strip() : lines.get(i)).startsWith(CAUSED_BY)) {
-                String cause = Joiner.on(StringUtils.LF).join(lines.subList(i, Math.min(lines.size(), i + 1 + CAUSE_FRAMES)));
-                boolean shownByTheStart = start + cause.length() <= MAX_FAILURE_OUTPUT - Math.max(causes.length(), OUTPUT_CUT.length());
-                if (BooleanUtils.and(new boolean[] { shownByTheStart, causes.isEmpty() })) {
-                    return output.substring(0, MAX_FAILURE_OUTPUT - OUTPUT_CUT.length()) + OUTPUT_CUT;
-                }
-                if (causes.isEmpty()) {
-                    cause = StringUtils.abbreviate(cause, room - OUTPUT_CUT.length());
-                }
-                if (BooleanUtils.or(new boolean[] { shownByTheStart, OUTPUT_CUT.length() + cause.length() + causes.length() > room })) {
-                    break;
-                }
-                causes = OUTPUT_CUT + cause + causes;
-            }
-        }
-        if (causes.isEmpty()) {
-            return StringUtils.abbreviateMiddle(output, OUTPUT_CUT, MAX_FAILURE_OUTPUT);
-        }
-        return output.substring(0, MAX_FAILURE_OUTPUT - causes.length()) + causes;
     }
     /** reports are build output the analysed project controls, so they get no DTD and no external entities */
     private static XMLInputFactory factory() {

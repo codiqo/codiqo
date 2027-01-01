@@ -222,6 +222,23 @@ public class RunArgs {
     public static final String JDTLS_MIRRORED_VERSION = "1.64.0";
     public static final String JDTLS_MIRRORED_ARCHIVE = "jdt-language-server-1.64.0-202612071418.tar.gz";
     public static final String JDTLS_MIRRORED_SHA256 = "3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd";
+    /**
+     * The Node and the TypeScript codiqo reads TypeScript and JavaScript with, whatever the commit's project pins: units,
+     * metrics and callers come from the syntax and the workspace's own sources, so they must not change with a toolchain
+     * the project upgraded. TypeScript 6 is the last line whose package is a JavaScript library with the compiler API;
+     * from 7 on the compiler is a native program.
+     */
+    public static final String ANALYSIS_NODE_VERSION = "22.23.5";
+    public static final String TYPESCRIPT_VERSION = "6.0.3";
+    public static final String TYPESCRIPT_SHA256 = "33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a";
+    /** old-space limit of the process that reads TypeScript, which holds every source of the workspace at once: Node's own default is too small for a large one */
+    public static final int TYPESCRIPT_HEAP_MB = 6144;
+    /**
+     * Stack limit of that process. The compiler calls itself for each level of an expression, and Node's own limit of less
+     * than 1 MB was exceeded by a chain of 1,400 calls and by 2,500 lines of text joined with +: one such file in a
+     * repository would end every run. It stays below half of the 8 MB that Linux and macOS give a main thread.
+     */
+    public static final int TYPESCRIPT_STACK_KB = 3900;
     private static final Pattern JDTLS_ARCHIVE_VERSION = Pattern.compile("jdt-language-server-(\\d+\\.\\d+\\.\\d+)-");
     private static final Pattern JDTLS_ARCHIVE_NAME = Pattern.compile("jdt-language-server-\\d+\\.\\d+\\.\\d+-\\d{12}\\.tar\\.gz");
     private static final String JDTLS_LATEST = "latest.txt";
@@ -1202,6 +1219,20 @@ public class RunArgs {
     private double configFileScoreMultiplier = 0.3;
 
     /**
+     * The most changed lines a commit is paid for in files changed only outside every unit (constants, tables of values,
+     * types), all such files together. Such a file is often generated or a table of data, whose length says little about
+     * the work, so past this the lines earn nothing more.
+     */
+    private int linesOutsideUnitsMax = 100;
+
+    /**
+     * What a commit is paid for copied code, as a share of its effort: each repeat of a change it makes to units of one
+     * name in several files, the first being paid in full, and the lines of a new unit that another file held before.
+     * Placing a copy and wiring it in is little work, but some.
+     */
+    private double copiedUnitWeight = 0.1;
+
+    /**
      * Effort coefficient for a block the model labels {@code MECHANICAL} — rename, import swap, accessor, mirrored
      * unit, relocated code. Also the fallback for a block left uncategorized, and the fixed coefficient for
      * deletion blocks, which the model never sees.
@@ -1709,6 +1740,14 @@ public class RunArgs {
         }
         Path relative = root.relativize(path);
         return excludePathMatchers().stream().anyMatch(matcher -> matcher.matches(relative));
+    }
+    /**
+     * Whether the path or a directory above it is dropped by {@link #excludePaths}. A pattern that names a directory
+     * matches none of the files below it: a walk of the work tree never gets to them, but whoever takes files from the
+     * git index or from a commit has to ask here.
+     */
+    public boolean isExcludedTree(File workTree, File candidate) {
+        return Stream.iterate(candidate, Objects::nonNull, File::getParentFile).anyMatch(path -> isExcludedPath(workTree, path));
     }
     private List<PathMatcher> excludePathMatchers() {
         if (Objects.isNull(excludePathMatchers)) {

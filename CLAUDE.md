@@ -1842,7 +1842,9 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   `DefaultLanguageProcessors.reviewLanguages()`): the rule telling reviewers how to write a unit's signature (the
   prompt carries the rules of the languages the commit changes), how that text and an indexed unit reduce to a
   `UnitName` (member, plus the path of containers that tells units of one name apart, an anonymous class being a
-  step that matches any written name), and which tools' findings the triage judges. `ReviewLanguages.of` resolves a
+  step that matches any written name), which tools' findings the triage judges, and whether the agents are told that a
+  change of behaviour its author explained is no defect (`acceptsExplainedChanges`, on for TypeScript and JavaScript
+  only, and for a commit only when every registered language it changes accepts it). `ReviewLanguages.of` resolves a
   file by extension; a file of no registered language matches labels by the exact name, adds no naming rule and has
   nothing triaged. Never parse a signature, a descriptor or a path convention in `llm`: add it to the language. The
   reviewers' own labels are matched to units by name, exact match first, then loose, then sole candidate

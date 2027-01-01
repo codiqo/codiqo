@@ -2,6 +2,7 @@ package io.codiqo.llm;
 
 import static java.util.function.Predicate.not;
 
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,8 @@ import com.google.common.collect.Sets;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.metrics.DriverScaler;
 import io.codiqo.api.metrics.DriverScore;
+import io.codiqo.lang.config.FileKind;
+import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.lang.LanguageCapabilities;
 import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringRequest.ChangeSummary;
@@ -71,6 +74,10 @@ public class VolumeScoreCalculator {
                 degraded);
         Set<String> scoredCodeFiles = initialEfforts.stream().map(CodeBlockEffort::getFile).collect(Collectors.toSet());
         initialEfforts.addAll(calculateConfigFileEfforts(request.getFileChanges(), modifyMult, args.getConfigFileScoreMultiplier()));
+        /** a degraded submission prices every file without a unit by its lines already */
+        if (BooleanUtils.negate(degraded)) {
+            initialEfforts.addAll(calculateOutsideUnitsEfforts(request.getFileChanges(), scoredCodeFiles, modifyMult, testMult));
+        }
         /**
          * a degraded (build-failure) submission scores diff-only for every file the source index failed to
          * parse into a code block; price those structured source files by line count so they earn volume
@@ -244,13 +251,17 @@ public class VolumeScoreCalculator {
         int introduced = 0;
         int testOnly = 0;
         double effectivePenalty = 0;
+        PortedUnits ports = new PortedUnits(request);
+        Collection<Set<Pair<String, String>>> repeats = RepeatedUnits.groups(request);
         for (CloneDetail clone : clones) {
             if (clone.isAllTestCode()) {
                 testOnly++;
             }
             if (clone.isIntroducedInCommit()) {
                 introduced++;
-                effectivePenalty += clone.isAllTestCode() ? args.getTestCodePenaltyWeight() : 1.0;
+                if (BooleanUtils.negate(ports.isPaidAsCopy(clone, repeats))) {
+                    effectivePenalty += clone.isAllTestCode() ? args.getTestCodePenaltyWeight() : 1.0;
+                }
             }
         }
         effectivePenalty = Precision.round(effectivePenalty, CPD_ROUNDING_PRECISION);
@@ -326,6 +337,44 @@ public class VolumeScoreCalculator {
                             args.getStaticAnalysisPreExistingPenalty() * preExistingCount);
         }
         return new StaticAnalysisPreComputed(totalCount, introducedCount, testOnlyIntroducedCount, preExistingCount, category, Precision.round(impact, RunArgs.SCORE_PRECISION));
+    }
+    /**
+     * A file of a language with code outside its units ({@link FileKind#isCodeOutsideUnits()}) that changed only there
+     * has no code block, so a value changed in a table of constants would earn nothing. A file whose only changed units
+     * are trivial has none either and is priced here too. Each such file is priced by its changed lines at the config
+     * discount, seeded from its added lines and as many deleted ones, since a changed value is one of each. The deleted
+     * lines past those are a removal, of a whole unit as a rule, and no value anyone wrote. All of them together are
+     * paid for at most {@code linesOutsideUnitsMax} lines, every file scaled alike. A file that only lost lines is
+     * priced by calculateDeletionOnlyFileEfforts instead.
+     */
+    private List<CodeBlockEffort> calculateOutsideUnitsEfforts(List<FileChange> fileChanges, Set<String> scoredCodeFiles, double modifyMult, double testMult) {
+        List<FileChange> outside = CollectionUtils.emptyIfNull(fileChanges).stream()
+                .filter(not(FileChange::isConfig))
+                .filter(fc -> BooleanUtils.and(new boolean[] { BooleanUtils.negate(scoredCodeFiles.contains(fc.getPath())), fc.getLinesAdded() > 0 }))
+                .filter(fc -> FileKinds.of(fc.getPath()).filter(FileKind::isCodeOutsideUnits).isPresent())
+                .toList();
+        int total = outside.stream().mapToInt(VolumeScoreCalculator::linesWritten).sum();
+        double scale = Math.min(1.0, args.getLinesOutsideUnitsMax() / (double) Math.max(1, total));
+
+        List<CodeBlockEffort> toReturn = Lists.newArrayList();
+        for (FileChange fc : outside) {
+            int rawLines = linesWritten(fc);
+            double driverScore = rawLines * scale;
+            double testWeight = fc.isTest() ? testMult : 1.0;
+            toReturn.add(CodeBlockEffort.builder()
+                    .file(fc.getPath())
+                    .name(fc.getPath())
+                    .operation(LlmScoringRequest.Operation.MODIFY)
+                    .effectiveLinesChanged(rawLines)
+                    .scaledLines(driverScore)
+                    .driverScore(driverScore)
+                    .cappedStatements((int) Math.round(driverScore))
+                    .effort(driverScore * modifyMult * testWeight * args.getConfigFileScoreMultiplier())
+                    .isTest(fc.isTest())
+                    .isConfig(true)
+                    .build());
+        }
+        return toReturn;
     }
     public static List<CodeBlockEffort> calculateCodeBlockEfforts(
             List<CodeBlockChange> codeBlocks,
@@ -479,6 +528,9 @@ public class VolumeScoreCalculator {
                     .build());
         }
         return toReturn;
+    }
+    private static int linesWritten(FileChange fc) {
+        return fc.getLinesAdded() + Math.min(fc.getLinesAdded(), fc.getLinesDeleted());
     }
     /**
      * a degraded build-failure submission scores diff-only for every file the source index failed to

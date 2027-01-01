@@ -1,0 +1,148 @@
+package io.codiqo.cli;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.eclipse.jgit.api.Git;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.google.common.collect.Maps;
+
+import io.codiqo.api.RunArgs;
+import io.codiqo.core.logging.SlfLogFactory;
+import io.codiqo.util.Fetch;
+
+class NodeCommitBuildTest {
+    /** the caller has nothing to close then, so nobody else would delete it */
+    @Test
+    void aCheckoutThatFailsLeavesNoWorkTreeBehind(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        try (Git git = Git.init().setDirectory(directory).call(); Fetch fetch = new Fetch(args)) {
+            args.setGit(git.getRepository());
+            FileUtils.deleteDirectory(git.getRepository().getDirectory());
+
+            IOException err = assertThrows(IOException.class, new NodeCommitBuild(args, false, Optional.empty(), fetch, new SlfLogFactory())::checkout);
+            File clone = new File(StringUtils.substringAfterLast(StringUtils.substringBefore(err.getMessage(), "] exited with"), ", "));
+            assertEquals("work", clone.getName(), err.getMessage());
+            assertFalse(clone.getParentFile().exists());
+        }
+    }
+    /** what still imports the deleted file fails nowhere but in the package's tests */
+    @Test
+    void aPackageThatOnlyLostAFileIsAChangedOne(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        try (Git git = Git.init().setDirectory(directory).call(); Fetch fetch = new Fetch(args)) {
+            write(directory, "package.json", "{}");
+            write(directory, "group/package.json", "{}");
+            for (String name : List.of("a", "b", "b/merged", "c", "d", "d/removed", "removed", "group/kept")) {
+                write(directory, name + "/package.json", "{}");
+                write(directory, name + "/kept.ts", "export const kept = 1\n");
+                write(directory, name + "/old.ts", "export const old = 1\n");
+            }
+            commit(git);
+            FileUtils.delete(new File(directory, "a/old.ts"));
+            FileUtils.deleteDirectory(new File(directory, "removed"));
+            FileUtils.deleteDirectory(new File(directory, "d/removed"));
+            FileUtils.delete(new File(directory, "d/old.ts"));
+            FileUtils.delete(new File(directory, "b/merged/package.json"));
+            write(directory, "b/merged/kept.ts", "export const kept = 2\n");
+            FileUtils.delete(new File(directory, "group/package.json"));
+            FileUtils.delete(new File(directory, "group/kept/old.ts"));
+            write(directory, "b/kept.ts", "export const kept = 2\n");
+            args.setCommitId(commit(git));
+            args.setGit(git.getRepository());
+
+            NodeCommitBuild build = new NodeCommitBuild(args, false, Optional.empty(), fetch, new SlfLogFactory());
+            build.modules();
+
+            assertEquals(Map.of("a", Set.of(), "b", Set.of(Path.of("kept.ts"), Path.of("merged/kept.ts")), "d", Set.of(), "group/kept", Set.of()), byDirectory(build.changedSources(_ -> true)),
+                    "and the root lost nothing of its own with a removed package");
+        }
+    }
+    @Test
+    void theTestsOfAFileAreTheNearestAroundIt(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        try (Git git = Git.init().setDirectory(directory).call(); Fetch fetch = new Fetch(args)) {
+            write(directory, "package.json", "{\"scripts\": {\"test\": \"vitest run\"}}");
+            write(directory, "ui/package.json", "{\"scripts\": {\"build\": \"tsc\"}}");
+            write(directory, "app/package.json", "{\"scripts\": {\"test\": \"jest\"}}");
+            write(directory, "app/worker/package.json", "{\"type\": \"commonjs\"}");
+            commit(git);
+            write(directory, "ui/button.ts", "export const button = 1\n");
+            write(directory, "app/worker/run.ts", "export const run = 1\n");
+            write(directory, "app/vendor/player/play.js", "exports.play = () => 1\n");
+            args.setCommitId(commit(git));
+            args.setGit(git.getRepository());
+            args.setExcludePaths("**/vendor");
+
+            NodeCommitBuild build = new NodeCommitBuild(args, false, Optional.empty(), fetch, new SlfLogFactory());
+            build.modules();
+
+            assertEquals(Map.of("ui", Set.of(Path.of("button.ts")), "app/worker", Set.of(Path.of("run.ts"))), byDirectory(build.changedSources(_ -> true)));
+            assertEquals(Map.of(".", Set.of(Path.of("ui/button.ts")), "app", Set.of(Path.of("worker/run.ts"))), byDirectory(build.changedSources(pkg -> pkg.testRunner().isPresent())));
+        }
+    }
+    /**
+     * Before the tests runs what they need, also in a package whose tests the root runs, and the linter, too: tests that
+     * use up the time limit say so themselves, while a linter that never ran reads as one that found nothing.
+     */
+    @Test
+    void whatTheTestsNeedAndTheLinterRunBeforeThem(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        File repository = new File(directory, "shop");
+        Path asked = directory.toPath().resolve("asked");
+        String here = "echo \"${PWD##*/}: ";
+        try (Git git = Git.init().setDirectory(repository).call(); LocalRegistry registry = new LocalRegistry(directory.toPath().resolve("registry"), here + "$2 $3\" >> " + asked)) {
+            registry.publish("pnpm", "9.0.0", "{\"bin\": {\"pnpm\": \"bin/pnpm.cjs\"}}", "bin/pnpm.cjs");
+            write(repository, ".nvmrc", LocalRegistry.NODE);
+            write(repository, "package.json", "{\"name\": \"shop\", \"packageManager\": \"pnpm@9.0.0\", \"scripts\": {\"generate\": \"tsx generate.ts\", \"test\": \"jest\"}}");
+            write(repository, "ui/package.json", "{\"name\": \"ui\", \"scripts\": {\"generate\": \"tsx generate.ts\"}}");
+            for (String tool : List.of("eslint", "jest")) {
+                write(repository, "node_modules/.bin/" + tool, "#!/bin/sh\n" + here + tool + "\" >> " + asked);
+                assertTrue(new File(repository, "node_modules/.bin/" + tool).setExecutable(true));
+            }
+            commit(git);
+            write(repository, "ui/price.ts", "export const price = 1\n");
+            args.setCommitId(commit(git));
+            args.setGit(git.getRepository());
+            args.setOutputDirectory(new File(directory, "output"));
+
+            NodeCommitBuild build = new NodeCommitBuild(args, true, Optional.of("generate"), registry, new SlfLogFactory());
+            try (AutoCloseable _ = build.checkout()) {
+                build.compile();
+                build.modules();
+                build.test();
+            }
+        }
+
+        assertEquals(List.of("work: install --frozen-lockfile", "work: --filter ui^...", "ui: run generate", "work: run generate", "ui: eslint", "work: jest"),
+                Files.readAllLines(asked).stream().distinct().toList());
+    }
+    private static Map<String, Set<Path>> byDirectory(Map<WorkspacePackage, Set<Path>> changed) {
+        Map<String, Set<Path>> toReturn = Maps.newHashMap();
+        changed.forEach((pkg, files) -> toReturn.put(pkg.getId(), files));
+        return toReturn;
+    }
+    private static String commit(Git git) throws Exception {
+        git.add().addFilepattern(".").call();
+        return git.commit().setAll(true).setSign(false).setMessage("change").setAuthor("jane", "jane@example.com").setCommitter("jane", "jane@example.com").call().name();
+    }
+    private static void write(File directory, String name, String text) throws IOException {
+        FileUtils.writeStringToFile(new File(directory, name), text, StandardCharsets.UTF_8);
+    }
+}

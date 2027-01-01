@@ -1,6 +1,7 @@
 package io.codiqo.api;
 
 import java.io.IOException;
+import java.util.Set;
 
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.ReviewLanguage;
@@ -14,6 +15,11 @@ import io.codiqo.util.Fetch;
 public interface LanguageSupport {
     /** the language's wire value and file extensions, known without starting anything */
     SourceLanguage language();
+    /**
+     * The build tools whose projects are written in the language, which decide whether a run reads it: a Java
+     * repository's scripts are not analysed by the run its Maven build started, and that run needs no Node.
+     */
+    Set<BuildTool> buildTools();
     /** how the local review names the language's units and which of its tools' findings it triages */
     ReviewLanguage review();
     /**

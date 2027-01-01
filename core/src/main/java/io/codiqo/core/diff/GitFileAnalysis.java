@@ -20,6 +20,7 @@ import io.codiqo.api.SourceLanguage;
 import io.codiqo.api.coverage.LineCoverage;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.api.diff.FileAnalysis;
+import io.codiqo.lang.config.FileKinds;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
@@ -71,6 +72,13 @@ public class GitFileAnalysis implements FileAnalysis {
     @Override
     public boolean isExtension(SourceLanguage lang) {
         return FilenameUtils.isExtension(file.getName(), lang.getExtensions());
+    }
+    @Override
+    public boolean isGenerated() {
+        return Optional.ofNullable(contentAfter)
+                .or(() -> Optional.ofNullable(contentBefore))
+                .filter(content -> FileKinds.of(file.getPath()).filter(kind -> kind.isGenerated(content)).isPresent())
+                .isPresent();
     }
     @Override
     public void accept(ProjectSpec spec) {

@@ -153,7 +153,7 @@ public class ReviewCommitMojo extends AbstractMojo {
                 warnUnlisted(given);
                 source = Optional.of(() -> given);
             }
-            LocalReviewer reviewer = new LocalReviewer(args, endpoint, LocalReviewGuidance.read(directory, getLog()), ReviewTags.NONE, List.of(), DefaultLanguageProcessors.reviewLanguages(),
+            LocalReviewer reviewer = new LocalReviewer(args, endpoint, LocalReviewGuidance.read(directory, getLog()), ReviewTags.NONE, List.of(), DefaultLanguageProcessors.reviewLanguages(args),
                     new MavenLogFactory(getLog()).getLogger(LocalReviewer.class));
             Optional<AnalysisSubmissionModel> analysed = Optional.empty();
             if (Objects.nonNull(submission)) {
@@ -178,7 +178,7 @@ public class ReviewCommitMojo extends AbstractMojo {
 
             Optional<LabellingReport> labelling = Optional.empty();
             if (BooleanUtils.and(new boolean[] { analysed.isPresent(), Objects.nonNull(result.getReview().getAssessment()) })) {
-                labelling = Optional.of(compare(analysed.get(), checklist.get(), result));
+                labelling = Optional.of(compare(args, analysed.get(), checklist.get(), result));
             }
             writeReport(result.getReview(), result.getTriage(), labelling);
         } catch (Exception err) {
@@ -260,8 +260,8 @@ public class ReviewCommitMojo extends AbstractMojo {
      * Every listed unit with the label the reviewers' own labels give it by name and the one the labelling turn gave it
      * by id, and the counts of both, for comparing the two ways of labelling on one review.
      */
-    private LabellingReport compare(AnalysisSubmissionModel analysed, UnitLabelling.Checklist checklist, LocalReviewer.ReviewOutcome result) {
-        Map<CodeUnitModel, LlmScoringResponse.CodeBlockCategoryView> byName = LocalReviewModels.matchBlockCategories(analysed, result.getReview(), DefaultLanguageProcessors.reviewLanguages()).getLeft();
+    private LabellingReport compare(RunArgs args, AnalysisSubmissionModel analysed, UnitLabelling.Checklist checklist, LocalReviewer.ReviewOutcome result) {
+        Map<CodeUnitModel, LlmScoringResponse.CodeBlockCategoryView> byName = LocalReviewModels.matchBlockCategories(analysed, result.getReview(), DefaultLanguageProcessors.reviewLanguages(args)).getLeft();
         Map<String, UnitLabels.UnitLabel> byId = Maps.newHashMap();
         result.getLabels().ifPresent(found -> found.getLabels().stream()
                 .filter(label -> Objects.nonNull(label.getCategory()))

@@ -35,6 +35,12 @@ public class FileKinds {
     /** Java as the analysis reads it: its wire value and the extensions written in it. */
     public static final SourceLanguage JAVA = new SourceLanguage("java", List.of("java"));
 
+    /**
+     * TypeScript and JavaScript as the analysis reads them: one language, since one parser reads both and a project
+     * mixes them freely. Its wire value is TypeScript's whatever the extension.
+     */
+    public static final SourceLanguage TYPESCRIPT = new SourceLanguage("typescript", List.of("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"));
+
     private static final IneffectiveLineFilter C_STYLE_WITH_IMPORTS = new IneffectiveLineFilter(CommentSyntax.C_STYLE, IneffectiveLineFilter.IMPORT_PREFIX);
     private static final FileKind GRADLE_SCRIPTS = FileKind.builder()
             .extensions(List.of("gradle"))
@@ -55,7 +61,19 @@ public class FileKinds {
                     .language(JAVA)
                     .lineFilter(C_STYLE_WITH_IMPORTS)
                     .freeFormWhitespace(true)
+                    .scoredByPath(true)
                     .calls(CallShape.parenthesised(Set.of("if", "while", "for", "switch", "catch", "synchronized", "try", "return", "throw")))
+                    .scoredBy(Scoring.UNITS)
+                    .build(),
+            FileKind.builder()
+                    .language(TYPESCRIPT)
+                    .lineFilter(C_STYLE_WITH_IMPORTS)
+                    .freeFormWhitespace(true)
+                    .formatterOwned(true)
+                    .codeOutsideUnits(true)
+                    .copiedAcrossApplications(true)
+                    .generatedByHeader(true)
+                    .calls(CallShape.parenthesised(Set.of("if", "while", "for", "switch", "catch", "return", "throw", "function", "typeof", "await", "import")))
                     .scoredBy(Scoring.UNITS)
                     .build(),
             FileKind.builder()
@@ -71,8 +89,6 @@ public class FileKinds {
             GRADLE_SCRIPTS,
             GRADLE_SETTINGS,
             notRead(new SourceLanguage("kotlin", List.of("kt", "kts"))),
-            notRead(new SourceLanguage("javascript", List.of("js", "jsx", "mjs", "cjs"))),
-            notRead(new SourceLanguage("typescript", List.of("ts", "tsx"))),
             notRead(new SourceLanguage("go", List.of("go"))),
             notRead(new SourceLanguage("rust", List.of("rs"))),
             notRead("scala", "sc"),

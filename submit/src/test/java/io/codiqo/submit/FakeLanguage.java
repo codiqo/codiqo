@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,6 +24,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Multimap;
 
+import io.codiqo.api.BuildTool;
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageSpec;
 import io.codiqo.api.LanguageSupport;
@@ -61,6 +63,10 @@ class FakeLanguage implements LanguageSupport {
     private static final String TODO = "TODO";
     private static final int TODO_RANK = 3;
 
+    @Override
+    public Set<BuildTool> buildTools() {
+        return EnumSet.allOf(BuildTool.class);
+    }
     @Override
     public SourceLanguage language() {
         return new SourceLanguage("go", List.of(EXTENSION));

@@ -109,7 +109,7 @@ class CpdDuplicationDensityTest {
         try (Fetch fetch = new Fetch(args);
                 DefaultLanguageProcessors processors = new DefaultLanguageProcessors(logFactory, args, fetch);
                 JavaLanguageSpec java = new JavaLanguageSpec(logFactory, args, fetch)) {
-            processors.tokenizeAndCollect(java, files, IndexingSummary.builder().build(), analysis);
+            processors.tokenizeAndCollect(java, files, true, IndexingSummary.builder().build(), analysis);
         }
         assertEquals(1, analysis.cpd().size());
         return analysis.cpd().iterator().next();

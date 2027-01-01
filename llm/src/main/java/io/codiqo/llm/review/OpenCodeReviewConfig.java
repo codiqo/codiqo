@@ -76,10 +76,10 @@ public class OpenCodeReviewConfig {
 
     /**
      * @param answers where the agents give their answers, each through its {@link AnswerTool}
-     * @param namingRules how a reviewer writes a unit's signature, one rule per language the commit changes
+     * @param rules what the languages the commit changes add to both agents' prompts
      * @param navigation whether the answer server also serves the {@link NavigationTool}s, which every agent may then call
      */
-    public ObjectNode build(RunArgs args, ReviewEndpoint endpoint, OpenCodeAnswerServer.Endpoint answers, String conventionGuidance, List<String> namingRules, ReviewTags tags,
+    public ObjectNode build(RunArgs args, ReviewEndpoint endpoint, OpenCodeAnswerServer.Endpoint answers, String conventionGuidance, LanguageRules rules, ReviewTags tags,
             boolean navigation) {
         JsonMapper mapper = JsonMapper.builder().build();
         ObjectNode toReturn = mapper.createObjectNode();
@@ -137,7 +137,7 @@ public class OpenCodeReviewConfig {
                 + " returns that review; its reply text is one sentence, not the review");
         reviewer.put("model", PROVIDER + "/" + args.getReviewReviewerModel());
         reviewer.put("steps", args.getReviewReviewerSteps());
-        reviewer.put("system", prompt("opencode/module-reviewer", AnswerTool.REVIEW, args.getReviewReviewerSteps(), args, conventionGuidance, namingRules, tags, navigation));
+        reviewer.put("system", prompt("opencode/module-reviewer", AnswerTool.REVIEW, args.getReviewReviewerSteps(), args, conventionGuidance, rules, tags, navigation));
         ArrayNode reviewerPermissions = reviewer.putArray("permissions");
         addReviewPermissions(reviewerPermissions, navigation);
         rule(reviewerPermissions, OpenCodeAnswerServer.calledName(AnswerTool.REVIEW.getToolName()), "*", "allow");
@@ -147,7 +147,7 @@ public class OpenCodeReviewConfig {
         coordinator.put("description", "Plans a whole-commit review, runs reviewer sub-agents in parallel and merges their findings");
         coordinator.put("model", PROVIDER + "/" + args.getReviewCoordinatorModel());
         coordinator.put("steps", args.getReviewCoordinatorSteps());
-        coordinator.put("system", prompt("opencode/review-coordinator", AnswerTool.ANSWER, args.getReviewCoordinatorSteps(), args, conventionGuidance, namingRules, tags, navigation));
+        coordinator.put("system", prompt("opencode/review-coordinator", AnswerTool.ANSWER, args.getReviewCoordinatorSteps(), args, conventionGuidance, rules, tags, navigation));
         ArrayNode coordinatorPermissions = coordinator.putArray("permissions");
         addReviewPermissions(coordinatorPermissions, navigation);
         rule(coordinatorPermissions, "subagent", "*", "deny");
@@ -262,7 +262,7 @@ public class OpenCodeReviewConfig {
      * The fence is the scoring prompt's own, which {@code ConventionGuidance} strips from every file, so a file cannot
      * close it early; Thymeleaf inserts a value as it is, so a {@code [(...)]} inside one is not evaluated.
      */
-    private static String prompt(String template, AnswerTool answer, int steps, RunArgs args, String conventionGuidance, List<String> namingRules, ReviewTags tags,
+    private static String prompt(String template, AnswerTool answer, int steps, RunArgs args, String conventionGuidance, LanguageRules rules, ReviewTags tags,
             boolean navigation) {
         Context ctx = answering(answer, args);
         ctx.setVariable("navigation", navigation);
@@ -278,7 +278,8 @@ public class OpenCodeReviewConfig {
         ctx.setVariable("referencesTool", OpenCodeAnswerServer.calledName(NavigationTool.REFERENCES.getToolName()));
         ctx.setVariable("implementationsTool", OpenCodeAnswerServer.calledName(NavigationTool.IMPLEMENTATIONS.getToolName()));
         ctx.setVariable("definitionTool", OpenCodeAnswerServer.calledName(NavigationTool.DEFINITION.getToolName()));
-        ctx.setVariable("namingRules", namingRules);
+        ctx.setVariable("namingRules", rules.getNamingRules());
+        ctx.setVariable("explainedChangesAccepted", rules.isExplainedChangesAccepted());
         ctx.setVariable("technicalTags", tags.getTechnical());
         ctx.setVariable("functionalTags", tags.getFunctional());
         ctx.setVariable("maxTasks", args.getReviewMaxTasks());

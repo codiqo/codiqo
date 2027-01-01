@@ -9,15 +9,22 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.io.filefilter.FileFilterUtils;
 import org.apache.commons.io.input.ProxyInputStream;
 import org.apache.commons.lang3.time.StopWatch;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.hash.HashCode;
+import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hashing;
 
 import io.codiqo.api.RunArgs;
@@ -29,6 +36,7 @@ import okhttp3.Response;
 
 public class Fetch implements Closeable {
     public static final Path CACHE = FileSystems.getDefault().getPath(System.getProperty("user.home"), ".cache", "fetch");
+    private static final String PART_PREFIX = "download";
     static {
         try {
             Files.createDirectories(CACHE);
@@ -62,7 +70,11 @@ public class Fetch implements Closeable {
         return transfer(logFactory, url, Optional.empty());
     }
     public Path download(LogFactory logFactory, URL url, String sha256) throws IOException {
-        return transfer(logFactory, url, Optional.of(sha256));
+        return download(logFactory, url, HashCode.fromString(sha256));
+    }
+    /** @param digest the file's SHA-256 or SHA-512, which its length tells apart */
+    public Path download(LogFactory logFactory, URL url, HashCode digest) throws IOException {
+        return transfer(logFactory, url, Optional.of(digest));
     }
     @Override
     public void close() throws IOException {
@@ -80,7 +92,7 @@ public class Fetch implements Closeable {
             }
         }
     }
-    private Path transfer(LogFactory logFactory, URL url, Optional<String> sha256) throws IOException {
+    private Path transfer(LogFactory logFactory, URL url, Optional<HashCode> digest) throws IOException {
         String external = url.toExternalForm();
         String fileName = external.substring(external.lastIndexOf('/') + 1);
         Path cached = cacheDir.resolve(fileName);
@@ -88,8 +100,8 @@ public class Fetch implements Closeable {
 
         if (Files.exists(cached)) {
             boolean intact = true;
-            if (sha256.isPresent()) {
-                intact = sha256.get().equals(sha256Of(cached));
+            if (digest.isPresent()) {
+                intact = digest.get().equals(digestOf(cached, digest.get()));
             }
             if (intact) {
                 return cached;
@@ -99,7 +111,7 @@ public class Fetch implements Closeable {
              * something other than this class) is deleted and downloaded again, since the cache is only a copy of the
              * release, and keeping it would fail every run on that runner or run a file nobody checked.
              */
-            logFactory.getLogger(Fetch.class).warn("cached %s does not match its SHA-256 %s; downloading it again from %s", cached, sha256.get(), url);
+            logFactory.getLogger(Fetch.class).warn("cached %s does not match its digest %s; downloading it again from %s", cached, digest.get(), url);
             Files.delete(cached);
         }
 
@@ -108,21 +120,20 @@ public class Fetch implements Closeable {
          * and reading the body. Writing the cache (a full or read-only disk) stays an IOException and halts the project,
          * since every later run on that runner would fail the same way and nobody would be told.
          */
-        Path temp = cacheDir.resolve(fileName + ".tmp");
         StopWatch stopWatch = StopWatch.createStarted();
-        Response response;
-        try {
-            response = http.newCall(request).execute();
-        } catch (IOException err) {
-            throw new DownloadFailedException("failed to download from: " + url, err);
-        }
-        try (response) {
+        /** a killed run leaves its part behind, and nothing else would ever take it out of a cache that CI saves and restores */
+        FileUtils.listFiles(cacheDir.toFile(), FileFilterUtils.and(
+                FileFilterUtils.prefixFileFilter(PART_PREFIX),
+                FileFilterUtils.ageFileFilter(Date.from(Instant.now().minus(Duration.ofDays(1))))), null).forEach(FileUtils::deleteQuietly);
+        /** a name of its own: two runs on one machine fetch the same file at once, and sharing one they mix their bytes or move it from under each other */
+        Path temp = Files.createTempFile(cacheDir, PART_PREFIX, ".tmp");
+        try (Response response = execute(request)) {
             if (response.isSuccessful()) {
                 try (InputStream in = new HostStream(response.body().byteStream(), url); OutputStream out = Files.newOutputStream(temp)) {
                     IOUtils.copy(in, out);
                 }
-                if (sha256.isPresent()) {
-                    requireDigest(temp, sha256.get(), url);
+                if (digest.isPresent()) {
+                    requireDigest(temp, digest.get(), url);
                 }
                 Files.move(temp, cached, StandardCopyOption.ATOMIC_MOVE);
                 stopWatch.stop();
@@ -133,22 +144,32 @@ public class Fetch implements Closeable {
             }
 
             throw new DownloadFailedException("failed to download from: " + url + " status: " + response.code());
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+    private Response execute(Request request) throws DownloadFailedException {
+        try {
+            return http.newCall(request).execute();
+        } catch (IOException err) {
+            throw new DownloadFailedException("failed to download from: " + request.url(), err);
         }
     }
     /**
      * A file whose digest differs is a failed download: it never enters the cache, the run stops and stores nothing, and
      * the next run downloads it again. Whether the host served a damaged or a replaced file, running it is never right.
      */
-    private static void requireDigest(Path file, String sha256, URL url) throws IOException {
-        String actual = sha256Of(file);
-        if (sha256.equals(actual)) {
+    private static void requireDigest(Path file, HashCode digest, URL url) throws IOException {
+        HashCode actual = digestOf(file, digest);
+        if (digest.equals(actual)) {
             return;
         }
         Files.delete(file);
-        throw new DownloadFailedException(url + " served a file whose SHA-256 is " + actual + ", not " + sha256);
+        throw new DownloadFailedException(url + " served a file whose digest is " + actual + ", not " + digest);
     }
-    private static String sha256Of(Path file) throws IOException {
-        return com.google.common.io.Files.asByteSource(file.toFile()).hash(Hashing.sha256()).toString();
+    private static HashCode digestOf(Path file, HashCode expected) throws IOException {
+        HashFunction function = expected.bits() == Hashing.sha512().bits() ? Hashing.sha512() : Hashing.sha256();
+        return com.google.common.io.Files.asByteSource(file.toFile()).hash(function);
     }
     /** the response body: a read that fails is the download host's (a reset or cut stream), never the runner's */
     private static final class HostStream extends ProxyInputStream {

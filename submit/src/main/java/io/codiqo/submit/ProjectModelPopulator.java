@@ -9,8 +9,10 @@ import java.util.List;
 import org.apache.commons.lang3.StringUtils;
 
 import io.codiqo.api.JvmProjectSpec;
+import io.codiqo.api.PackageProjectSpec;
 import io.codiqo.client.model.MavenModuleModel;
 import io.codiqo.client.model.ModuleModel;
+import io.codiqo.client.model.NpmModuleModel;
 import io.codiqo.submit.ModuleDependencies.ModuleDependency;
 import io.codiqo.util.RepositoryUrls;
 import lombok.RequiredArgsConstructor;
@@ -44,6 +46,8 @@ public class ProjectModelPopulator implements SubmissionPopulator {
                     moduleModel.getDependencyUsages().add(dependency.getUsage());
                 }
                 ctx.getProjectModel().getModules().add(moduleModel);
+            } else if (spec instanceof PackageProjectSpec module) {
+                ctx.getProjectModel().getModules().add(packageModule(ctx, module));
             }
         });
     }
@@ -74,6 +78,18 @@ public class ProjectModelPopulator implements SubmissionPopulator {
         toReturn.setBaseDirectory(projectDir.toString());
         toReturn.getSourceRoots().addAll(relativeRoots(workTree.resolve(projectDir), module.getCompileSourceRoots()));
         toReturn.getTestSourceRoots().addAll(relativeRoots(workTree.resolve(projectDir), module.getTestCompileSourceRoots()));
+        return toReturn;
+    }
+    private static ModuleModel packageModule(SubmissionContext ctx, PackageProjectSpec module) {
+        NpmModuleModel npmModuleModel = new NpmModuleModel();
+        npmModuleModel.setPackageName(module.getName());
+        npmModuleModel.setVersion(module.getVersion());
+
+        ModuleModel toReturn = new ModuleModel();
+        toReturn.setNpmInfo(npmModuleModel);
+        toReturn.setId(module.getId());
+        toReturn.setName(module.getName());
+        toReturn.setBaseDirectory(ctx.getWorkTree().relativize(module.getBaseDirectory().toPath()).normalize().toString());
         return toReturn;
     }
     private static List<String> relativeRoots(Path moduleDirectory, Collection<File> roots) {

@@ -58,6 +58,43 @@ public class FileKind {
      */
     boolean freeFormWhitespace;
 
+    /**
+     * Whether a file of this kind is scored although the analysis resolved no language for it, by what its path names.
+     * A submission built from the diff alone, after a broken build, resolves none, and its sources still have to be
+     * scored. A kind whose build never breaks a commit has no such submission: a file of it without a language lies in
+     * a repository whose run does not read that language, and scoring it there would pay for lines nobody analysed.
+     */
+    boolean scoredByPath;
+
+    /**
+     * Whether a formatter owns the layout of this kind, so a statement wrapped over other lines, a comma or semicolon at
+     * the end of one and the kind of quote mean nothing: the scorer sets aside a changed line whose tokens the other
+     * version of the code has too ({@code ReflowedLines}). It needs {@link #freeFormWhitespace}, and a kind whose quotes
+     * differ in meaning (a Java character and a string) must not claim it.
+     */
+    boolean formatterOwned;
+
+    /**
+     * Whether code of this kind lives outside every unit the analysis reports: a module's constants, tables of values
+     * and types, which no class encloses. A file changed only there has no unit to be scored by, so its lines are scored
+     * instead, at a build descriptor's discount.
+     */
+    boolean codeOutsideUnits;
+
+    /**
+     * Whether the same change to a unit of the same name in several files of one commit is work once, and a new unit
+     * another file held before is mostly not work. Projects of this kind often keep several similar applications side
+     * by side, and a unit written for one is copied into the others, so paying each copy in full would pay the number of
+     * applications ({@code RepeatedUnits}, {@code PortedUnits}).
+     */
+    boolean copiedAcrossApplications;
+
+    /**
+     * Whether a file of this kind that calls itself generated ({@link GeneratedHeader}) is left out of the score. Such
+     * files are committed beside the code that is written by hand, so no build directory tells them apart.
+     */
+    boolean generatedByHeader;
+
     @Builder.Default
     CallShape calls = CallShape.NONE;
 
@@ -74,6 +111,10 @@ public class FileKind {
     }
     public boolean isScoredBy(Scoring scoring) {
         return scoredBy == scoring;
+    }
+    /** Whether a file of this kind with this content was written by a tool, so its lines are nobody's work. */
+    public boolean isGenerated(String content) {
+        return generatedByHeader && GeneratedHeader.isPresent(content);
     }
     /** Whether a file of this name is of this kind by its whole name or a compound suffix, before any extension. */
     public boolean isNamed(String lowerCaseName) {

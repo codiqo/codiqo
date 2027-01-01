@@ -3,13 +3,16 @@ package io.codiqo.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.google.common.collect.Lists;
 
+import io.codiqo.api.BuildTool;
 import io.codiqo.api.LanguageSpec;
 import io.codiqo.api.LanguageSupport;
 import io.codiqo.api.RunArgs;
@@ -21,7 +24,7 @@ import io.codiqo.util.Fetch;
 
 class DefaultLanguageProcessorsRuntimeTest {
     @Test
-    void everyRegisteredLanguageDownloadsItsRuntime(@TempDir Path cache) throws Exception {
+    void everyLanguageOfTheRunDownloadsItsRuntime(@TempDir Path cache) throws Exception {
         List<String> downloaded = Lists.newArrayList();
         RunArgs args = new RunArgs();
         try (Fetch fetch = new Fetch(args, cache)) {
@@ -38,6 +41,10 @@ class DefaultLanguageProcessorsRuntimeTest {
         private Recording(String name, List<String> downloaded) {
             this.name = name;
             this.downloaded = downloaded;
+        }
+        @Override
+        public Set<BuildTool> buildTools() {
+            return EnumSet.allOf(BuildTool.class);
         }
         @Override
         public SourceLanguage language() {
