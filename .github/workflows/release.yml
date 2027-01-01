@@ -39,6 +39,25 @@ jobs:
             exit 1
           fi
 
+      # jdtls-extension compiles against the language server's library, which as a Maven artifact is only on
+      # repo.eclipse.org. That host answered 403 while the Eclipse Foundation had it shut down, and without a Maven
+      # cache for exactly these POMs nothing could be published. The server's archive in codiqo's own release holds the
+      # same classes. They go into the local repository under the version the POM names, so Maven does not ask that host
+      # for them. The plugins accept the archive only with the checksum in RunArgs, and so does this step.
+      - name: Install the language server's library from codiqo's own release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(mvn -B -ntp -q -N help:evaluate -Dexpression=jdtls-core.version -DforceStdout)
+          SHA256=$(sed -n 's/.*JDTLS_MIRRORED_SHA256 = "\(.*\)";/\1/p' api/src/main/java/io/codiqo/api/RunArgs.java)
+          gh release download "jdtls-${VERSION%.*}" --dir "$RUNNER_TEMP/jdtls"
+          ARCHIVE=$(ls "$RUNNER_TEMP"/jdtls/*.tar.gz)
+          echo "$SHA256  $ARCHIVE" | sha256sum --check
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/jdtls"
+          LIBRARY=$(ls "$RUNNER_TEMP"/jdtls/plugins/org.eclipse.jdt.ls.core_*.jar)
+          mvn -B -ntp -N install:install-file -Dfile="$LIBRARY" -DgroupId=org.eclipse.jdt.ls \
+            -DartifactId=org.eclipse.jdt.ls.core -Dversion="$VERSION" -Dpackaging=jar
+
       - name: Deploy release
         env:
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
