@@ -25,7 +25,9 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
+import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.escape.Escaper;
@@ -68,10 +70,11 @@ public class SecretRedaction {
     /** no variable of a run: what npm's user configuration holds is kept under this name beside the environment's own */
     private static final String NPMRC_VARIABLE = "CODIQO_NPMRC";
     /**
-     * npm reads the file this variable names instead of {@code ~/.npmrc}, and a login writes to it: GitHub's setup-node
-     * sets it for a registry, and npm's own documentation writes it in small letters, which it takes as well
+     * npm reads the file this variable names instead of {@code ~/.npmrc}: GitHub's setup-node sets it for a registry, and
+     * npm's own documentation writes it in small letters, which it takes as well
      */
-    private static final String NPMRC_LOCATION_VARIABLE = "NPM_CONFIG_USERCONFIG";
+    private static final List<String> NPMRC_LOCATION_VARIABLES = List.of("NPM_CONFIG_USERCONFIG", "npm_config_userconfig");
+    private static final String IN_HOME = "~/";
     private static final Set<String> ALWAYS = Sets.union(SETTINGS_VARIABLES, Set.of("CODIQO_API_KEY", NPMRC_VARIABLE));
     /** a line of a multi-line secret this long is part of a key; a shorter one can be any document's */
     private static final int KEY_LINE_LENGTH = 40;
@@ -96,22 +99,34 @@ public class SecretRedaction {
     }
     @VisibleForTesting
     public Map<String, String> withCredentialFiles(Map<String, String> process, Path home) {
+        Map<String, List<Path>> files = Map.of(
+                SETTINGS_VARIABLE, List.of(home.resolve(".m2").resolve("settings.xml")),
+                NPMRC_VARIABLE, npmConfigurations(process, home));
         try {
-            Map<String, Path> files = Map.of(
-                    SETTINGS_VARIABLE, home.resolve(".m2").resolve("settings.xml"),
-                    NPMRC_VARIABLE, home.resolve(StringUtils.firstNonEmpty(process.get(NPMRC_LOCATION_VARIABLE), process.get(StringUtils.lowerCase(NPMRC_LOCATION_VARIABLE)), ".npmrc")));
-
             Map<String, String> toReturn = Maps.newHashMap(process);
-            for (Map.Entry<String, Path> credentials : files.entrySet()) {
-                Path file = credentials.getValue();
-                if (BooleanUtils.and(new boolean[] { Files.isRegularFile(file), Files.isReadable(file) })) {
-                    toReturn.putIfAbsent(credentials.getKey(), new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+            for (Map.Entry<String, List<Path>> credentials : files.entrySet()) {
+                List<String> texts = Lists.newArrayList();
+                for (Path file : credentials.getValue()) {
+                    if (BooleanUtils.and(new boolean[] { Files.isRegularFile(file), Files.isReadable(file) })) {
+                        texts.add(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+                    }
+                }
+                if (CollectionUtils.isNotEmpty(texts)) {
+                    toReturn.putIfAbsent(credentials.getKey(), Joiner.on(StringUtils.LF).join(texts));
                 }
             }
             return toReturn;
         } catch (IOException err) {
             return ExceptionUtils.wrapAndThrow(err);
         }
+    }
+    /** the home directory's own beside the one a variable names, though npm reads only the latter: a login writes to whichever its tool knows */
+    private List<Path> npmConfigurations(Map<String, String> process, Path home) {
+        Stream<Path> named = NPMRC_LOCATION_VARIABLES.stream()
+                .map(process::get)
+                .filter(StringUtils::isNotEmpty)
+                .map(file -> Strings.CS.startsWith(file, IN_HOME) ? home.resolve(Strings.CS.removeStart(file, IN_HOME)) : Path.of(file));
+        return Stream.concat(Stream.of(home.resolve(".npmrc")), named).distinct().toList();
     }
     public void redact(JsonNode document, Map<String, String> environment) {
         List<String> secrets = secrets(environment);
@@ -173,7 +188,7 @@ public class SecretRedaction {
         Set<String> named = Sets.newHashSet(ALWAYS);
         named.addAll(Splitter.on(CharMatcher.anyOf(NAME_SEPARATORS)).trimResults().omitEmptyStrings().splitToList(environment.getOrDefault(REDACT_NAMES_VARIABLE, StringUtils.EMPTY)));
         SETTINGS_VARIABLES.stream().filter(environment::containsKey).forEach(name -> named.addAll(MavenSettingsSecrets.read(environment.get(name), environment).getVariables()));
-        named.addAll(NpmrcSecrets.variables(environment.getOrDefault(NPMRC_VARIABLE, StringUtils.EMPTY)));
+        named.addAll(NpmrcSecrets.read(environment.getOrDefault(NPMRC_VARIABLE, StringUtils.EMPTY), environment).getVariables());
         /** settings that name a file under {@code ${env.HOME}} do not make the home directory a secret */
         named.removeAll(SHELL_VARIABLES);
 
@@ -212,14 +227,18 @@ public class SecretRedaction {
         Set<String> users = Sets.newHashSet();
         for (String name : secretNames(environment)) {
             String value = environment.get(name);
-            values.add(value.strip());
-            if (SETTINGS_VARIABLES.contains(name)) {
+            if (NPMRC_VARIABLE.equals(name)) {
+                /** never the file as a whole: it can be the one line {@code save-exact=true}, which repositories have as well */
+                NpmrcSecrets npmrc = NpmrcSecrets.read(value, environment);
+                values.addAll(npmrc.getValues());
+                users.addAll(npmrc.getUsernames());
+            } else if (SETTINGS_VARIABLES.contains(name)) {
+                values.add(value.strip());
                 MavenSettingsSecrets settings = MavenSettingsSecrets.read(value, environment);
                 values.addAll(settings.getValues());
                 users.addAll(settings.getUsernames());
-            } else if (NPMRC_VARIABLE.equals(name)) {
-                values.addAll(NpmrcSecrets.values(value));
             } else {
+                values.add(value.strip());
                 /** a key inside a JSON credential is one line there, its line breaks escaped, and many once it is read */
                 Strings.CS.replace(value, "\\n", StringUtils.LF).lines().map(String::strip).filter(line -> line.length() >= KEY_LINE_LENGTH).forEach(values::add);
             }

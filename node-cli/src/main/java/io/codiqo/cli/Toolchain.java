@@ -215,11 +215,11 @@ public class Toolchain {
      */
     private static Optional<String> newestIn(NodeDistributions distributions, Map<String, String> versions, String range, String nodeVersion, String engines) throws IOException {
         Path node = distributions.install(RunArgs.ANALYSIS_NODE_VERSION);
-        Process process = new ProcessBuilder(
+        Process process = NodeDistributions.process(List.of(
                 node.resolve("bin/node").toString(),
                 "-e",
                 NEWEST_IN,
-                node.resolve("lib/node_modules/npm/node_modules/semver").toString()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                node.resolve("lib/node_modules/npm/node_modules/semver").toString())).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try (var in = process.getOutputStream()) {
             in.write(JsonMapper.shared().writeValueAsBytes(Map.of("versions", versions, "range", range, "node", nodeVersion, "engines", engines)));
         }

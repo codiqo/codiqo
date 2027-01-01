@@ -149,8 +149,18 @@ public class NodeDistributions {
     public static URL url(String address) throws IOException {
         return URI.create(address).toURL();
     }
+    /**
+     * A process of codiqo's own, without the {@code NODE_OPTIONS} a CI sets for the project's tools. An option this Node
+     * does not know, or a module to be loaded first by a path that leads nowhere from here, would end it as it starts, and
+     * the run with it, whatever the commit.
+     */
+    public static ProcessBuilder process(List<String> command) {
+        ProcessBuilder toReturn = new ProcessBuilder(command);
+        toReturn.environment().remove("NODE_OPTIONS");
+        return toReturn;
+    }
     private static void run(List<String> command) throws IOException {
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        Process process = process(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         int exit = exitCode(process);
         if (exit != 0) {

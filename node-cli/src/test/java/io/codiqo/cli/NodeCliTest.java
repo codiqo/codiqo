@@ -119,7 +119,7 @@ class NodeCliTest {
     @Test
     void aKilledRunHaltsTheProjectWithTheEndOfItsLog(@TempDir File directory) throws Exception {
         File repository = new File(directory, "checkout");
-        Path log = Files.writeString(directory.toPath().resolve("submit.log"), StringUtils.repeat('x', 100_000) + "\nKilled: 9\n");
+        Path log = Files.writeString(directory.toPath().resolve("submit.log"), StringUtils.repeat('x', 100_000) + "\ntests of the shop\nKilled: 9\n");
         try (Git git = repository(repository, REMOTE); CodiqoStub codiqo = new CodiqoStub()) {
             String commit = commit(git, Map.of("price.ts", "export const price = 1\n"));
             List<String> halt = List.of("codiqo.commitId=" + commit, "codiqo.haltReason=the step reached its deadline", "codiqo.haltLogFile=" + log);
@@ -128,8 +128,7 @@ class NodeCliTest {
 
             JsonNode sent = codiqo.sent("POST /api/v1/projects/acme:shop/halt");
             assertEquals("the step reached its deadline", sent.get("reason").asString());
-            assertTrue(sent.get("detail").asString().endsWith("x\nKilled: 9\n"), "the end of the log is what says how the run died");
-            assertTrue(sent.get("detail").asString().length() < 100_000);
+            assertEquals("tests of the shop\nKilled: 9\n", sent.get("detail").asString(), "a line cut in two may hold half a secret, which nothing recognises");
 
             codiqo.refuses("/halt");
             assertThrows(IOException.class, () -> run(repository, codiqo, "halt-project", halt.toArray(String[]::new)), "a halt nobody recorded lets the next run pay for the review again");
@@ -139,7 +138,8 @@ class NodeCliTest {
     @CsvSource(nullValues = "none", value = {
             "https://github.com/acme/shop.git, acme:shop, shop",
             "git@github.com:acme/shop.js, acme:shop.js, shop.js",
-            "ssh://git@gitlab.example.com:2222/acme/web/shop, acme.web:shop, shop",
+            "ssh://git@gitlab.example.com:2222/acme/web/shop, acme:web:shop, shop",
+            "https://gitlab.example.com/acme.web/shop.git, acme.web:shop, shop",
             "https://git.example.com/shop.git, shop, shop",
             "none, checkout, checkout" })
     void aProjectIsNamedByItsRepository(String remote, String code, String name, @TempDir File directory) throws Exception {
@@ -150,14 +150,36 @@ class NodeCliTest {
             assertEquals(name, project.getName());
         }
     }
+    /** what a mirror or a fork is called differs between two clones, and their commits would become two projects */
+    @Test
+    void aProjectIsNamedByOriginWhateverElseIsDeclaredBeforeIt(@TempDir File directory) throws Exception {
+        try (Git git = repository(new File(directory, "checkout"), StringUtils.EMPTY)) {
+            git.remoteAdd().setName("backup").setUri(new URIish("https://git.example.com/mirrors/shop.git")).call();
+            assertEquals("mirrors:shop", NodeCli.project(git.getRepository()).getCode());
+
+            git.remoteAdd().setName("origin").setUri(new URIish(REMOTE)).call();
+            assertEquals("acme:shop", NodeCli.project(git.getRepository()).getCode());
+        }
+    }
+    @Test
+    void aCommandNobodyKnowsIsAnsweredWithTheOnesThereAre(@TempDir File directory) throws Exception {
+        File repository = new File(directory, "checkout");
+        try (Git _ = repository(repository, REMOTE)) {
+            for (List<String> given : List.of(List.of("index"), List.<String>of())) {
+                IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> NodeCli.run(repository, given, new SlfLogFactory()));
+
+                assertTrue(err.getMessage().endsWith("is none of index-commits, submit-commit-analysis and halt-project"), err.getMessage());
+            }
+        }
+    }
     @Test
     void aCommandWithoutACredentialSaysHowToGiveOne(@TempDir File directory) throws Exception {
         File repository = new File(directory, "checkout");
         try (Git git = repository(repository, REMOTE)) {
             String commit = commit(git, Map.of("price.ts", "export const price = 1\n"));
-            Arguments arguments = new Arguments(List.of("codiqo.commitId=" + commit, "codiqo.apiKey=env:NO_SUCH_VARIABLE_IS_SET", "codiqo.haltReason=stopped"));
+            List<String> given = List.of("halt-project", "codiqo.commitId=" + commit, "codiqo.apiKey=env:NO_SUCH_VARIABLE_IS_SET", "codiqo.haltReason=stopped");
 
-            IOException err = assertThrows(IOException.class, () -> NodeCli.run(repository, "halt-project", arguments, new SlfLogFactory()));
+            IOException err = assertThrows(IOException.class, () -> NodeCli.run(repository, given, new SlfLogFactory()));
 
             assertTrue(err.getMessage().contains("codiqo.apiKey"), err.getMessage());
             assertFalse(err.getMessage().contains("job-token"), err.getMessage());
@@ -182,9 +204,9 @@ class NodeCliTest {
     }
     private static void run(File repository, CodiqoStub codiqo, String command, String... arguments) throws Exception {
         /** a CI gives every command the same settings, whether or not the command has a use for one */
-        List<String> given = Lists.newArrayList("codiqo.apiUrl=" + codiqo.url(), "codiqo.apiKey=" + CodiqoStub.API_KEY, "codiqo.prepareScript=generate");
+        List<String> given = Lists.newArrayList(command, "codiqo.apiUrl=" + codiqo.url(), "codiqo.apiKey=" + CodiqoStub.API_KEY, "codiqo.prepareScript=generate");
         given.addAll(List.of(arguments));
-        NodeCli.run(repository, command, new Arguments(given), new SlfLogFactory());
+        NodeCli.run(repository, given, new SlfLogFactory());
     }
     private static Git repository(File directory, String remote) throws Exception {
         Git toReturn = Git.init().setDirectory(directory).setInitialBranch("main").call();

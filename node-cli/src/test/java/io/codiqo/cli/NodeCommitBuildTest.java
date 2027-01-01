@@ -2,13 +2,13 @@ package io.codiqo.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.Test;
@@ -23,11 +24,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import com.google.common.base.Joiner;
 import com.google.common.collect.Maps;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.core.logging.SlfLogFactory;
+import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.util.Fetch;
+import io.codiqo.util.ProgressStage;
 
 class NodeCommitBuildTest {
     /** the caller has nothing to close then, so nobody else would delete it */
@@ -132,19 +136,41 @@ class NodeCommitBuildTest {
         args.setIgnoreDiagnostics(ignoreDiagnostics);
 
         Map<String, String> ui = Map.of("ui/package.json", "{\"name\": \"ui\", \"scripts\": {\"generate\": \"tsx generate.ts\"}}");
-        assertEquals(expected, String.join(", ", asked(args, directory, ui, "ui/price.ts")));
+        BuildVerdict.Passed tested = build(args, directory, ui, "ui/price.ts", ask(directory, "$2 $3"));
+
+        assertEquals(expected, Joiner.on(", ").join(asked(directory)));
+        assertEquals(ignoreCoverage, tested.getTestRun().isEmpty(), "a run of no tests would read as a package whose tests are gone");
     }
     /** it depends on no other package of the repository, so nothing is built before its tests */
     @Test
     void theOnlyPackageOfARepositoryHasNoDependencyToBuild(@TempDir File directory) throws Exception {
-        assertEquals(List.of("work: install --frozen-lockfile", "work: run generate", "work: eslint", "work: jest"), asked(new RunArgs(), directory, Map.of(), "price.ts"));
+        build(new RunArgs(), directory, Map.of(), "price.ts", ask(directory, "$2 $3"));
+
+        assertEquals(List.of("work: install --frozen-lockfile", "work: run generate", "work: eslint", "work: jest"), asked(directory));
     }
-    /** what the build of a commit that changes the file asks of the package manager and the tools, each with the directory it is asked in */
-    private static List<String> asked(RunArgs args, File directory, Map<String, String> packages, String changed) throws Exception {
+    /** shown as finished, it would hide from whoever follows the run why the commit has neither tests nor lint */
+    @Test
+    void anInstallThatFailedIsAFailedStage(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        args.setBuildProgressFile(new File(directory, "progress.tsv"));
+
+        build(args, directory, Map.of(), "price.ts", "exit 1");
+
+        List<String> ended = FileUtils.readLines(args.getBuildProgressFile(), StandardCharsets.UTF_8).stream()
+                .map(line -> StringUtils.split(line, ProgressStage.FIELD_SEPARATOR))
+                .filter(fields -> BooleanUtils.negate("STAGE_STARTED".equals(fields[1])))
+                .map(fields -> fields[1] + StringUtils.SPACE + fields[2])
+                .toList();
+        assertEquals(List.of("STAGE_FAILED install", "STAGE_FINISHED tests"), ended);
+    }
+    /**
+     * Builds a commit that changes the file, in a repository whose root has tests and a linter.
+     *
+     * @param packageManager the shell script that is run in its place
+     */
+    private static BuildVerdict.Passed build(RunArgs args, File directory, Map<String, String> packages, String changed, String packageManager) throws Exception {
         File repository = new File(directory, "shop");
-        Path asked = Files.createFile(directory.toPath().resolve("asked"));
-        String here = "echo \"${PWD##*/}: ";
-        try (Git git = Git.init().setDirectory(repository).call(); LocalRegistry registry = new LocalRegistry(directory.toPath().resolve("registry"), here + "$2 $3\" >> " + asked)) {
+        try (Git git = Git.init().setDirectory(repository).call(); LocalRegistry registry = new LocalRegistry(directory.toPath().resolve("registry"), packageManager)) {
             registry.publish("pnpm", "9.0.0", "{\"bin\": {\"pnpm\": \"bin/pnpm.cjs\"}}", "bin/pnpm.cjs");
             write(repository, ".nvmrc", LocalRegistry.NODE);
             write(repository, "package.json", "{\"name\": \"shop\", \"packageManager\": \"pnpm@9.0.0\", \"scripts\": {\"generate\": \"tsx generate.ts\", \"test\": \"jest\"}}");
@@ -152,7 +178,7 @@ class NodeCommitBuildTest {
                 write(repository, manifest.getKey(), manifest.getValue());
             }
             for (String tool : List.of("eslint", "jest")) {
-                write(repository, "node_modules/.bin/" + tool, "#!/bin/sh\n" + here + tool + "\" >> " + asked);
+                write(repository, "node_modules/.bin/" + tool, "#!/bin/sh\n" + ask(directory, tool));
                 assertTrue(new File(repository, "node_modules/.bin/" + tool).setExecutable(true));
             }
             commit(git);
@@ -165,11 +191,17 @@ class NodeCommitBuildTest {
             try (AutoCloseable _ = build.checkout()) {
                 build.compile();
                 build.modules();
-                build.test();
+                return assertInstanceOf(BuildVerdict.Passed.class, build.test());
             }
         }
-
-        return Files.readAllLines(asked).stream().distinct().toList();
+    }
+    /** a shell command that notes what was asked for, and in which directory */
+    private static String ask(File directory, String what) {
+        return "echo \"${PWD##*/}: " + what + "\" >> " + new File(directory, "asked");
+    }
+    private static List<String> asked(File directory) throws IOException {
+        File asked = new File(directory, "asked");
+        return asked.isFile() ? FileUtils.readLines(asked, StandardCharsets.UTF_8).stream().distinct().toList() : List.of();
     }
     private static Map<String, Set<Path>> byDirectory(Map<WorkspacePackage, Set<Path>> changed) {
         Map<String, Set<Path>> toReturn = Maps.newHashMap();

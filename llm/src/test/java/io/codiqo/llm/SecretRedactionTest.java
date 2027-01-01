@@ -14,7 +14,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -102,13 +102,35 @@ class SecretRedactionTest {
         assertEquals(registry + " _authToken=${REGISTRY_LOGIN}", modelReads(registry + " _authToken=${REGISTRY_LOGIN}", environment));
         assertEquals(Set.of("REGISTRY_LOGIN", "CODIQO_NPMRC"), SecretRedaction.secretBearing(environment));
     }
-    /** GitHub's setup-node names a file of its own, which every login of the job is then written to */
-    @ParameterizedTest
-    @ValueSource(strings = { "NPM_CONFIG_USERCONFIG", "npm_config_userconfig" })
-    void theNpmConfigurationIsTheFileTheEnvironmentNames(String variable, @TempDir Path home) throws Exception {
-        Path named = Files.writeString(home.resolve("ci.npmrc"), "//npm.example.com/:_authToken=npm_0123456789abcdef\n");
+    /** a proxy's password stands in its URL, a registry's user beside its password, and a variable holds what npm reads in its place */
+    @Test
+    void aModelRequestLosesEveryOtherCredentialOfTheNpmConfiguration(@TempDir Path home) throws Exception {
+        Files.writeString(home.resolve(".npmrc"), "https-proxy=http://builder:pr%40xy-w0rd@proxy.example.com:3128\nproxy=http://builder:${PROXY_LOGIN}@proxy.example.com:3128\n"
+                + "//npm.example.com/:username=deployer\n//npm.example.com/:_password=${REGISTRY_PASS}\n");
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("PROXY_LOGIN", "pr0xy-l0gin", "REGISTRY_PASS", base64("p&ss/w0rd-1"), "PATH", "/usr/bin"), home);
 
-        assertEquals("token ***", modelReads("token npm_0123456789abcdef", SecretRedaction.withCredentialFiles(Map.of(variable, named.toString()), home)));
+        assertEquals("http://builder:***@proxy.example.com:3128, typed ***, then ***",
+                modelReads("http://builder:pr%40xy-w0rd@proxy.example.com:3128, typed pr@xy-w0rd, then pr0xy-l0gin", environment));
+        assertEquals("password ***, Basic ***", modelReads("password p&ss/w0rd-1, Basic " + base64("deployer:p&ss/w0rd-1"), environment));
+        assertEquals(Set.of("PROXY_LOGIN", "REGISTRY_PASS", "CODIQO_NPMRC"), SecretRedaction.secretNames(environment));
+    }
+    /** GitHub's setup-node names a file of its own, and a login writes to that one or to the home directory's, whichever its tool knows */
+    @ParameterizedTest
+    @CsvSource({ "NPM_CONFIG_USERCONFIG, false", "npm_config_userconfig, false", "NPM_CONFIG_USERCONFIG, true" })
+    void theNpmConfigurationIsTheFileTheEnvironmentNamesAndTheHomeDirectorysOwn(String variable, boolean fromHome, @TempDir Path home) throws Exception {
+        Path named = Files.writeString(home.resolve("ci.npmrc"), "//npm.example.com/:_authToken=npm_0123456789abcdef");
+        Files.writeString(home.resolve(".npmrc"), "//old.example.com/:_authToken=npm_fedcba9876543210\n");
+
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of(variable, fromHome ? "~/ci.npmrc" : named.toString()), home);
+
+        assertEquals("tokens *** and ***", modelReads("tokens npm_0123456789abcdef and npm_fedcba9876543210", environment));
+    }
+    /** masked as a whole, it would take the same line out of the repository's own configuration, which the agents review */
+    @Test
+    void anNpmConfigurationWithoutALoginIsNoSecret(@TempDir Path home) throws Exception {
+        Files.writeString(home.resolve(".npmrc"), "save-exact=true\n");
+
+        assertEquals("save-exact=true", modelReads("save-exact=true", SecretRedaction.withCredentialFiles(Map.of("PATH", "/usr/bin"), home)));
     }
     /** a tool call's arguments are JSON inside a string, a key is printed line by line, and a mixed-case password is no word */
     @Test

@@ -8,7 +8,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -18,6 +17,7 @@ import org.eclipse.jgit.lib.Repository;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
+import com.google.common.collect.Iterables;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
@@ -51,11 +51,12 @@ public class NodeCli {
     public static final String PREPARE_SCRIPT = "codiqo.prepareScript";
 
     public void main(String[] arguments) throws Exception {
-        List<String> given = Arrays.asList(arguments);
-        run(new File(StringUtils.EMPTY).getAbsoluteFile(), given.getFirst(), new Arguments(given.subList(1, given.size())), new SlfLogFactory());
+        run(new File(StringUtils.EMPTY).getAbsoluteFile(), Arrays.asList(arguments), new SlfLogFactory());
     }
     @VisibleForTesting
-    public void run(File directory, String command, Arguments arguments, LogFactory logFactory) throws Exception {
+    public void run(File directory, List<String> given, LogFactory logFactory) throws Exception {
+        String command = Iterables.getFirst(given, StringUtils.EMPTY);
+        Arguments arguments = new Arguments(given.stream().skip(1).toList());
         /** a CI gives every command the same settings, and only the analysis runs a package's tests */
         Optional<String> prepare = arguments.take(PREPARE_SCRIPT);
         try (Repository git = JGit.openRepository(directory)) {
@@ -63,7 +64,7 @@ public class NodeCli {
                 case "index-commits" -> indexCommits(git, arguments, logFactory.getLogger(CommitIndexRun.class));
                 case "submit-commit-analysis" -> submitCommitAnalysis(git, arguments, prepare, logFactory);
                 case "halt-project" -> haltProject(git, arguments, logFactory.getLogger(ProjectHalts.class));
-                default -> throw new IllegalArgumentException(command + " is none of index-commits, submit-commit-analysis and halt-project");
+                default -> throw new IllegalArgumentException("'" + command + "' is none of index-commits, submit-commit-analysis and halt-project");
             }
         }
     }
@@ -134,8 +135,8 @@ public class NodeCli {
                 logFactory);
     }
     /**
-     * The project a repository of Node packages is: its owner and its own name from its remote, as {@code owner:name}, its
-     * name alone on a host without owners, or its folder without a remote. The root manifest is not asked: its name is
+     * The project a repository of Node packages is: the path of its remote, as {@code owner:name} or with every group of a
+     * nested one ({@code group:team:name}), or its folder without a remote. The root manifest is not asked: its name is
      * optional, and two repositories may share it, whose commits would then become one project's.
      */
     @VisibleForTesting
@@ -145,9 +146,8 @@ public class NodeCli {
         Optional<String> remote = JGit.detectRemoteUrl(git);
         if (remote.isPresent()) {
             List<String> path = Splitter.on('/').omitEmptyStrings().splitToList(Strings.CS.removeEnd(RepositoryUrls.toUri(remote.get()).getPath(), Constants.DOT_GIT_EXT));
-            List<String> owner = path.subList(0, path.size() - 1);
             name = path.getLast();
-            code = CollectionUtils.isEmpty(owner) ? name : Joiner.on('.').join(owner) + ":" + name;
+            code = Joiner.on(':').join(path);
         }
         return new AnalysedProject(code, name, new ClientInfoModel().name("codiqo-node-cli").buildTool(ClientInfoModel.BuildToolEnum.OTHER));
     }

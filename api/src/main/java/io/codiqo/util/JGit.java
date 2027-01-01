@@ -421,8 +421,10 @@ public class JGit {
     public static boolean isDetachedHead(String branch) {
         return StringUtils.isBlank(branch) || DETACHED_HEAD_SHA.matcher(branch).matches();
     }
+    /** of {@code origin}, as a clone and a CI's checkout call it, whatever mirror or fork is declared before it, else of the first remote */
     public static Optional<String> detectRemoteUrl(Repository repo) {
-        return detectRemoteUrls(repo).stream().findFirst();
+        return Optional.ofNullable(StringUtils.trimToNull(repo.getConfig().getString("remote", Constants.DEFAULT_REMOTE_NAME, "url")))
+                .or(() -> detectRemoteUrls(repo).stream().findFirst());
     }
     public static Set<String> detectRemoteUrls(Repository repo) {
         StoredConfig config = repo.getConfig();

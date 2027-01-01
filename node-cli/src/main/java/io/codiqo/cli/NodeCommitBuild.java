@@ -125,34 +125,37 @@ public final class NodeCommitBuild implements CommitBuild {
     }
     @Override
     public BuildVerdict compile() throws Exception {
-        try (ProgressStage stage = ProgressStage.start(args, "install")) {
-            compileTook = setUp();
-            stage.succeeded();
-        }
-        return BuildVerdict.passed(Optional.of(compileTook));
-    }
-    private Duration setUp() throws IOException {
         StopWatch stopWatch = StopWatch.createStarted();
         /** what an earlier run of the commit left there would be read as this run's when a tool does not start */
         FileUtils.deleteDirectory(reports());
         /** only the tests and the linter are the project's own tools; without either, its sources are all that is read */
         if (BooleanUtils.or(new boolean[] { BooleanUtils.negate(args.isIgnoreCoverage()), BooleanUtils.negate(args.isIgnoreDiagnostics()) })) {
-            try {
-                ToolPins pins = ToolPins.read(args.getGit().getWorkTree());
-                log.info("the commit pins %s and %s", pins.getNode().map(ToolPins.Pin::toString).orElse("no Node"), pins.getPackageManager());
-                Toolchain toolchain = Toolchain.install(pins, commitDate(), new File(temp, "tools"), logFactory, fetch);
-                log.info("using Node %s and %s %s", toolchain.getNodeVersion(), toolchain.getPackageManager(), toolchain.getPackageManagerVersion());
-                installed = install(toolchain, args.getBuildTimeout().minus(stopWatch.getDuration()));
-            } catch (IllegalArgumentException err) {
-                /**
-                 * Only what the commit itself asks for in vain. An outage, a full disk or a Node that does not start here
-                 * is an IOException and ends the run: scored now, the commit would stay without tests and lint for good,
-                 * and a later run can do better.
-                 */
-                log.warn("the commit's toolchain could not be set up, so it is analysed without tests and lint: %s", err);
+            try (ProgressStage stage = ProgressStage.start(args, "install")) {
+                installed = setUp(stopWatch);
+                if (installed.isPresent()) {
+                    stage.succeeded();
+                }
             }
         }
-        return stopWatch.getDuration();
+        compileTook = stopWatch.getDuration();
+        return BuildVerdict.passed(Optional.of(compileTook));
+    }
+    private Optional<Toolchain> setUp(StopWatch stopWatch) throws IOException {
+        try {
+            ToolPins pins = ToolPins.read(args.getGit().getWorkTree());
+            log.info("the commit pins %s and %s", pins.getNode().map(ToolPins.Pin::toString).orElse("no Node"), pins.getPackageManager());
+            Toolchain toolchain = Toolchain.install(pins, commitDate(), new File(temp, "tools"), logFactory, fetch);
+            log.info("using Node %s and %s %s", toolchain.getNodeVersion(), toolchain.getPackageManager(), toolchain.getPackageManagerVersion());
+            return install(toolchain, args.getBuildTimeout().minus(stopWatch.getDuration()));
+        } catch (IllegalArgumentException err) {
+            /**
+             * Only what the commit itself asks for in vain. An outage, a full disk or a Node that does not start here is an
+             * IOException and ends the run: scored now, the commit would stay without tests and lint for good, and a later
+             * run can do better.
+             */
+            log.warn("the commit's toolchain could not be set up, so it is analysed without tests and lint: %s", err);
+            return Optional.empty();
+        }
     }
     @Override
     public BuildVerdict modules() throws Exception {
@@ -217,6 +220,9 @@ public final class NodeCommitBuild implements CommitBuild {
         }
         /** a package's build may rewrite tracked files, its manifest's exports among them, and the analysis reads the commit's own */
         git(args.getGit().getWorkTree(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "HEAD", "--", ".");
+        if (args.isIgnoreCoverage()) {
+            return BuildVerdict.passed(Optional.of(stopWatch.getDuration()));
+        }
 
         TestRun run = JestResults.read(args.getGit().getWorkTree(), tested.keySet().stream().map(WorkspacePackage::testResults).filter(File::isFile).toList());
         if (unfinished > 0) {

@@ -10,6 +10,7 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import lombok.experimental.UtilityClass;
@@ -19,11 +20,12 @@ import lombok.experimental.UtilityClass;
 public class Command {
     public static final int TIMED_OUT = -1;
     /**
-     * The variable the CI keeps Codiqo's own key in. An install, a test run and a lint run scripts of the commit and of
-     * every package it depends on, and one of them that collects the environment would take the key with it. None of
-     * them needs it, unlike a registry's login, which stays.
+     * How the variables begin that are Codiqo's own: its API key, the key a hidden project's names are hashed with, and
+     * every input of its GitLab template, the Maven settings with their passwords among them. An install, a test run and a
+     * lint run scripts of the commit and of every package it depends on, and one of them that collects the environment
+     * would take these with it. None of them needs one, unlike a registry's login, which stays.
      */
-    private static final String API_KEY_VARIABLE = "CODIQO_API_KEY";
+    private static final String OWN_VARIABLES = "CODIQO_";
     /** a sequence that tells a terminal to change the colour, to clear the line or to move on it, and any control character that is no white space */
     private static final Pattern UNPRINTABLE = Pattern.compile("\\N{ESCAPE}\\[[;?\\d]*[A-Za-z]|[\\p{Cntrl}&&\\S]");
 
@@ -36,7 +38,7 @@ public class Command {
         FileUtils.forceMkdirParent(output);
         ProcessBuilder builder = new ProcessBuilder(command).directory(directory).redirectErrorStream(true).redirectOutput(output);
         builder.environment().putAll(environment);
-        builder.environment().remove(API_KEY_VARIABLE);
+        builder.environment().keySet().removeIf(name -> Strings.CS.startsWith(name, OWN_VARIABLES));
         Process process = builder.start();
         process.getOutputStream().close();
         try {

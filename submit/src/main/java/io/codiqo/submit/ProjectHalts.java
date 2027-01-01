@@ -112,14 +112,18 @@ public class ProjectHalts {
             return false;
         }
     }
-    /** the end of a killed run's log, where its last words are: a build log runs to hundreds of megabytes, and no more than a halt's detail is read */
+    /**
+     * The end of a killed run's log, where its last words are: a build log runs to hundreds of megabytes, and no more than
+     * a halt's detail is read. It starts with a whole line, since half a secret is none that the redaction recognises.
+     */
     public String tailOf(File log) throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(log, "r")) {
             long start = Math.max(0L, file.length() - DETAIL_LIMIT);
             byte[] tail = new byte[Math.toIntExact(file.length() - start)];
             file.seek(start);
             file.readFully(tail);
-            return new String(tail, StandardCharsets.UTF_8);
+            String toReturn = new String(tail, StandardCharsets.UTF_8);
+            return start > 0 ? StringUtils.substringAfter(toReturn, StringUtils.LF) : toReturn;
         }
     }
     /**
