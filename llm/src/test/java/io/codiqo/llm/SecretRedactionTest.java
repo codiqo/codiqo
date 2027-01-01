@@ -116,24 +116,61 @@ class SecretRedactionTest {
     }
     /**
      * What a person types into the file: a comment that leaves a variable's brace open, a comment behind a token, a key in
-     * quotes, a login that is switched off, a token in the place of a user and its password, and a proxy's password with
-     * the sign that ends it in a URL.
+     * quotes, a login that is switched off, a token in the place of a user and its password, and a token in quotes with the
+     * sign that begins a comment. A proxy's password can hold the sign that ends it, whose first part is then no secret of
+     * its own, the one that begins a query, or the one that ends a text in XML, in angle brackets too; its user can be an
+     * e-mail address, a comment or a query can name one behind the host, pnpm takes the proxy without a scheme, and a variable
+     * can hold all of it, a password with a comment's sign included. A template holds no password, only the name of an XML
+     * element that the code under review may use.
      */
     @Test
     void aModelRequestLosesTheLoginsOfAnNpmConfigurationWrittenByHand(@TempDir Path home) throws Exception {
-        Files.writeString(home.resolve(".npmrc"), "; the job sets ${NPM_TOKEN\n//a.example.com/:_authToken=token-first;of the robot\n\"//b.example.com/:_authToken\" = token-second\n"
-                + "; //c.example.com/:_authToken=token-third\n//d.example.com/:_auth=" + base64("token-fourth") + "\nhttps-proxy=http://builder:pr@xy-w0rd@proxy.example.com:3128\ncache=${HOME}/.npm\n");
-        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("PATH", "/usr/bin"), home);
+        Files.writeString(home.resolve(".npmrc"), """
+                ; the job sets ${NPM_TOKEN
+                //a.example.com/:_authToken=token-first;of the robot
+                "//b.example.com/:_authToken" = token-second
+                ; //c.example.com/:_authToken=token-third;of the robot
+                //d.example.com/:_auth=%s
+                //e.example.com/:_authToken="token#fifth"
+                proxy=http://builder:frontend-app@home@proxy.example.com:3128
+                proxy=http://builder@example.com:proxy-second@proxy.example.com:3128
+                proxy=builder:proxy-third@proxy.example.com:3128
+                proxy=http://builder:proxy<fourth@proxy.example.com:3128;ask@example.com
+                proxy=${JOB_PROXY};ask@example.com
+                proxy=http://builder:proxy-sixth@proxy.example.com?contact=ask@example.com
+                proxy=http://builder:p@ss?seventh@proxy.example.com:3128
+                proxy=http://builder:%%3Cproxy-8%%3E@proxy.example.com:3128
+                ; proxy=http://<user>:<password>@proxy.example.com:3128
+                cache=${HOME}/.npm
+                """.formatted(base64("token-fourth")));
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("JOB_PROXY", "http://builder:proxy;fifth@proxy.example.com", "PATH", "/usr/bin"), home);
 
-        assertEquals("***;of the robot, ***, ***, ***, ***", modelReads("token-first;of the robot, token-second, token-third, token-fourth, pr@xy-w0rd", environment));
+        assertEquals("***, ***, ***, ***, ***", modelReads("token-first, token-second, token-third, token-fourth, token#fifth", environment));
+        assertEquals("***, ***, ***, ***, ***, ***, ***, ***; import frontend-app; <password>",
+                modelReads("frontend-app@home, proxy-second, proxy-third, proxy<fourth, proxy;fifth, proxy-sixth, p@ss?seventh, <proxy-8>; import frontend-app; <password>", environment));
     }
-    /** pnpm takes the text behind the name when the variable has no value, and the file shows it either way */
+    /**
+     * pnpm then takes the default behind the name, which can be a whole address or a part of a login, and which is a login
+     * that the file holds even if the variable has a value. Without one the login is unknown, and neither its fixed part nor the line that names the
+     * variable leaves the code under review.
+     */
     @Test
-    void theDefaultBehindAVariableOfTheNpmConfigurationIsALoginToo(@TempDir Path home) throws Exception {
-        Files.writeString(home.resolve(".npmrc"), "//a.example.com/:_authToken=${ABSENT:-default-first}\n//b.example.com/:_authToken=${PRESENT-default-second}\n");
+    void aVariableOfTheNpmConfigurationCanHaveNoValue(@TempDir Path home) throws Exception {
+        Files.writeString(home.resolve(".npmrc"), """
+                //a.example.com/:_password=${ABSENT:-%s}
+                //b.example.com/:_authToken=${ABSENT-default-second}
+                //c.example.com/:_authToken=${PRESENT:-default-third};of the robot
+                https-proxy=${PRESENT:-http://builder:default-fourth@proxy.example.com}
+                //f.example.com/:_authToken=npm_${PRESENT:-default-sixth}
+                //d.example.com/:_authToken=NpmToken.${ABSENT}
+                //e.example.com/:_authToken=token-fifth;${ABSENT}
+                """.formatted(base64("default-first")));
         Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("PRESENT", "job-login-value", "PATH", "/usr/bin"), home);
 
-        assertEquals("***, ***, ***", modelReads("default-first, default-second, job-login-value", environment));
+        assertEquals("***, ***, ***, ***, ***, ***, ***",
+                modelReads("default-first, default-second, default-third, default-fourth, job-login-value, token-fifth, default-sixth", environment));
+        String code = "NpmToken.parse(text); //d.example.com/:_authToken=NpmToken.${ABSENT}";
+        assertEquals(code, modelReads(code, environment));
     }
     /** GitHub's setup-node names a file of its own, and a login writes to that one or to the home directory's, whichever its tool knows */
     @ParameterizedTest
@@ -209,15 +246,17 @@ class SecretRedactionTest {
                 <settings><mirrors>
                   <mirror><url>https://mirror-user:url%40pass+1@repo.example.com/maven</url></mirror>
                   <mirror><url>https://bot:50%off@repo.example.com/maven</url></mirror>
-                  <mirror><url>https://bot:raw@sign@repo.example.com/maven</url></mirror>
+                  <mirror><url>https://bot:raw@sign&#38;1@repo.example.com/maven</url></mirror>
+                  <mirror><url>https://bot:asked-1@repo.example.com?contact=bot@example.com</url></mirror>
+                  <mirror><url>https://robot@example.com:mailed-1@repo.example.com/maven</url></mirror>
                   <mirror><url>https://bot:${env.MIRROR_PW}@repo.example.com:8443/maven</url></mirror>
                   <mirror><url>https://repo.example.com:8443/@scope/maven</url></mirror>
                 </mirrors></settings>
                 """, Map.of());
 
-        assertEquals(Set.of("", "url%40pass+1", "url@pass+1", "50%off", "raw@sign"), settings.getValues());
+        assertEquals(Set.of("", "url%40pass+1", "url@pass+1", "50%off", "raw@sign&#38;1", "raw@sign&1", "asked-1", "asked-1@repo.example.com?contact=bot", "mailed-1"), settings.getValues());
         assertEquals(Set.of("MIRROR_PW"), settings.getVariables());
-        assertEquals(Set.of("mirror-user", "bot"), settings.getUsernames());
+        assertEquals(Set.of("mirror-user", "bot", "robot@example.com"), settings.getUsernames());
     }
     /** a short password that mixes both cases and digits is masked, and a variable that contains it does not reach the agents */
     @Test

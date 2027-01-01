@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +29,7 @@ import com.google.common.base.Joiner;
 import com.google.common.collect.Maps;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.testing.TestRun;
 import io.codiqo.core.logging.SlfLogFactory;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.util.Fetch;
@@ -163,6 +165,17 @@ class NodeCommitBuildTest {
                 .map(fields -> fields[1] + StringUtils.SPACE + fields[2])
                 .toList();
         assertEquals(List.of("STAGE_FAILED install", "STAGE_FINISHED tests"), ended);
+    }
+    /** the commit has tests that nobody ran, so its score is held until somebody accepts it */
+    @Test
+    void anInstallThatRanOutOfTimeHoldsTheTestsItLeftNoTimeFor(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        args.setBuildTimeout(Duration.ofSeconds(5));
+
+        BuildVerdict.Passed tested = build(args, directory, Map.of(), "price.ts", "sleep 60");
+
+        String reason = tested.getTestRun().flatMap(TestRun::getCutOff).orElseThrow();
+        assertTrue(reason.startsWith("the tests of 1 of 1 changed packages did not finish within the build's time limit (PT5S)"), reason);
     }
     /**
      * Builds a commit that changes the file, in a repository whose root has tests and a linter.

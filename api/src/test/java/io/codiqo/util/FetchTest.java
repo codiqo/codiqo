@@ -45,6 +45,7 @@ class FetchTest {
     private static final String OTHER_SHA256 = Hashing.sha256().hashBytes(new byte[1]).toString();
     private static final int REQUEST_BUFFER = 8192;
 
+    /** the GitHub Action looks for a 429 in these words, waits and tries the commit once more */
     @Test
     void anErrorStatusIsAFailedDownload(@TempDir Path cache) throws Exception {
         HttpServer server = serve(exchange -> {
@@ -54,7 +55,7 @@ class FetchTest {
         try (Fetch fetch = new Fetch(new RunArgs(), cache)) {
             DownloadFailedException err = assertThrows(DownloadFailedException.class, () -> fetch.download(logs(), url(server)));
 
-            assertTrue(err.getMessage().endsWith("status: " + UNAVAILABLE), err.getMessage());
+            assertTrue(err.getMessage().endsWith("status code: " + UNAVAILABLE), err.getMessage());
         } finally {
             server.stop(0);
         }

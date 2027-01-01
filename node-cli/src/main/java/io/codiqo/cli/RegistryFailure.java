@@ -63,6 +63,8 @@ public class RegistryFailure {
             *─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: * error ({status} *
             *error Error: Request failed "{status} *
             *error An unexpected error occurred: "Request failed ?"{status} *
+            *error Error: Request "http*" returned a {status}
+            *error An unexpected error occurred: "Request ?"http*" returned a {status}".
             *npm error code E{status}
             """;
     /** a variable that .npmrc names is not set, as a rule the login's; the releases that do not end there ask the registry without it */
@@ -125,6 +127,7 @@ public class RegistryFailure {
             *─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_DECODE_ERROR: *
             *─▶ Failed to fetch http*: error sending request*
             *─▶ Failed to fetch http*: error decoding response body*
+            *error Received malformed response from registry for undefined. *
             *npm error code FETCH_ERROR
             *npm error code ENOTFOUND
             *npm error code EAI_AGAIN
