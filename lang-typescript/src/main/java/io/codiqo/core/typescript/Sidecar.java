@@ -24,6 +24,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.node.NodeDistributions;
 import io.codiqo.util.Fetch;
+import tools.jackson.core.json.JsonWriteFeature;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -35,7 +36,11 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public class Sidecar implements Closeable {
     private static final List<String> SCRIPTS = List.of("main.cjs", "units.cjs", "project.cjs", "navigation.cjs");
-    private static final JsonMapper JSON = JsonMapper.shared();
+    /**
+     * Writes ASCII, every other character escaped: the line reader of Node 24 and newer ends a line at a LINE SEPARATOR and
+     * at a PARAGRAPH SEPARATOR as well, so a source that holds one would cut its request in two and end the run.
+     */
+    private static final JsonMapper JSON = JsonMapper.builder().enable(JsonWriteFeature.ESCAPE_NON_ASCII).build();
 
     /** holds what the process runs and writes, and is deleted when it ends */
     private final Path directory;

@@ -33,7 +33,7 @@ import lombok.experimental.UtilityClass;
 public class ProjectHalts {
     /** the request model's limits; a longer reason or detail would make the server refuse the halt itself */
     private static final int REASON_LIMIT = 2000;
-    private static final int DETAIL_LIMIT = 65536;
+    private static final int DETAIL_LIMIT = 64 * 1024;
     private static final String SEPARATOR = "; ";
     /** the shortest length {@link StringUtils#abbreviate(String, int)} accepts: room for one character and its ellipsis */
     private static final int MIN_ABBREVIATION = 4;

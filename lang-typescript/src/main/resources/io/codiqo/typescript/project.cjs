@@ -246,6 +246,8 @@ module.exports = function (ts, units) {
       getCancellationToken: () => ({ isCancellationRequested: () => performance.now() > deadline }),
       getScriptFileNames: () => files,
       getScriptVersion: () => '1',
+      /** the work tree does not change while it is open: without this, every question makes the compiler look at each of its files again */
+      getProjectVersion: () => '1',
       getScriptSnapshot: (path) => (known.has(path) || nodePath.basename(path).startsWith('lib.')) && fs.existsSync(path) ? snapshotOf(path) : undefined,
       getCurrentDirectory: () => root,
       getCompilationSettings: () => options,

@@ -47,6 +47,9 @@ const methods = {
   callers: ({ units: asked }) => asked.map(({ path, position }) => project.callers(path, position)),
 };
 
+/** a token's image, where it starts and where it ends */
+const TOKEN_FIELDS = 3;
+
 /**
  * Every run of {window} tokens of a unit, as a string with one letter per token. A token has the same letter in every
  * file. Two tokens share one when a repository has more of them than there are letters: a unit is then read for
@@ -54,7 +57,7 @@ const methods = {
  */
 function runs(tokens, window, letters) {
   let text = '';
-  for (let i = 0; i < tokens.length; i += 3) {
+  for (let i = 0; i < tokens.length; i += TOKEN_FIELDS) {
     if (!letters.has(tokens[i])) letters.set(tokens[i], String.fromCharCode(letters.size));
     text += letters.get(tokens[i]);
   }

@@ -11,7 +11,13 @@ module.exports = function (ts, units) {
   /** enough for a function of ordinary length to show whole */
   const LINES_AFTER = 40;
   const MAX_LINE_LENGTH = 240;
-  const MAX_BY_NAME = 20;
+  /**
+   * A name can have hundreds of declarations, an answer lists the first 40, and OpenCode cuts one that is longer than
+   * 51,200 bytes. So past the first figure each is shown with the second's lines: an agent sees which one it means, and
+   * asks again with its file and line.
+   */
+  const MAX_SHOWN_WHOLE = 3;
+  const LINES_AFTER_OF_MANY = 6;
   /** the compiler's, whose line numbers the answers carry */
   const LINE_BREAK = /\r\n|[\r\n\p{Line_Separator}\p{Paragraph_Separator}]/u;
   /** alone or after what qualifies it: total, order.total, this.#load */
@@ -181,9 +187,11 @@ module.exports = function (ts, units) {
     function isType({ parent }) {
       return Boolean(parent) && (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent) || ts.isTypeParameterDeclaration(parent));
     }
+    /** by path, for one question: a name can be declared or used thousands of times in one file */
+    const linesOf = new Map();
     function place(path, line, member, before, after) {
-      const lines = written.get(path).split(LINE_BREAK);
-      const excerpt = lines.slice(Math.max(0, line - 1 - before), line + after).map((text) => text.slice(0, MAX_LINE_LENGTH)).join('\n');
+      if (!linesOf.has(path)) linesOf.set(path, written.get(path).split(LINE_BREAK));
+      const excerpt = linesOf.get(path).slice(Math.max(0, line - 1 - before), line + after).map((text) => text.slice(0, MAX_LINE_LENGTH)).join('\n');
       return { path, line, member, excerpt: before + after === 0 ? excerpt.trim() : excerpt };
     }
     const placeAt = (path, position, before = 0, after = 0) => place(path, lineOf(source(path), position), undefined, before, after);
@@ -191,11 +199,11 @@ module.exports = function (ts, units) {
     /** a name the file does not hold, looked for among everything the repository declares, a member as {Type.member} */
     function byName(symbol) {
       const { qualifier, name } = parts(symbol);
-      return service.getNavigateToItems(name, undefined, undefined, true)
+      const found = service.getNavigateToItems(name, undefined, undefined, true)
         .filter((item) => item.name === name && item.matchKind === 'exact' && known.has(item.fileName))
-        .filter((item) => !qualifier || item.containerName === qualifier)
-        .slice(0, MAX_BY_NAME)
-        .map(({ fileName, textSpan }) => placeAt(fileName, textSpan.start, LINES_BEFORE, LINES_AFTER));
+        .filter((item) => !qualifier || item.containerName === qualifier);
+      const after = found.length > MAX_SHOWN_WHOLE ? LINES_AFTER_OF_MANY : LINES_AFTER;
+      return found.map(({ fileName, textSpan }) => placeAt(fileName, textSpan.start, LINES_BEFORE, after));
     }
     const questions = {
       callers(at, symbol) {
@@ -258,6 +266,8 @@ module.exports = function (ts, units) {
           return { refused: `the compiler did not find the ${question} of \`${symbol}\` within ${timeout / 1000} s: grep the repository for its name` };
         }
         throw error;
+      } finally {
+        linesOf.clear();
       }
     };
   };
