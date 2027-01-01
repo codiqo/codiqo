@@ -20,6 +20,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.google.common.collect.Maps;
 
@@ -36,10 +38,26 @@ class NodeCommitBuildTest {
             args.setGit(git.getRepository());
             FileUtils.deleteDirectory(git.getRepository().getDirectory());
 
-            IOException err = assertThrows(IOException.class, new NodeCommitBuild(args, false, Optional.empty(), fetch, new SlfLogFactory())::checkout);
+            IOException err = assertThrows(IOException.class, new NodeCommitBuild(args, Optional.empty(), fetch, new SlfLogFactory())::checkout);
             File clone = new File(StringUtils.substringAfterLast(StringUtils.substringBefore(err.getMessage(), "] exited with"), ", "));
             assertEquals("work", clone.getName(), err.getMessage());
             assertFalse(clone.getParentFile().exists());
+        }
+    }
+    /** the build's surefire configuration gives Git the filter of a machine that has git-lfs */
+    @Test
+    void aFileKeptInGitLfsStaysAPointer(@TempDir File directory) throws Exception {
+        String pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + StringUtils.repeat('a', 64) + "\nsize 12345\n";
+        RunArgs args = new RunArgs();
+        try (Git git = Git.init().setDirectory(directory).call(); Fetch fetch = new Fetch(args)) {
+            write(directory, ".gitattributes", "*.png filter=lfs -text\n");
+            write(directory, "logo.png", pointer);
+            args.setCommitId(commit(git));
+            args.setGit(git.getRepository());
+
+            try (AutoCloseable _ = new NodeCommitBuild(args, Optional.empty(), fetch, new SlfLogFactory()).checkout()) {
+                assertEquals(pointer, FileUtils.readFileToString(new File(args.getGit().getWorkTree(), "logo.png"), StandardCharsets.UTF_8));
+            }
         }
     }
     /** what still imports the deleted file fails nowhere but in the package's tests */
@@ -67,7 +85,7 @@ class NodeCommitBuildTest {
             args.setCommitId(commit(git));
             args.setGit(git.getRepository());
 
-            NodeCommitBuild build = new NodeCommitBuild(args, false, Optional.empty(), fetch, new SlfLogFactory());
+            NodeCommitBuild build = new NodeCommitBuild(args, Optional.empty(), fetch, new SlfLogFactory());
             build.modules();
 
             assertEquals(Map.of("a", Set.of(), "b", Set.of(Path.of("kept.ts"), Path.of("merged/kept.ts")), "d", Set.of(), "group/kept", Set.of()), byDirectory(build.changedSources(_ -> true)),
@@ -90,7 +108,7 @@ class NodeCommitBuildTest {
             args.setGit(git.getRepository());
             args.setExcludePaths("**/vendor");
 
-            NodeCommitBuild build = new NodeCommitBuild(args, false, Optional.empty(), fetch, new SlfLogFactory());
+            NodeCommitBuild build = new NodeCommitBuild(args, Optional.empty(), fetch, new SlfLogFactory());
             build.modules();
 
             assertEquals(Map.of("ui", Set.of(Path.of("button.ts")), "app/worker", Set.of(Path.of("run.ts"))), byDirectory(build.changedSources(_ -> true)));
@@ -99,30 +117,51 @@ class NodeCommitBuildTest {
     }
     /**
      * Before the tests runs what they need, also in a package whose tests the root runs, and the linter, too: tests that
-     * use up the time limit say so themselves, while a linter that never ran reads as one that found nothing.
+     * use up the time limit say so themselves, while a linter that never ran reads as one that found nothing. A run that
+     * wants neither tests nor lint asks the registry for nothing.
      */
-    @Test
-    void whatTheTestsNeedAndTheLinterRunBeforeThem(@TempDir File directory) throws Exception {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "false | false | work: install --frozen-lockfile, work: --filter ui^..., ui: run generate, work: run generate, ui: eslint, work: jest",
+            "true  | false | work: install --frozen-lockfile, work: --filter ui^..., ui: run generate, ui: eslint",
+            "false | true  | work: install --frozen-lockfile, work: --filter ui^..., ui: run generate, work: run generate, work: jest",
+            "true  | true  | ''" })
+    void whatTheTestsNeedAndTheLinterRunBeforeThem(boolean ignoreCoverage, boolean ignoreDiagnostics, String expected, @TempDir File directory) throws Exception {
         RunArgs args = new RunArgs();
+        args.setIgnoreCoverage(ignoreCoverage);
+        args.setIgnoreDiagnostics(ignoreDiagnostics);
+
+        Map<String, String> ui = Map.of("ui/package.json", "{\"name\": \"ui\", \"scripts\": {\"generate\": \"tsx generate.ts\"}}");
+        assertEquals(expected, String.join(", ", asked(args, directory, ui, "ui/price.ts")));
+    }
+    /** it depends on no other package of the repository, so nothing is built before its tests */
+    @Test
+    void theOnlyPackageOfARepositoryHasNoDependencyToBuild(@TempDir File directory) throws Exception {
+        assertEquals(List.of("work: install --frozen-lockfile", "work: run generate", "work: eslint", "work: jest"), asked(new RunArgs(), directory, Map.of(), "price.ts"));
+    }
+    /** what the build of a commit that changes the file asks of the package manager and the tools, each with the directory it is asked in */
+    private static List<String> asked(RunArgs args, File directory, Map<String, String> packages, String changed) throws Exception {
         File repository = new File(directory, "shop");
-        Path asked = directory.toPath().resolve("asked");
+        Path asked = Files.createFile(directory.toPath().resolve("asked"));
         String here = "echo \"${PWD##*/}: ";
         try (Git git = Git.init().setDirectory(repository).call(); LocalRegistry registry = new LocalRegistry(directory.toPath().resolve("registry"), here + "$2 $3\" >> " + asked)) {
             registry.publish("pnpm", "9.0.0", "{\"bin\": {\"pnpm\": \"bin/pnpm.cjs\"}}", "bin/pnpm.cjs");
             write(repository, ".nvmrc", LocalRegistry.NODE);
             write(repository, "package.json", "{\"name\": \"shop\", \"packageManager\": \"pnpm@9.0.0\", \"scripts\": {\"generate\": \"tsx generate.ts\", \"test\": \"jest\"}}");
-            write(repository, "ui/package.json", "{\"name\": \"ui\", \"scripts\": {\"generate\": \"tsx generate.ts\"}}");
+            for (Map.Entry<String, String> manifest : packages.entrySet()) {
+                write(repository, manifest.getKey(), manifest.getValue());
+            }
             for (String tool : List.of("eslint", "jest")) {
                 write(repository, "node_modules/.bin/" + tool, "#!/bin/sh\n" + here + tool + "\" >> " + asked);
                 assertTrue(new File(repository, "node_modules/.bin/" + tool).setExecutable(true));
             }
             commit(git);
-            write(repository, "ui/price.ts", "export const price = 1\n");
+            write(repository, changed, "export const price = 1\n");
             args.setCommitId(commit(git));
             args.setGit(git.getRepository());
             args.setOutputDirectory(new File(directory, "output"));
 
-            NodeCommitBuild build = new NodeCommitBuild(args, true, Optional.of("generate"), registry, new SlfLogFactory());
+            NodeCommitBuild build = new NodeCommitBuild(args, Optional.of("generate"), registry, new SlfLogFactory());
             try (AutoCloseable _ = build.checkout()) {
                 build.compile();
                 build.modules();
@@ -130,8 +169,7 @@ class NodeCommitBuildTest {
             }
         }
 
-        assertEquals(List.of("work: install --frozen-lockfile", "work: --filter ui^...", "ui: run generate", "work: run generate", "ui: eslint", "work: jest"),
-                Files.readAllLines(asked).stream().distinct().toList());
+        return Files.readAllLines(asked).stream().distinct().toList();
     }
     private static Map<String, Set<Path>> byDirectory(Map<WorkspacePackage, Set<Path>> changed) {
         Map<String, Set<Path>> toReturn = Maps.newHashMap();

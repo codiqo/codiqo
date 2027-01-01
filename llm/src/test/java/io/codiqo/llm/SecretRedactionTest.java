@@ -2,6 +2,7 @@ package io.codiqo.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,8 @@ import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -74,15 +77,38 @@ class SecretRedactionTest {
     /** the passwords of the user's settings are secrets though no variable holds them, in each form an agent may print them */
     @Test
     void aModelRequestLosesThePasswordsOfTheMavenSettings(@TempDir Path home) throws Exception {
-        Path settings = Files.writeString(home.resolve("settings.xml"), "<settings><servers>\n<server>\n<id>r</id>\n<username>deployer</username>\n"
+        mavenSettings(home, "<settings><servers>\n<server>\n<id>r</id>\n<username>deployer</username>\n"
                 + "<password>p&amp;ss/w0rd-1</password>\n</server>\n<server><password>${env.OTHER}</password></server></servers></settings>");
-        Map<String, String> environment = SecretRedaction.withMavenSettings(Map.of("PATH", "/usr/bin"), settings);
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("PATH", "/usr/bin"), home);
         String basic = Base64.getEncoder().encodeToString("deployer:p&ss/w0rd-1".getBytes(StandardCharsets.UTF_8));
 
         assertEquals("12  <password>***</password>", modelReads("12  <password>p&amp;ss/w0rd-1</password>", environment));
         assertEquals("plain ***, in a URL ***, Basic ***", modelReads("plain p&ss/w0rd-1, in a URL p%26ss%2Fw0rd-1, Basic " + basic, environment));
         assertEquals("<server> <username>deployer</username> ${env.OTHER}", modelReads("<server> <username>deployer</username> ${env.OTHER}", environment));
-        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.withMavenSettings(Map.of("PATH", "/usr/bin"), home.resolve("absent.xml")));
+        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.withCredentialFiles(Map.of("PATH", "/usr/bin"), home.resolve("absent")));
+    }
+    /** a token, and a password as the Base64 text npm keeps it in; a variable can hold a login under any name, and a registry's address is none */
+    @Test
+    void aModelRequestLosesTheRegistryLoginsOfTheNpmConfiguration(@TempDir Path home) throws Exception {
+        String registry = "@shop:registry=https://npm.example.com/a/path/longer/than/forty/characters/";
+        Files.writeString(home.resolve(".npmrc"), registry + "\n//npm.example.com/:_authToken=\"npm_0123456789abcdef\"\n"
+                + "//npm.example.com/:_password=" + base64("p&ss/w0rd-1") + "\n//old.example.com/:_auth = " + base64("deployer:s3cret-word") + "\n"
+                + "//ci.example.com/:_authToken=${REGISTRY_LOGIN}\n");
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("REGISTRY_LOGIN", "job-login-value", "PATH", "/usr/bin"), home);
+
+        assertEquals("token ***, passwords *** and ***, login ***",
+                modelReads("token npm_0123456789abcdef, passwords p&ss/w0rd-1 and s3cret-word, login job-login-value", environment));
+        assertEquals("_password=*** _auth = ***", modelReads("_password=" + base64("p&ss/w0rd-1") + " _auth = " + base64("deployer:s3cret-word"), environment));
+        assertEquals(registry + " _authToken=${REGISTRY_LOGIN}", modelReads(registry + " _authToken=${REGISTRY_LOGIN}", environment));
+        assertEquals(Set.of("REGISTRY_LOGIN", "CODIQO_NPMRC"), SecretRedaction.secretBearing(environment));
+    }
+    /** GitHub's setup-node names a file of its own, which every login of the job is then written to */
+    @ParameterizedTest
+    @ValueSource(strings = { "NPM_CONFIG_USERCONFIG", "npm_config_userconfig" })
+    void theNpmConfigurationIsTheFileTheEnvironmentNames(String variable, @TempDir Path home) throws Exception {
+        Path named = Files.writeString(home.resolve("ci.npmrc"), "//npm.example.com/:_authToken=npm_0123456789abcdef\n");
+
+        assertEquals("token ***", modelReads("token npm_0123456789abcdef", SecretRedaction.withCredentialFiles(Map.of(variable, named.toString()), home)));
     }
     /** a tool call's arguments are JSON inside a string, a key is printed line by line, and a mixed-case password is no word */
     @Test
@@ -167,16 +193,18 @@ class SecretRedactionTest {
     /** the settings say that a variable holds a credential even when its own name does not */
     @Test
     void aVariableTheMavenSettingsReadACredentialFromIsASecret(@TempDir Path home) throws Exception {
-        Path settings = Files.writeString(home.resolve("settings.xml"), "<settings><password>${env.NEXUS_PASS}</password></settings>");
-        Map<String, String> environment = SecretRedaction.withMavenSettings(Map.of("NEXUS_PASS", "s3cret-value", "PATH", "/usr/bin"), settings);
+        mavenSettings(home, "<settings><password>${env.NEXUS_PASS}</password></settings>");
+        Map<String, String> environment = SecretRedaction.withCredentialFiles(Map.of("NEXUS_PASS", "s3cret-value", "PATH", "/usr/bin"), home);
 
         assertEquals("login ***", modelReads("login s3cret-value", environment));
         assertEquals(Set.of("NEXUS_PASS", "CODIQO_SETTINGS_XML"), SecretRedaction.secretBearing(environment));
     }
     /** Docker creates a directory where a mounted file is missing, and failing over it would halt the project */
     @Test
-    void aDirectoryInPlaceOfTheMavenSettingsHoldsNone(@TempDir Path directory) {
-        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.withMavenSettings(Map.of("PATH", "/usr/bin"), directory));
+    void aDirectoryInPlaceOfTheMavenSettingsHoldsNone(@TempDir Path home) throws Exception {
+        Files.createDirectories(home.resolve(".m2").resolve("settings.xml"));
+
+        assertEquals(Map.of("PATH", "/usr/bin"), SecretRedaction.withCredentialFiles(Map.of("PATH", "/usr/bin"), home));
     }
     /** masking what only points to a secret would have the agents review paths that do not exist, in a shell without its PATH */
     @Test
@@ -193,6 +221,12 @@ class SecretRedactionTest {
         Map<String, String> environment = Map.of("GCP_CREDENTIALS", "{\"private_key\":\"-----BEGIN-----\\n" + keyLine + "\\n-----END-----\"}", "DB_PASSWORD", "pa!ss@word-1", "PIN_TOKEN", "abc123");
 
         assertEquals("3: *** pwd=*** ***", modelReads("3: " + keyLine + " pwd=pa!ss%40word-1 " + Base64.getEncoder().encodeToString("abc123".getBytes(StandardCharsets.UTF_8)), environment));
+    }
+    private static void mavenSettings(Path home, String settings) throws IOException {
+        Files.writeString(Files.createDirectories(home.resolve(".m2")).resolve("settings.xml"), settings);
+    }
+    private static String base64(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
     private static String modelReads(String content, Map<String, String> environment) {
         return MAPPER.readTree(SecretRedaction.redactModelRequest(MAPPER.writeValueAsBytes(MAPPER.createObjectNode().put("content", content)), environment)).path("content").stringValue();

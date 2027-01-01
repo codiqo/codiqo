@@ -104,6 +104,20 @@ class NodeDistributionsTest {
 
         assertEquals("a program", Files.readString(root.resolve("unpacked/node")));
     }
+    @Test
+    void aReleaseThatDoesNotStartOnThisMachineIsRefused() throws Exception {
+        Path node = Files.createDirectories(root.resolve("packed/release/bin")).resolve("node");
+        Files.writeString(node, "#!/bin/sh\necho libatomic.so.1: cannot open shared object file\nexit 127\n");
+        assertTrue(node.toFile().setExecutable(true));
+        assertEquals(0, new ProcessBuilder("tar", "-czf", root.resolve(ARCHIVE).toString(), "-C", root.resolve("packed").toString(), "release").start().waitFor());
+
+        try (Served served = new Served(DIGESTS)) {
+            NodeDistributions distributions = new NodeDistributions(UNUSED, served, root);
+
+            IOException refused = assertThrows(IOException.class, () -> distributions.install(VERSION));
+            assertEquals("[" + root.resolve("node-" + VERSION + "/bin/node") + ", --version] exited with 127: libatomic.so.1: cannot open shared object file\n", refused.getMessage());
+        }
+    }
     /** what waits here can be closing after a failure, which its own exception would only be suppressed by */
     @Test
     void anInterruptIsStillSeenOnceTheWaitForAProcessEnded() throws IOException {

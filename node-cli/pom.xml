@@ -112,4 +112,22 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Git as git-lfs sets it up, with a filter that fails as git-lfs does when it cannot fetch a file's content -->
+                    <environmentVariables>
+                        <GIT_CONFIG_COUNT>2</GIT_CONFIG_COUNT>
+                        <GIT_CONFIG_KEY_0>filter.lfs.smudge</GIT_CONFIG_KEY_0>
+                        <GIT_CONFIG_VALUE_0>test "$GIT_LFS_SKIP_SMUDGE" = 1 &amp;&amp; cat</GIT_CONFIG_VALUE_0>
+                        <GIT_CONFIG_KEY_1>filter.lfs.required</GIT_CONFIG_KEY_1>
+                        <GIT_CONFIG_VALUE_1>true</GIT_CONFIG_VALUE_1>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

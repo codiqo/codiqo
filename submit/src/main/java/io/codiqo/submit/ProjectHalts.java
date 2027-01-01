@@ -1,6 +1,9 @@
 package io.codiqo.submit;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +110,16 @@ public class ProjectHalts {
         } catch (Exception err) {
             log.error(err, "project %s could not be halted after commit %s failed; the next scheduled run will try it again", projectId, commitSha);
             return false;
+        }
+    }
+    /** the end of a killed run's log, where its last words are: a build log runs to hundreds of megabytes, and no more than a halt's detail is read */
+    public String tailOf(File log) throws IOException {
+        try (RandomAccessFile file = new RandomAccessFile(log, "r")) {
+            long start = Math.max(0L, file.length() - DETAIL_LIMIT);
+            byte[] tail = new byte[Math.toIntExact(file.length() - start)];
+            file.seek(start);
+            file.readFully(tail);
+            return new String(tail, StandardCharsets.UTF_8);
         }
     }
     /**
