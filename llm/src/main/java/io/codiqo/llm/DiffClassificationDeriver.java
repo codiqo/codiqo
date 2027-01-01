@@ -44,7 +44,7 @@ public class DiffClassificationDeriver {
      * The most cells of the table a block's respaced lines are paired in: about a thousand lines on each side, an int
      * array of about four megabytes, held only while one block is read.
      */
-    private static final long MAX_PAIRING_CELLS = 1_000_000L;
+    private static final long MAX_PAIRING_CELLS = 1_000L * 1_000;
 
     public DiffClassification derive(LlmScoringRequest request, List<MoveCandidate> moves) {
         ConfirmedMoves confirmed = new ConfirmedMoves(moves);

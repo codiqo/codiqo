@@ -228,17 +228,22 @@ public class RunArgs {
      * the project upgraded. TypeScript 6 is the last line whose package is a JavaScript library with the compiler API;
      * from 7 on the compiler is a native program.
      */
-    public static final String ANALYSIS_NODE_VERSION = "22.23.5";
+    public static final String ANALYSIS_NODE_VERSION = "24.24.0";
     public static final String TYPESCRIPT_VERSION = "6.0.3";
     public static final String TYPESCRIPT_SHA256 = "33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a";
-    /** old-space limit of the process that reads TypeScript, which holds every source of the workspace at once: Node's own default is too small for a large one */
-    public static final int TYPESCRIPT_HEAP_MB = 6144;
+    /**
+     * Memory limit (old space) of the process that reads TypeScript, which holds every source of the workspace at once. It
+     * is a limit and no reservation: a small workspace takes what it needs. Node's own default, about 2 GB on a machine
+     * with 7 GB, is too small for a large one and would end every run on it.
+     */
+    public static final int TYPESCRIPT_HEAP_MB = 8 * 1024;
     /**
      * Stack limit of that process. The compiler calls itself for each level of an expression, and Node's own limit of less
      * than 1 MB was exceeded by a chain of 1,400 calls and by 2,500 lines of text joined with +: one such file in a
-     * repository would end every run. It stays below half of the 8 MB that Linux and macOS give a main thread.
+     * repository would end every run. It is half of the 8 MB that Linux and macOS give a main thread, since a process that
+     * runs past its real stack crashes instead of reporting the file.
      */
-    public static final int TYPESCRIPT_STACK_KB = 3900;
+    public static final int TYPESCRIPT_STACK_KB = 4 * 1024;
     private static final Pattern JDTLS_ARCHIVE_VERSION = Pattern.compile("jdt-language-server-(\\d+\\.\\d+\\.\\d+)-");
     private static final Pattern JDTLS_ARCHIVE_NAME = Pattern.compile("jdt-language-server-\\d+\\.\\d+\\.\\d+-\\d{12}\\.tar\\.gz");
     private static final String JDTLS_LATEST = "latest.txt";
@@ -616,7 +621,7 @@ public class RunArgs {
 
     /** Ceiling on completion tokens. The scoring response enumerates per-file line classifications and per-block categories, so a tight value truncates the tail of those lists rather than failing outright. */
     @Nullable
-    private Integer llmMaxTokens = (int) Short.MAX_VALUE;
+    private Integer llmMaxTokens = 32 * 1024;
 
     /**
      * Carried in the scoring configuration, but no LLM call reads it: JsonCompletionClient makes one attempt and fails on

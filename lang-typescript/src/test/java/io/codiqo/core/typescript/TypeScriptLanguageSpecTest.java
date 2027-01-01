@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.AfterEach;
@@ -886,6 +887,23 @@ class TypeScriptLanguageSpecTest {
         CodeNavigation navigation = navigation("stores.ts", "press.ts");
         assertEquals(List.of("stores.ts:2"), places(navigation.definitions("press.ts", 2, "save")));
         assertEquals(List.of("stores.ts:1"), places(navigation.definitions("press.ts", 2, "disk.save")));
+    }
+    /** an answer lists the first of them and says how many it leaves out, so it has to know them all */
+    @Test
+    void aNameDeclaredManyTimesIsCountedInFullAndShownBriefly() throws IOException {
+        String function = "export function build() {\n" + "  work()\n".repeat(20) + "}\n";
+        String[] steps = IntStream.range(0, 50).mapToObj(number -> "step" + number + ".ts").toArray(String[]::new);
+        for (String step : steps) {
+            write(step, function);
+        }
+        write("asks.ts", "export const asks = 1\n");
+
+        List<CodeReference> many = navigation(ArrayUtils.add(steps, "asks.ts")).definitions("asks.ts", 1, "build").getPlaces();
+        assertEquals(steps.length, many.size());
+        assertEquals(Set.of("export function build() {" + "\n  work()".repeat(6)), many.stream().map(CodeReference::getExcerpt).collect(Collectors.toSet()));
+
+        CodeReference only = navigation("step0.ts", "asks.ts").definitions("asks.ts", 1, "build").getPlaces().iterator().next();
+        assertEquals(function, only.getExcerpt(), "one that is declared once shows whole");
     }
     @Test
     void twoFunctionsOnALineAreTwoCallers() throws IOException {

@@ -36,7 +36,7 @@ import io.codiqo.util.JGit;
         requiresProject = true)
 public class HaltProjectMojo extends AbstractMojo {
     /** the request model's limit on the detail; the tail of a log is where a killed run's last words are */
-    private static final int DETAIL_TAIL = 65536;
+    private static final int DETAIL_TAIL = 64 * 1024;
 
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;

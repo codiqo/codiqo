@@ -48,7 +48,7 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
      * The most pairs of tokens to compare, as of two thousand on each side. Two versions with nothing in common take the
      * product of their lengths: a tenth of a second at this size, and three seconds for ten thousand on each side.
      */
-    private static final long MAX_PAIRS = 4_000_000;
+    private static final long MAX_PAIRS = 2_000L * 2_000;
     private static final Set<String> SEPARATORS = Set.of(",", ";");
     /** separators, and every parenthesis, since a formatter puts some around a wrapped element or a lone parameter */
     private static final Set<String> PUNCTUATION = Set.of(",", ";", "(", ")");
