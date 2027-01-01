@@ -9,7 +9,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
+import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.text.StringEscapeUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -61,13 +63,28 @@ class JestResultsTest {
         assertEquals(1, run.getSkipped());
         assertEquals(List.of(new FailedTest("app/a.test.ts#outside its tests", "no server")), run.getFailedTests());
     }
+    @Test
+    void aTestOfAnOldJestGoesByItsTitle() throws Exception {
+        TestRun run = read("""
+                {"testResults":[{"name":"/clone/a.test.js","status":"failed","assertionResults":[
+                  {"title":"adds","status":"passed","failureMessages":null},
+                  {"title":"removes","status":"failed","failureMessages":["expected 1"]}]}]}
+                """);
+
+        assertEquals(2, run.getTests());
+        assertEquals(List.of(new FailedTest("a.test.js#removes", "expected 1")), run.getFailedTests());
+    }
     /** a NUL would be refused by the server's database, and the review reads the output */
     @Test
     void coloursAndControlCharactersAreLeftOutAndANameIsOneLine() throws Exception {
+        String escape = Character.toString(Character.codePointOf("ESCAPE"));
+        String title = "opens" + CharUtils.NUL + "\n    and closes";
+        String message = escape + "[31mexpected" + escape + "[39m\n1";
+
         TestRun run = read("""
                 {"testResults":[{"name":"/clone/a.test.ts","status":"failed","assertionResults":[
-                  {"fullName":"opens\\u0000\\n    and closes","status":"failed","failureMessages":["\\u001b[31mexpected\\u001b[39m\\n1"]}]}]}
-                """);
+                  {"fullName":"%s","status":"failed","failureMessages":["%s"]}]}]}
+                """.formatted(StringEscapeUtils.escapeJson(title), StringEscapeUtils.escapeJson(message)));
 
         assertEquals(List.of(new FailedTest("a.test.ts#opens and closes", "expected\n1")), run.getFailedTests());
     }

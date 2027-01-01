@@ -6,8 +6,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import lombok.experimental.UtilityClass;
@@ -16,6 +18,8 @@ import lombok.experimental.UtilityClass;
 @UtilityClass
 public class Command {
     public static final int TIMED_OUT = -1;
+    /** a sequence that tells a terminal to change the colour, to clear the line or to move on it, and any control character that is no white space */
+    private static final Pattern UNPRINTABLE = Pattern.compile("\\N{ESCAPE}\\[[;?\\d]*[A-Za-z]|[\\p{Cntrl}&&\\S]");
 
     /**
      * The exit code, or {@link #TIMED_OUT} once the process and everything below it were stopped at the timeout. A
@@ -34,10 +38,15 @@ public class Command {
             }
             return TIMED_OUT;
         } catch (InterruptedException err) {
+            Thread.currentThread().interrupt();
             return ExceptionUtils.wrapAndThrow(err);
         } finally {
             process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
         }
+    }
+    /** what a process wrote, as text to be compared and stored: without what only a terminal reads, and without a NUL, which the server's database cannot hold */
+    public String printable(String written) {
+        return UNPRINTABLE.matcher(written).replaceAll(StringUtils.EMPTY);
     }
 }

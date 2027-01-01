@@ -23,12 +23,12 @@ public interface LanguageSpec extends Closeable {
     Language lang();
     boolean supportsCpd();
     /**
-     * The files the copy-paste detection has to read to find every clone of the changed files. All of them by default.
-     * A language that narrows them gives up the project's duplication percentage, which only a run over every file can
-     * state, and must keep every file that holds a copy of changed code.
+     * The files the copy-paste detection has to read to find every clone that touches a changed unit, or empty when it has
+     * to read them all. A language that names them gives up the project's duplication percentage, which only a run over
+     * every file can state, and must name every file that holds a copy of changed code.
      */
-    default List<Path> copyPasteScope(List<Path> files, Collection<File> changed) throws IOException {
-        return files;
+    default Optional<List<Path>> copyPasteScope(List<Path> files, CommitAnalysis analysis) throws IOException {
+        return Optional.empty();
     }
     /**
      * Imports the work tree into the language's model of the code, which {@link #navigation} answers from. It reads only

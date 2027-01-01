@@ -45,7 +45,7 @@ public class TypeScriptTokens extends CpdOnlyLanguageModuleBase {
 
         @Override
         public void tokenize(TextDocument document, TokenFactory tokens) throws IOException {
-            JsonNode found = tokenizer.tokens(Map.of("path", document.getFileId().getAbsolutePath(), "text", document.getText().toString()));
+            JsonNode found = tokenizer.tokens(Map.of("path", document.getFileId().getOriginalPath(), "text", document.getText().toString()));
             for (int i = 0; i < found.size(); i += FIELDS) {
                 TextRegion region = TextRegion.fromBothOffsets(found.get(i + 1).asInt(), found.get(i + 2).asInt());
                 tokens.recordToken(found.get(i).asString(), document.toLocation(region));

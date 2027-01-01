@@ -2,8 +2,10 @@ package io.codiqo.cli;
 
 import java.io.File;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 
 import io.codiqo.api.PackageProjectSpec;
 import io.codiqo.core.typescript.TypeScriptLanguageSpec;
@@ -19,6 +21,9 @@ import tools.jackson.databind.JsonNode;
 @EqualsAndHashCode(of = "baseDirectory")
 @ToString(of = "id")
 public class WorkspacePackage implements PackageProjectSpec {
+    public static final String VITEST = "vitest";
+    public static final String JEST = "jest";
+
     /** its directory from the root of the work tree, which is unique where a name may be missing or repeated */
     private final String id;
     private final File baseDirectory;
@@ -54,6 +59,11 @@ public class WorkspacePackage implements PackageProjectSpec {
     @Override
     public Optional<File> coverage() {
         return Optional.of(new File(coverageDirectory(), "coverage-final.json")).filter(File::isFile);
+    }
+    /** the one its script names: the options it passes, and a runner it reaches through another script, are not followed */
+    public Optional<String> testRunner() {
+        String script = manifest.at("/scripts/test").asString(StringUtils.EMPTY);
+        return Stream.of(VITEST, JEST).filter(name -> Strings.CS.contains(script, name)).findFirst();
     }
     /** a directory of its own, since Vitest empties it before it starts, the log and the results of the run included */
     public File coverageDirectory() {

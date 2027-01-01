@@ -303,7 +303,7 @@ public class FinalScoreCalculator {
 
         double copiedWeight = args.getCopiedUnitWeight();
         Map<Pair<String, String>, Double> perBlockCopied = Maps.newHashMap();
-        PortedUnits.find(request).forEach((key, share) -> perBlockCopied.put(key, 1.0 - share * (1.0 - copiedWeight)));
+        new PortedUnits(request).find().forEach((key, share) -> perBlockCopied.put(key, 1.0 - share * (1.0 - copiedWeight)));
         RepeatedUnits.find(request, preComputed, perBlockCoeff).forEach(key -> perBlockCopied.merge(key, copiedWeight, Math::min));
         perBlockCopied.forEach((key, factor) -> perBlockMovedFactor.merge(key, factor, (moved, copied) -> moved * copied));
 

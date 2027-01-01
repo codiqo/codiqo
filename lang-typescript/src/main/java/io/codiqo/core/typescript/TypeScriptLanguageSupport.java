@@ -39,8 +39,7 @@ public class TypeScriptLanguageSupport implements LanguageSupport {
     }
     @Override
     public void downloadRuntime(LogFactory logFactory, RunArgs args, Fetch fetch) throws IOException {
-        TypeScriptLanguageSpec.typescript(logFactory, fetch);
-        TypeScriptLanguageSpec.node(logFactory, fetch);
+        Sidecar.download(logFactory, fetch);
     }
     @Override
     public LanguageSpec analysis(LogFactory logFactory, RunArgs args, Fetch fetch) {

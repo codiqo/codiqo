@@ -251,6 +251,7 @@ public class VolumeScoreCalculator {
         int introduced = 0;
         int testOnly = 0;
         double effectivePenalty = 0;
+        PortedUnits ports = new PortedUnits(request);
         Collection<Set<Pair<String, String>>> repeats = RepeatedUnits.groups(request);
         for (CloneDetail clone : clones) {
             if (clone.isAllTestCode()) {
@@ -258,7 +259,7 @@ public class VolumeScoreCalculator {
             }
             if (clone.isIntroducedInCommit()) {
                 introduced++;
-                if (BooleanUtils.negate(PortedUnits.isPaidAsCopy(request, clone, repeats))) {
+                if (BooleanUtils.negate(ports.isPaidAsCopy(clone, repeats))) {
                     effectivePenalty += clone.isAllTestCode() ? args.getTestCodePenaltyWeight() : 1.0;
                 }
             }

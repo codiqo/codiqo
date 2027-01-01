@@ -30,8 +30,17 @@ class PortedUnitsTest {
         CloneDetail clone = clone(written("two/open.ts", 1, 6), held("one/open.ts"));
         LlmScoringRequest request = request("two/open.ts", Operation.NEW, clone, clone(written("two/open.ts", 5, 7), held("one/open.ts")));
 
-        assertEquals(Map.of(Pair.of("two/open.ts", "open"), 0.7), PortedUnits.find(request));
-        assertTrue(PortedUnits.isPaidAsCopy(request, clone, RepeatedUnits.groups(request)));
+        assertEquals(Map.of(Pair.of("two/open.ts", "open"), 0.7), new PortedUnits(request).find());
+        assertTrue(new PortedUnits(request).isPaidAsCopy(clone, RepeatedUnits.groups(request)));
+    }
+    /** most lines of the original are the commit's own, so by its lines it would be new code as well, and the copy no copy */
+    @Test
+    void anOriginalTheCommitEditsTooIsStillTheOriginal() {
+        CloneDetail clone = clone(written("one/open.ts", 1, 6), written("two/open.ts", 1, 6));
+        LlmScoringRequest request = request(List.of(unit("one/open.ts", Operation.MODIFY), unit("two/open.ts", Operation.NEW)), clone);
+
+        assertEquals(Map.of(Pair.of("two/open.ts", "open"), 0.6), new PortedUnits(request).find());
+        assertTrue(new PortedUnits(request).isPaidAsCopy(clone, RepeatedUnits.groups(request)));
     }
     @Test
     void anEditedUnitIsNoPort() {
@@ -49,26 +58,33 @@ class PortedUnitsTest {
     @Test
     void theRepeatsOfOneChangeAreNotChargedAgain() {
         CloneDetail clone = clone(written("two/open.ts", 1, 6), written("three/open.ts", 1, 6));
-        LlmScoringRequest request = request("two/open.ts", Operation.NEW, clone);
-        CodeBlockChange other = CodeBlockChange.builder().file("three/open.ts").signature("open").operation(Operation.NEW).startLine(1).endLine(LINES).build();
-        request.setCodeBlockChanges(List.of(request.getCodeBlockChanges().iterator().next(), other));
+        LlmScoringRequest request = request(List.of(unit("two/open.ts", Operation.NEW), unit("three/open.ts", Operation.NEW)), clone);
 
-        assertTrue(PortedUnits.isPaidAsCopy(request, clone, List.of(Set.of(Pair.of("two/open.ts", "open"), Pair.of("three/open.ts", "open")))));
-        assertFalse(PortedUnits.isPaidAsCopy(request, clone, List.of()), "copies the commit then changed are paid in full");
+        assertTrue(new PortedUnits(request).isPaidAsCopy(clone, List.of(Set.of(Pair.of("two/open.ts", "open"), Pair.of("three/open.ts", "open")))));
+        assertFalse(new PortedUnits(request).isPaidAsCopy(clone, List.of()), "copies the commit then changed are paid in full");
     }
     private static void assertNotPorted(String path, Operation operation, CloneDetail clone) {
         LlmScoringRequest request = request(path, operation, clone);
-        assertEquals(Map.of(), PortedUnits.find(request));
-        assertFalse(PortedUnits.isPaidAsCopy(request, clone, RepeatedUnits.groups(request)));
+        assertEquals(Map.of(), new PortedUnits(request).find());
+        assertFalse(new PortedUnits(request).isPaidAsCopy(clone, RepeatedUnits.groups(request)));
     }
     private static LlmScoringRequest request(String path, Operation operation, CloneDetail... clones) {
-        String diff = "--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1," + LINES + " @@\n"
-                + IntStream.rangeClosed(1, LINES).mapToObj(line -> "+call" + line + "()\n").collect(Collectors.joining());
+        return request(List.of(unit(path, operation)), clones);
+    }
+    private static LlmScoringRequest request(List<CodeBlockChange> units, CloneDetail... clones) {
         return LlmScoringRequest.builder()
-                .fileChanges(List.of(FileChange.builder().path(path).diff(diff).linesAdded(LINES).build()))
-                .codeBlockChanges(List.of(CodeBlockChange.builder().file(path).signature("open").operation(operation).startLine(1).endLine(LINES).build()))
+                .fileChanges(units.stream().map(unit -> file(unit.getFile())).toList())
+                .codeBlockChanges(units)
                 .duplication(DuplicationInfo.builder().cloneDetails(List.of(clones)).build())
                 .build();
+    }
+    private static FileChange file(String path) {
+        String diff = "--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1," + LINES + " @@\n"
+                + IntStream.rangeClosed(1, LINES).mapToObj(line -> "+call" + line + "()\n").collect(Collectors.joining());
+        return FileChange.builder().path(path).diff(diff).linesAdded(LINES).build();
+    }
+    private static CodeBlockChange unit(String path, Operation operation) {
+        return CodeBlockChange.builder().file(path).signature("open").operation(operation).startLine(1).endLine(LINES).build();
     }
     private static CloneDetail clone(CloneLocation... locations) {
         return CloneDetail.builder().introducedInCommit(true).locations(Stream.of(locations).toList()).build();

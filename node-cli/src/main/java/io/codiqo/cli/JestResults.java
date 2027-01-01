@@ -4,7 +4,6 @@ import java.io.File;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.BooleanUtils;
@@ -23,12 +22,6 @@ import tools.jackson.databind.json.JsonMapper;
 /** Reads the JSON results of Jest, which Vitest writes in the same shape, into the commit's {@link TestRun}. */
 @UtilityClass
 public class JestResults {
-    /**
-     * The colours an assertion's difference is printed with, and every other control character but a tab and a line
-     * break. A test's title can hold any of them, and the server stores names in a database whose text has no NUL.
-     */
-    private static final Pattern UNPRINTABLE = Pattern.compile("\\x1B\\[[;\\d]*m|[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]");
-
     public TestRun read(File workTree, Collection<File> reports) {
         List<JsonNode> files = reports.stream().flatMap(report -> JsonMapper.shared().readTree(report).path("testResults").valueStream()).toList();
         List<FailedTest> failed = Lists.newArrayList();
@@ -48,10 +41,14 @@ public class JestResults {
                 failed.add(new FailedTest(name(path, "outside its tests"), output(file.path("message").asString(StringUtils.EMPTY))));
             }
             for (JsonNode test : tests) {
-                String name = name(path, test.path("fullName").asString());
+                /** Jest 20 and older report no full name */
+                String name = name(path, test.path("fullName").asString(test.path("title").asString(StringUtils.EMPTY)));
                 switch (test.path("status").asString()) {
                     case "passed" -> passed++;
-                    case "failed" -> failed.add(new FailedTest(name, output(test.path("failureMessages").valueStream().map(JsonNode::asString).collect(Collectors.joining()))));
+                    case "failed" -> {
+                        String messages = test.path("failureMessages").valueStream().map(JsonNode::asString).collect(Collectors.joining());
+                        failed.add(new FailedTest(name, output(messages)));
+                    }
                     default -> skipped.add(name);
                 }
             }
@@ -71,9 +68,9 @@ public class JestResults {
     }
     /** on one line, since the names are listed one to a line and a title may be written over several */
     private static String name(String path, String test) {
-        return StringUtils.normalizeSpace(UNPRINTABLE.matcher(path + "#" + test).replaceAll(StringUtils.EMPTY));
+        return StringUtils.normalizeSpace(Command.printable(path + "#" + test));
     }
     private static String output(String message) {
-        return TestRuns.shortened(UNPRINTABLE.matcher(message).replaceAll(StringUtils.EMPTY).strip());
+        return TestRuns.shortened(Command.printable(message).strip());
     }
 }

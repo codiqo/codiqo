@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
@@ -127,7 +128,7 @@ public final class NodeCommitBuild implements CommitBuild {
             try {
                 ToolPins pins = ToolPins.read(args.getGit().getWorkTree());
                 log.info("the commit pins %s and %s", pins.getNode().map(ToolPins.Pin::toString).orElse("no Node"), pins.getPackageManager());
-                Toolchain toolchain = Toolchain.install(pins, commitDate(), temp, logFactory, fetch);
+                Toolchain toolchain = Toolchain.install(pins, commitDate(), new File(temp, "tools"), logFactory, fetch);
                 log.info("using Node %s and %s %s", toolchain.getNodeVersion(), toolchain.getPackageManager(), toolchain.getPackageManagerVersion());
                 installed = install(toolchain, args.getBuildTimeout().minus(stopWatch.getDuration()));
             } catch (IllegalArgumentException err) {
@@ -151,13 +152,10 @@ public final class NodeCommitBuild implements CommitBuild {
             if (MANIFEST.equals(FilenameUtils.getName(path))) {
                 File manifest = new File(workTree, path);
                 String directory = StringUtils.defaultIfEmpty(FilenameUtils.getPathNoEndSeparator(path), ".");
-                packages.add(new WorkspacePackage(
-                        directory,
-                        manifest.getParentFile(),
-                        workTree,
-                        manifest(manifest),
-                        /** ui/kit and ui-kit read alike once the separator is replaced, and one would overwrite the other's reports */
-                        new File(reports(), directory.replace('/', '-') + "-" + Hashing.sha256().hashString(directory, StandardCharsets.UTF_8).toString().substring(0, HASH_LENGTH))));
+                /** ui/kit and ui-kit read alike once the separator is replaced, and one would overwrite the other's reports */
+                String hash = Hashing.sha256().hashString(directory, StandardCharsets.UTF_8).toString().substring(0, HASH_LENGTH);
+                File reports = new File(reports(), directory.replace('/', '-') + "-" + hash);
+                packages.add(new WorkspacePackage(directory, manifest.getParentFile(), workTree, manifest(manifest), reports));
             }
         }
         /** a file belongs to its deepest package, and the module set gives it to the first one that contains it */
@@ -172,38 +170,37 @@ public final class NodeCommitBuild implements CommitBuild {
     @Override
     public BuildVerdict test() throws Exception {
         StopWatch stopWatch = StopWatch.createStarted();
-        Map<WorkspacePackage, Set<Path>> changed = changedSources();
-        int unfinished = 0;
-        if (installCut) {
-            unfinished = changed.keySet().size();
-        }
+        Map<WorkspacePackage, Set<Path>> changed = changedSources(_ -> true);
+        /** the package around it can hold a file's tests: a manifest may only set an option for one directory, and some workspaces run all tests from their root */
+        Map<WorkspacePackage, Set<Path>> tested = changedSources(pkg -> pkg.testRunner().isPresent());
+        log.info("the commit changed %d packages, and the tests of %d cover them", changed.size(), tested.size());
+        int unfinished = installCut ? tested.size() : 0;
         if (installed.isPresent()) {
             PackageChecks checks = new PackageChecks(args.getGit().getWorkTree(), installed.get(), args.getBuildTimeout().minus(compileTook), log);
-            if (CollectionUtils.isNotEmpty(changed.keySet())) {
-                checks.buildDependencies(changed.keySet(), new File(args.getOutputDirectory(), "build-" + args.getCommitId() + ".log"));
+            Set<WorkspacePackage> needed = Sets.union(changed.keySet(), tested.keySet());
+            if (CollectionUtils.isNotEmpty(needed)) {
+                checks.buildDependencies(needed, new File(args.getOutputDirectory(), "build-" + args.getCommitId() + ".log"));
             }
-            for (Map.Entry<WorkspacePackage, Set<Path>> entry : changed.entrySet()) {
-                WorkspacePackage pkg = entry.getKey();
-                Set<Path> files = entry.getValue();
-                if (prepare.isPresent()) {
+            if (prepare.isPresent()) {
+                for (WorkspacePackage pkg : needed) {
                     checks.prepare(pkg, prepare.get());
                 }
-                if (BooleanUtils.negate(checks.test(pkg, files))) {
+            }
+            checks.lint(changed);
+            for (Map.Entry<WorkspacePackage, Set<Path>> entry : tested.entrySet()) {
+                if (BooleanUtils.negate(checks.test(entry.getKey(), entry.getValue()))) {
                     unfinished++;
-                }
-                if (CollectionUtils.isNotEmpty(files)) {
-                    checks.lint(pkg, files);
                 }
             }
         }
         /** a package's build may rewrite tracked files, its manifest's exports among them, and the analysis reads the commit's own */
         git(args.getGit().getWorkTree(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "HEAD", "--", ".");
 
-        TestRun run = JestResults.read(args.getGit().getWorkTree(), changed.keySet().stream().map(WorkspacePackage::testResults).filter(File::isFile).toList());
+        TestRun run = JestResults.read(args.getGit().getWorkTree(), tested.keySet().stream().map(WorkspacePackage::testResults).filter(File::isFile).toList());
         if (unfinished > 0) {
             /** the packages are named in the log only: the reason is sent as it is for a project that hides its source */
             run = TestRuns.cutShort(run, String.format(Locale.ROOT, "the tests of %d of %d changed packages did not finish within the build's time limit (%s)",
-                    unfinished, changed.keySet().size(), args.getBuildTimeout()));
+                    unfinished, tested.size(), args.getBuildTimeout()));
         }
         return BuildVerdict.tested(run, Optional.of(stopWatch.getDuration()));
     }
@@ -260,11 +257,17 @@ public final class NodeCommitBuild implements CommitBuild {
      * The packages whose sources the commit changed, each with those still in the work tree, relative to it. One that
      * only lost files has none, but it has tests: an import left behind of what was deleted shows in nothing else. A file
      * that went with a whole package was never a source of the package around it.
+     *
+     * @param among which packages to choose from; a file belongs to the deepest of them that holds it
      */
     @VisibleForTesting
-    public Map<WorkspacePackage, Set<Path>> changedSources() throws IOException {
+    public Map<WorkspacePackage, Set<Path>> changedSources(Predicate<WorkspacePackage> among) throws IOException {
         File workTree = args.getGit().getWorkTree();
         List<File> changed = JGit.changedPaths(args.getGit(), args.getCommitId()).stream().map(path -> new File(workTree, path)).toList();
+        List<File> sources = changed.stream()
+                .filter(file -> FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions()))
+                .filter(file -> BooleanUtils.negate(args.isExcludedTree(workTree, file)))
+                .toList();
         List<Path> removedPackages = changed.stream()
                 .filter(file -> MANIFEST.equals(file.getName()))
                 .filter(not(File::isFile))
@@ -272,21 +275,15 @@ public final class NodeCommitBuild implements CommitBuild {
                 .toList();
 
         Map<WorkspacePackage, Set<Path>> toReturn = Maps.newLinkedHashMap();
-        ModuleSet modules = projects();
-        for (File file : changed) {
-            boolean read = BooleanUtils.and(new boolean[] {
-                    FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions()),
-                    BooleanUtils.negate(args.isExcludedPath(workTree, file)) });
-            if (read) {
-                modules.owner(file).map(WorkspacePackage.class::cast)
-                        .filter(pkg -> file.isFile() || removedPackages.stream().filter(file.toPath()::startsWith).noneMatch(removed -> removed.startsWith(pkg.getBaseDirectory().toPath())))
-                        .ifPresent(pkg -> {
-                            Set<Path> files = toReturn.computeIfAbsent(pkg, _ -> Sets.newLinkedHashSet());
-                            if (file.isFile()) {
-                                files.add(pkg.getBaseDirectory().toPath().relativize(file.toPath()));
-                            }
-                        });
-            }
+        ModuleSet modules = new ModuleSet(List.copyOf(packages.stream().filter(among).toList()), List.of(), () -> { });
+        for (File source : sources) {
+            modules.owner(source).map(WorkspacePackage.class::cast).ifPresent(pkg -> {
+                if (source.isFile()) {
+                    toReturn.computeIfAbsent(pkg, _ -> Sets.newLinkedHashSet()).add(pkg.getBaseDirectory().toPath().relativize(source.toPath()));
+                } else if (removedPackages.stream().noneMatch(removed -> isBetween(pkg, removed, source))) {
+                    toReturn.computeIfAbsent(pkg, _ -> Sets.newLinkedHashSet());
+                }
+            });
         }
         return toReturn;
     }
@@ -301,7 +298,11 @@ public final class NodeCommitBuild implements CommitBuild {
         File output = new File(temp, "git.log");
         int exit = Command.run(directory, Map.of("GIT_TERMINAL_PROMPT", "0"), args.getBuildTimeout(), output, command);
         if (exit != 0) {
-            throw new IOException(command + " exited with " + exit + ": " + FileUtils.readFileToString(output, "UTF-8"));
+            throw new IOException(command + " exited with " + exit + ": " + FileUtils.readFileToString(output, StandardCharsets.UTF_8));
         }
+    }
+    /** whether the directory lies in the package and holds the file */
+    private static boolean isBetween(WorkspacePackage outer, Path directory, File file) {
+        return BooleanUtils.and(new boolean[] { directory.startsWith(outer.getBaseDirectory().toPath()), file.toPath().startsWith(directory) });
     }
 }

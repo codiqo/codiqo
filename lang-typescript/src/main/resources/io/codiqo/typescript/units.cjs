@@ -6,22 +6,30 @@
  *
  * A unit is a function someone named: a function declaration, a member of a class or of an object bound to a module
  * constant, a constant holding a function or a call that takes one (memo(...), create(...)), and a test or hook of a
- * test file. A function nested in a unit belongs to it, as a lambda belongs to its Java method: a component's handlers
- * are part of the component, and a changed line is billed once.
+ * test file. In an array or a call without a name, a function goes by what holds it. One nested in a unit belongs to it,
+ * as a lambda belongs to its Java method: a component's handlers are part of the component, and a changed line is billed
+ * once. Only a function called where it stands, (function () { ... })(), is no unit but the scope of those inside it.
  */
 module.exports = function (ts) {
   const K = ts.SyntaxKind;
   /** calls whose callback groups units instead of being one: their title becomes a step of the units' container */
   const GROUPS = new Set(['describe', 'suite', 'context']);
   const LOOPS = new Set([K.ForStatement, K.ForInStatement, K.ForOfStatement, K.WhileStatement, K.DoStatement]);
-  const LITERALS = new Set([K.StringLiteral, K.NumericLiteral, K.BigIntLiteral, K.RegularExpressionLiteral, K.NoSubstitutionTemplateLiteral, K.TemplateHead, K.TemplateMiddle, K.TemplateTail, K.JsxText]);
+  const LITERALS = new Set([
+    K.StringLiteral, K.NumericLiteral, K.BigIntLiteral, K.RegularExpressionLiteral, K.JsxText,
+    K.NoSubstitutionTemplateLiteral, K.TemplateHead, K.TemplateMiddle, K.TemplateTail,
+  ]);
+  /** what stands around an expression and leaves its value as it is: (a), a as T, a satisfies T, a!, <T>a */
+  const WRAPPERS = new Set([K.ParenthesizedExpression, K.AsExpression, K.SatisfiesExpression, K.NonNullExpression, K.TypeAssertionExpression]);
+  const JSX = new Set([K.JsxElement, K.JsxSelfClosingElement, K.JsxFragment]);
   const LOGICAL = new Set([K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken]);
+  const ASSIGNING = new Set([K.EqualsToken, K.AmpersandAmpersandEqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken]);
   /** what adds a path through the code, besides the logical operators */
   const BRANCHES = new Set([...LOOPS, K.IfStatement, K.ConditionalExpression, K.CatchClause, K.CaseClause, K.ThrowStatement]);
   /** what makes a branch inside it cost more to follow */
   const NESTING = new Set([...LOOPS, K.IfStatement, K.ConditionalExpression, K.CatchClause, K.SwitchStatement]);
   /** the compiler ends a line at Unicode's two separators as well */
-  const LINE_BREAK = /[\r\n\u2028\u2029]/;
+  const LINE_BREAK = /[\r\n\p{Line_Separator}\p{Paragraph_Separator}]/u;
   /** counts past this say nothing more, and an unbounded product leaves the range a JSON number holds exactly */
   const NPATH_CAP = 1e9;
 
@@ -35,22 +43,45 @@ module.exports = function (ts) {
 
   const isFunction = (node) => ts.isArrowFunction(node) || ts.isFunctionExpression(node);
   function unwrap(node) {
-    while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node))) {
-      node = node.expression;
-    }
+    while (node && WRAPPERS.has(node.kind)) node = node.expression;
     return node;
   }
-  /** the function a call takes, straight or through another call: memo(forwardRef(() => ...)) */
-  function callback(call) {
-    for (const argument of call.arguments ?? []) {
-      const value = unwrap(argument);
-      if (isFunction(value)) return value;
-      if (ts.isCallExpression(value)) {
-        const nested = callback(value);
-        if (nested) return nested;
-      }
+  const isCall = (node) => ts.isCallExpression(node) || ts.isNewExpression(node);
+  const isLogical = (node) => ts.isBinaryExpression(node) && LOGICAL.has(node.operatorToken.kind);
+  const isAssignment = (node) => ts.isBinaryExpression(node) && ASSIGNING.has(node.operatorToken.kind);
+  /** what an expression gets its value from, whatever stands before it: await load(), !function () { ... }() */
+  function operand(node) {
+    const inner = unwrap(node);
+    if (ts.isAwaitExpression(inner) || ts.isVoidExpression(inner)) return operand(inner.expression);
+    return ts.isPrefixUnaryExpression(inner) ? operand(inner.operand) : inner;
+  }
+  /** the parts it makes that value of: what a condition chooses from, what a call is given and, in a chain, the call before it */
+  function operands(node) {
+    if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse].map(operand);
+    if (isLogical(node)) return [node.left, node.right].map(operand);
+    if (!isCall(node)) return [];
+    const before = ts.isPropertyAccessExpression(node.expression) ? [node.expression.expression] : [];
+    return [...(node.arguments ?? []), ...before].map(operand);
+  }
+  /** the functions an expression is given, straight or through another one: memo(forwardRef(() => ...)), native || function () { ... } */
+  function callbacks(node, found = []) {
+    for (const part of operands(node)) {
+      if (isFunction(part)) found.push(part);
+      else callbacks(part, found);
     }
-    return undefined;
+    return found;
+  }
+  /** of a chain the call that is given the function: it('adds', () => { ... }).timeout(5000) is a test with a title */
+  function taker(node, fn) {
+    const before = ts.isPropertyAccessExpression(node.expression) && operand(node.expression.expression);
+    return before && isCall(before) && fn.end <= before.end ? taker(before, fn) : node;
+  }
+  /** the function that a call calls where it stands: (function () { ... })() and (function () { ... }).call(this) */
+  function invoked(node) {
+    if (!isCall(node)) return undefined;
+    const callee = unwrap(node.expression);
+    const called = ts.isPropertyAccessExpression(callee) && /^(call|apply)$/.test(callee.name.text) ? unwrap(callee.expression) : callee;
+    return isFunction(called) ? called : undefined;
   }
   function literal(node) {
     if (!node) return undefined;
@@ -60,7 +91,7 @@ module.exports = function (ts) {
   function calleeText(node) {
     if (ts.isIdentifier(node)) return node.text;
     if (ts.isPropertyAccessExpression(node)) return `${calleeText(node.expression)}.${node.name.text}`;
-    if (ts.isCallExpression(node)) return calleeText(node.expression);
+    if (isCall(node)) return calleeText(node.expression);
     if (ts.isTaggedTemplateExpression(node)) return calleeText(node.tag);
     return 'call';
   }
@@ -96,99 +127,139 @@ module.exports = function (ts) {
   }
   function memberName(member) {
     const name = nameWithin(member.name);
-    if (ts.isComputedPropertyName(name)) return `[${name.expression.getText()}]`;
-    return ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : name.getText();
+    const accessor = ts.isGetAccessor(member) ? 'get ' : ts.isSetAccessor(member) ? 'set ' : '';
+    if (ts.isComputedPropertyName(name)) return `${accessor}[${name.expression.getText()}]`;
+    return accessor + (ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : name.getText());
   }
 
   function collect(sf) {
     const found = [];
-    const add = (kind, name, container, range, fn, body, nameNode) => found.push({ kind, name, container, range, fn, body: body ?? range, nameNode: nameNode && nameWithin(nameNode) });
+    function add({ kind, name, container, range, fn, body, nameNode }) {
+      found.push({ kind, name, container, range, fn, body, nameNode: nameNode && nameWithin(nameNode) });
+    }
+    /** a unit that is declared as the function it is: a method, a constructor or a function declaration */
+    function declared(kind, name, container, node) {
+      add({ kind, name, container, range: node, fn: node, body: node.body, nameNode: node.name ?? node });
+    }
 
     function classMembers(node, name, container) {
       const inner = [...container, name];
       for (const member of node.members) {
         if (ts.isConstructorDeclaration(member) && member.body) {
-          add('CONSTRUCTOR', 'constructor', inner, member, member, member.body, member);
+          declared('CONSTRUCTOR', 'constructor', inner, member);
         } else if ((ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body) {
-          const accessor = ts.isGetAccessor(member) ? 'get ' : ts.isSetAccessor(member) ? 'set ' : '';
-          add('METHOD', accessor + memberName(member), inner, member, member, member.body, member.name);
+          declared('METHOD', memberName(member), inner, member);
         } else if (ts.isClassStaticBlockDeclaration(member)) {
-          add('METHOD', 'static', inner, member, undefined, member.body);
+          add({ kind: 'METHOD', name: 'static', container: inner, range: member, body: member.body });
         } else if (ts.isPropertyDeclaration(member) && member.initializer) {
-          value(member.initializer, memberName(member), inner, member, member.name, 'METHOD');
+          value(member.initializer, { kind: 'METHOD', name: memberName(member), container: inner, range: member, nameNode: member.name });
         }
       }
     }
     function objectMembers(node, container) {
       for (const member of node.properties) {
         if ((ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body) {
-          add('METHOD', memberName(member), container, member, member, member.body, member.name);
+          declared('METHOD', memberName(member), container, member);
         } else if (ts.isPropertyAssignment(member)) {
-          value(member.initializer, memberName(member), container, member, member.name, 'METHOD');
+          value(member.initializer, { kind: 'METHOD', name: memberName(member), container, range: member, nameNode: member.name });
         }
       }
     }
-    /** what a name is bound to; range is the whole statement or member, so its modifiers and its name are billed to it */
-    function value(node, name, container, range, nameNode, kind) {
-      const bound = unwrap(node);
+    function arrayElements(node, { kind, name, container }) {
+      for (const element of node.elements) {
+        const item = operand(ts.isSpreadElement(element) ? element.expression : element);
+        if (isCall(item)) call(item, [...container, name], element);
+        else value(item, { kind, name, container, range: element });
+      }
+    }
+    /** what a name is bound to; the unit's range is the whole statement or member, so its modifiers and its name are billed to it */
+    function value(node, unit) {
+      const { name, container } = unit;
+      const bound = operand(node);
+      const [fn] = callbacks(bound);
       if (isFunction(bound)) {
-        add(kind, name, container, range, bound, bound.body, nameNode);
+        add({ ...unit, fn: bound, body: bound.body });
       } else if (ts.isClassExpression(bound)) {
         classMembers(bound, name, container);
       } else if (ts.isObjectLiteralExpression(bound)) {
         objectMembers(bound, [...container, name]);
-      } else if (ts.isCallExpression(bound) || ts.isNewExpression(bound)) {
-        const fn = callback(bound);
-        if (fn) {
-          add(kind, name, container, range, fn, bound, nameNode);
-        } else {
-          for (const argument of bound.arguments ?? []) {
-            const inner = unwrap(argument);
-            if (ts.isObjectLiteralExpression(inner)) objectMembers(inner, [...container, name]);
-          }
+      } else if (ts.isArrayLiteralExpression(bound)) {
+        arrayElements(bound, unit);
+      } else if (isAssignment(bound)) {
+        /** of exports = module.exports = function () { ... } the last name is the one that others reach the function by */
+        value(bound.right, { ...unit, name: bound.left.getText(), nameNode: bound.left });
+      } else if (invoked(bound)) {
+        scope(bound, [...container, name], (returned, statement) => value(returned, { ...unit, range: statement }));
+      } else if (fn) {
+        add({ ...unit, fn, body: bound });
+      } else {
+        operands(bound).forEach((part) => value(part, { ...unit, range: part }));
+      }
+    }
+    /**
+     * The statements of a function called where it stands, and of those handed to it, as a library's wrapper is given its
+     * whole code. What it returns has the name the call is bound to: const sum = (() => { ...; return (a, b) => ... })().
+     */
+    function scope(node, container, returns) {
+      for (const { body } of new Set([invoked(node), ...operands(node).filter(isFunction)])) {
+        for (const inner of ts.isBlock(body) ? body.statements : [body]) {
+          if (ts.isReturnStatement(inner)) returns(inner.expression ?? inner, inner);
+          else if (ts.isStatement(inner)) statement(inner, container);
+          else returns(inner, inner);
         }
       }
     }
     function statement(node, container) {
       if (ts.isFunctionDeclaration(node)) {
-        if (node.body) add('FUNCTION', node.name?.text ?? 'default', container, node, node, node.body, node.name ?? node);
+        if (node.body) declared('FUNCTION', node.name?.text ?? 'default', container, node);
       } else if (ts.isClassDeclaration(node)) {
         classMembers(node, node.name?.text ?? 'default', container);
       } else if (ts.isVariableStatement(node)) {
-        const single = node.declarationList.declarations.length === 1;
-        for (const declaration of node.declarationList.declarations) {
-          if (declaration.initializer && ts.isIdentifier(declaration.name)) {
-            value(declaration.initializer, declaration.name.text, container, single ? node : declaration, declaration.name, 'FUNCTION');
-          }
-        }
+        variables(node, container);
       } else if (ts.isExportAssignment(node)) {
-        value(node.expression, 'default', container, node, node, 'FUNCTION');
+        value(node.expression, { kind: 'FUNCTION', name: 'default', container, range: node, nameNode: node });
       } else if (ts.isModuleDeclaration(node) && node.body) {
         /** the body of namespace A.B { ... } is another declaration, of B inside A */
         const inside = ts.isModuleBlock(node.body) ? node.body.statements : [node.body];
         inside.forEach((inner) => statement(inner, [...container, node.name.text]));
       } else if (ts.isExpressionStatement(node)) {
-        call(node, container);
-      } else if (ts.isBlock(node) || LOOPS.has(node.kind) || ts.isIfStatement(node)) {
-        ts.forEachChild(node, (inner) => { if (ts.isStatement(inner)) statement(inner, container); });
+        expression(node.expression, container, node);
+      } else if (ts.isBlock(node) || LOOPS.has(node.kind) || ts.isIfStatement(node) || ts.isTryStatement(node) || ts.isCatchClause(node)) {
+        ts.forEachChild(node, (inner) => { statement(inner, container); });
       }
     }
-    /** a statement that calls with a callback: a test, a hook, a mock, a route handler */
-    function call(node, container) {
-      const expression = unwrap(node.expression);
-      if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === K.EqualsToken) {
-        value(expression.right, expression.left.getText(), container, node, expression.left, 'FUNCTION');
-        return;
+    function variables(node, container) {
+      const { declarations } = node.declarationList;
+      for (const declaration of declarations.filter(({ initializer }) => initializer)) {
+        const { name, initializer } = declaration;
+        const range = declarations.length === 1 ? node : declaration;
+        if (ts.isIdentifier(name)) value(initializer, { kind: 'FUNCTION', name: name.text, container, range, nameNode: name });
+        /** const { auth } = NextAuth({ ... }) names what the call returns, and not the functions it is given */
+        else expression(initializer, container, range);
       }
-      if (!ts.isCallExpression(expression)) return;
-      const fn = callback(expression);
-      if (!fn) return;
-      const callee = calleeText(expression.expression);
-      const title = literal(expression.arguments[0]);
-      if (GROUPS.has(callee.split('.')[0]) && fn.body && ts.isBlock(fn.body)) {
+    }
+    /** one whose value gets no name: what a library's wrapper returns is what its module exports, so it goes by default as well */
+    function expression(node, container, range) {
+      const inner = operand(node);
+      if (isCall(inner)) call(inner, container, range);
+      else value(inner, { kind: 'FUNCTION', name: 'default', container, range });
+    }
+    /** a call nobody gave a name to goes by what it calls: a test, a hook, a mock, a route handler */
+    function call(node, container, range) {
+      const [fn, ...others] = callbacks(node);
+      const named = fn ? taker(node, fn) : node;
+      const callee = calleeText(named.expression);
+      const title = literal(named.arguments?.[0]);
+      const name = title === undefined ? callee : `${callee}("${title}")`;
+      if (invoked(node)) {
+        scope(node, container, (returned, statement) => expression(returned, container, statement));
+      } else if (fn && GROUPS.has(callee.split('.')[0]) && ts.isBlock(fn.body)) {
         fn.body.statements.forEach((inner) => statement(inner, [...container, title ?? callee]));
+      } else if (fn) {
+        /** load().then(() => { ... }).catch(() => { ... }) does the work of both */
+        add({ kind: 'FUNCTION', name, container, range, fn, body: others.length > 0 ? node : fn.body });
       } else {
-        add('FUNCTION', title === undefined ? callee : `${callee}("${title}")`, container, node, fn, fn.body);
+        value(node, { kind: 'FUNCTION', name, container, range });
       }
     }
 
@@ -233,9 +304,8 @@ module.exports = function (ts) {
     return ts.isPropertyAccessExpression(node.expression) && ts.isCallExpression(unwrap(node.expression.expression));
   }
   const isComponentTag = (tag) => ts.isPropertyAccessExpression(tag) || (ts.isIdentifier(tag) && /^[A-Z]/.test(tag.text));
-  const isJsx = (node) => { const inner = unwrap(node); return ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner) || ts.isJsxFragment(inner); };
+  const isJsx = (node) => JSX.has(unwrap(node).kind);
 
-  const isLogical = (node) => ts.isBinaryExpression(node) && LOGICAL.has(node.operatorToken.kind);
   const isElseIf = (node) => ts.isIfStatement(node) && ts.isIfStatement(node.parent) && node.parent.elseStatement === node;
   const hasElse = (node) => ts.isIfStatement(node) && node.elseStatement !== undefined && !ts.isIfStatement(node.elseStatement);
   const isCountedStatement = (node) => ts.isStatement(node) && !ts.isBlock(node) && !ts.isEmptyStatement(node);
@@ -308,12 +378,26 @@ module.exports = function (ts) {
    * count PMD makes for Java also ends a path at a return, so a run of early returns has fewer paths there than here.
    */
   function npath(node) {
-    if (ts.isBlock(node) || ts.isCaseOrDefaultClause(node)) return node.statements.reduce((paths, inner) => Math.min(paths * npath(inner), NPATH_CAP), 1);
-    if (ts.isIfStatement(node)) return npath(node.thenStatement) + (node.elseStatement ? npath(node.elseStatement) : 1) + conditions(node.expression);
-    if (LOOPS.has(node.kind)) return npath(node.statement) + 1 + conditions(node.expression);
+    if (ts.isBlock(node) || ts.isCaseOrDefaultClause(node)) {
+      return node.statements.reduce((paths, inner) => Math.min(paths * npath(inner), NPATH_CAP), 1);
+    }
+    if (ts.isIfStatement(node)) {
+      const otherwise = node.elseStatement ? npath(node.elseStatement) : 1;
+      return npath(node.thenStatement) + otherwise + conditions(node.expression);
+    }
+    if (LOOPS.has(node.kind)) {
+      const condition = ts.isForStatement(node) ? node.condition : node.expression;
+      return npath(node.statement) + 1 + conditions(condition);
+    }
     if (ts.isLabeledStatement(node)) return npath(node.statement);
-    if (ts.isSwitchStatement(node)) return Math.max(1, node.caseBlock.clauses.reduce((paths, clause) => paths + npath(clause), 0));
-    if (ts.isTryStatement(node)) return (npath(node.tryBlock) + (node.catchClause ? npath(node.catchClause.block) : 0)) * (node.finallyBlock ? npath(node.finallyBlock) : 1);
+    if (ts.isSwitchStatement(node)) {
+      return Math.max(1, node.caseBlock.clauses.reduce((paths, clause) => paths + npath(clause), 0));
+    }
+    if (ts.isTryStatement(node)) {
+      const caught = node.catchClause ? npath(node.catchClause.block) : 0;
+      const last = node.finallyBlock ? npath(node.finallyBlock) : 1;
+      return (npath(node.tryBlock) + caught) * last;
+    }
     return 1 + conditions(node);
   }
   function conditions(node) {
@@ -327,15 +411,18 @@ module.exports = function (ts) {
     return count;
   }
 
+  /** the names a file gives to what it imports or requires */
   function importedNames(sf) {
     const names = new Set();
+    const add = (node) => {
+      if (ts.isIdentifier(node) && node.parent.name === node) names.add(node.text);
+      ts.forEachChild(node, add);
+    };
     for (const node of sf.statements) {
-      const clause = ts.isImportDeclaration(node) ? node.importClause : undefined;
-      if (!clause || clause.isTypeOnly) continue;
-      if (clause.name) names.add(clause.name.text);
-      if (clause.namedBindings) {
-        if (ts.isNamespaceImport(clause.namedBindings)) names.add(clause.namedBindings.name.text);
-        else clause.namedBindings.elements.forEach((element) => names.add(element.name.text));
+      if (ts.isImportDeclaration(node) && node.importClause && !node.importClause.isTypeOnly) add(node.importClause);
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && !node.isTypeOnly) add(node.name);
+      if (ts.isVariableStatement(node)) {
+        node.declarationList.declarations.filter(ts.isVariableDeclarationInitializedToBareOrAccessedRequire).forEach(({ name }) => add(name));
       }
     }
     return names;
@@ -388,14 +475,14 @@ module.exports = function (ts) {
   }
 
   /**
-   * The tokens of the file's units for copy-paste detection, as [image, start, end] triples: two tokens are the same to
-   * it when their images are. Every literal has one image, so a copy with other texts and numbers is found. The first
-   * token of a unit has an image of its own, so no clone spans two units: it would lie in neither, and nobody could be
-   * charged for it. What stands outside the units is left out, since a table of data repeats itself without end.
+   * The tokens of each of the file's units for copy-paste detection, as [image, start, end] triples: two tokens are the
+   * same to it when their images are. Every literal has one image, so a copy with other texts and numbers is found. The
+   * first token of a unit has an image of its own, so no clone spans two units: it would lie in neither, and nobody could
+   * be charged for it. What stands outside the units is left out, since a table of data repeats itself without end.
    */
   function tokens(sf) {
-    const out = [];
-    for (const { range } of collect(sf)) {
+    return collect(sf).map(({ range }) => {
+      const out = [];
       const first = range.getStart(sf);
       const visit = (node) => {
         if (ts.isJSDoc(node)) return;
@@ -407,8 +494,8 @@ module.exports = function (ts) {
         out.push(start === first ? sf.fileName + start : image, start, node.end);
       };
       visit(range);
-    }
-    return out;
+      return out;
+    });
   }
   /**
    * The innermost node below the given one whose text covers the position, or the given one. A name in a JSDoc is one as

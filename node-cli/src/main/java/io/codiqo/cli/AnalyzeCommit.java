@@ -30,6 +30,7 @@ import io.codiqo.submit.outcome.LanguageStarter;
 import io.codiqo.submit.outcome.ReviewStarter;
 import io.codiqo.util.Fetch;
 import io.codiqo.util.JGit;
+import lombok.experimental.UtilityClass;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -38,15 +39,15 @@ import tools.jackson.databind.json.JsonMapper;
  * take; {@code tools=false} leaves the project's own toolchain alone and reads its sources only, {@code prepare=<script>}
  * names a script that a package's tests need run before them, and {@code codiqo.review=true} has the commit reviewed.
  */
-public final class AnalyzeCommit {
+@UtilityClass
+public class AnalyzeCommit {
     private static final int REQUIRED = 3;
     private static final String TOOLS = "tools";
     private static final String PREPARE = "prepare";
     /** installed dependencies are untracked, and leaving them out of the index walk spares it most of the files there are */
     private static final String INSTALLED = "node_modules,**/node_modules";
 
-    private AnalyzeCommit() {}
-    public static void main(String[] arguments) throws Exception {
+    public void main(String[] arguments) throws Exception {
         Map<String, String> settings = Maps.newHashMap();
         for (String setting : Arrays.asList(arguments).subList(REQUIRED, arguments.length)) {
             settings.put(StringUtils.substringBefore(setting, "="), StringUtils.substringAfter(setting, "="));
@@ -92,9 +93,12 @@ public final class AnalyzeCommit {
         }
     }
     /** what the server would compute; with no review, no unit has a category and no quality is judged */
-    private static void score(RunArgs args, List<AnalysisSubmissionModel> submissions, Log log) {
+    private void score(RunArgs args, List<AnalysisSubmissionModel> submissions, Log log) {
         for (AnalysisSubmissionModel submission : submissions) {
-            double score = new LocalAssessmentScorer(args, log).score(submission, ReviewedAssessment.assessment(submission), ReviewedAssessment.bugs(submission)).getResponse().getScore();
+            double score = new LocalAssessmentScorer(args, log)
+                    .score(submission, ReviewedAssessment.assessment(submission), ReviewedAssessment.bugs(submission))
+                    .getResponse()
+                    .getScore();
             /** the dump every run writes precedes the review, whose judgment only the submission itself carries */
             JsonMapper.shared().writeValue(new File(args.getOutputDirectory(), "submitted-" + args.getCommitId() + ".json"), submission);
             log.info("score %s a review: %s", Objects.nonNull(submission.getLocalReview()) ? "with" : "without", score);

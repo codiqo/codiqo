@@ -1,8 +1,11 @@
 package io.codiqo.lang.config;
 
 import java.util.List;
-import java.util.regex.Matcher;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import org.apache.commons.io.ByteOrderMark;
 
 import lombok.experimental.UtilityClass;
 
@@ -17,11 +20,11 @@ import lombok.experimental.UtilityClass;
 @UtilityClass
 public class GeneratedHeader {
     /**
-     * A byte order mark, a {@code #!} line, and then white space and comments up to the first line of code. With ordinary
-     * quantifiers in place of the possessive ones ({@code ++}, {@code *+}) a comment of ten thousand characters, such as
-     * a licence, overflows the stack.
+     * What can stand in front of the code, each time right after the one before it: a byte order mark, white space, a
+     * comment to the end of its line ({@code //}, and {@code #!} for the program a script runs with) and one between
+     * {@code /*} and its end. All of them in one expression overflowed the stack on a licence of ten thousand characters.
      */
-    private static final Pattern LEADING_COMMENTS = Pattern.compile("\\A\\uFEFF?(?:#![^\\n]*\\n)?(?:\\s++|//[^\\n]*+|/\\*(?:[^*]|\\*(?!/))*+\\*/)*+");
+    private static final Pattern NEXT_COMMENT = Pattern.compile("\\G(?:" + ByteOrderMark.UTF_BOM + "|\\s+|(?://|#!).*|/\\*(?s:.*?)\\*/)");
     private static final String GENERATED = "(?:auto-?|automatically )generated";
     private static final List<Pattern> MARKERS = List.of(
             /** the tag tools agreed on, but no package named {@code @generated/client} */
@@ -38,8 +41,8 @@ public class GeneratedHeader {
             marker("\\bgenerated\\b.*\\bdo not (?:edit|modify|change)\\b"));
 
     public boolean isPresent(String content) {
-        Matcher comments = LEADING_COMMENTS.matcher(content);
-        return comments.find() && MARKERS.stream().anyMatch(marker -> marker.matcher(comments.group()).find());
+        String comments = NEXT_COMMENT.matcher(content).results().map(MatchResult::group).collect(Collectors.joining());
+        return MARKERS.stream().anyMatch(marker -> marker.matcher(comments).find());
     }
     private static Pattern marker(String words) {
         return Pattern.compile(words, Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);

@@ -3,23 +3,24 @@ package io.codiqo.cli;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.tuple.ImmutableTriple;
 
 import lombok.Value;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.MissingNode;
+import tools.jackson.dataformat.toml.TomlMapper;
 
 /**
  * The Node and the package manager a checked-out commit asks for, each as the project wrote it (a version or a range),
@@ -28,15 +29,22 @@ import tools.jackson.databind.node.MissingNode;
  */
 @Value
 public class ToolPins {
-    private static final List<String> MISE_FILES = List.of("mise.toml", ".mise.toml");
+    /** the shared files mise looks for in a project, one that overrides another before it */
+    private static final List<String> MISE_FILES = List.of(
+            ".mise.toml", "mise.toml", "mise/config.toml", ".mise/config.toml", ".config/mise.toml", ".config/mise/mise.toml", ".config/mise/config.toml");
     private static final List<String> NODE_VERSION_FILES = List.of(".nvmrc", ".node-version");
-    private static final Pattern LOCKFILE_VERSION = Pattern.compile("(?m)^lockfileVersion:\\s*['\"]?(\\d+)");
-    private static final Pattern PACKAGE_MANAGER = Pattern.compile("(npm|pnpm|yarn)@([^+]+)(?:\\+(sha\\d+\\.\\p{XDigit}+))?.*");
+    /** pnpm writes {@code lockfileVersion: '9.0'}, npm {@code "lockfileVersion": 3} */
+    private static final Pattern LOCKFILE_VERSION = Pattern.compile("\\blockfileVersion['\"]?:\\s*['\"]?(\\d+)");
+    /** as Corepack writes it: {@code pnpm@9.1.0+sha512.1fa3} */
+    private static final Pattern PACKAGE_MANAGER = Pattern.compile("(?<name>npm|pnpm|yarn)@(?<version>[^+]+)(?:\\+(?<digest>.+))?");
+    private static final String ANY = "*";
 
     Optional<Pin> node;
     Pin packageManager;
-    /** the digest of the package manager's archive, when the manifest states it: {@code sha512.<hexadecimal>} */
+    /** all the manifest writes behind the package manager's version, meant to be its archive's digest: {@code sha512.<hexadecimal>} */
     Optional<String> packageManagerDigest;
+    /** the range outside of which the package manager installs nothing for this project */
+    String packageManagerEngines;
 
     public static ToolPins read(File workTree) throws IOException {
         JsonNode manifest = MissingNode.getInstance();
@@ -49,7 +57,14 @@ public class ToolPins {
             }
         }
         Matcher declared = PACKAGE_MANAGER.matcher(manifest.path("packageManager").asString(StringUtils.EMPTY));
-        return new ToolPins(node(workTree, manifest), packageManager(workTree, manifest), declared.matches() ? Optional.ofNullable(declared.group(3)) : Optional.empty());
+        Optional<String> digest = declared.matches() ? Optional.ofNullable(declared.group("digest")) : Optional.empty();
+
+        Pin packageManager = packageManager(workTree, manifest);
+        String manager = packageManager.getTool();
+        /** pnpm and Yarn refuse a project whose engines name another release of them, npm only warns */
+        String engines = "npm".equals(manager) ? ANY : manifest.path("engines").path(manager).asString(ANY);
+
+        return new ToolPins(node(workTree, manifest), packageManager, digest, engines);
     }
     private static Optional<Pin> node(File workTree, JsonNode manifest) throws IOException {
         Optional<Pin> mise = mise(workTree, "node");
@@ -57,7 +72,11 @@ public class ToolPins {
             return mise;
         }
         for (String file : NODE_VERSION_FILES) {
-            Optional<String> version = text(workTree, file).map(String::strip).filter(StringUtils::isNotEmpty);
+            /** nvm takes a line apart from its comment, and passes over one that holds nothing else */
+            Optional<String> version = text(workTree, file).flatMap(content -> content.lines()
+                    .map(line -> StringUtils.substringBefore(line, '#').strip())
+                    .filter(StringUtils::isNotEmpty)
+                    .findFirst());
             if (version.isPresent()) {
                 return Optional.of(new Pin("node", version.get(), file));
             }
@@ -75,16 +94,22 @@ public class ToolPins {
     private static Pin packageManager(File workTree, JsonNode manifest) throws IOException {
         Matcher declared = PACKAGE_MANAGER.matcher(manifest.path("packageManager").asString(StringUtils.EMPTY));
         if (declared.matches()) {
-            return new Pin(declared.group(1), declared.group(2), "package.json packageManager");
+            return new Pin(declared.group("name"), declared.group("version"), "package.json packageManager");
         }
 
-        Pin unpinned = new Pin("npm", StringUtils.EMPTY, "the Node release");
+        Pin unpinned;
         Optional<String> pnpmLock = text(workTree, "pnpm-lock.yaml");
         if (pnpmLock.isPresent()) {
-            Matcher version = LOCKFILE_VERSION.matcher(pnpmLock.get());
-            unpinned = new Pin("pnpm", pnpmRange(version.find() ? Integer.parseInt(version.group(1)) : 0), "pnpm-lock.yaml");
+            unpinned = new Pin("pnpm", pnpmRange(lockfileVersion(pnpmLock.get())), "pnpm-lock.yaml");
         } else if (new File(workTree, "yarn.lock").isFile()) {
             unpinned = new Pin("yarn", "^1", "yarn.lock");
+        } else {
+            /** a project with both files is installed from the first one */
+            Optional<String> npmLock = text(workTree, "npm-shrinkwrap.json");
+            if (npmLock.isEmpty()) {
+                npmLock = text(workTree, "package-lock.json");
+            }
+            unpinned = new Pin("npm", npmRange(lockfileVersion(npmLock.orElse(StringUtils.EMPTY))), "the Node release");
         }
 
         String manager = unpinned.getTool();
@@ -102,13 +127,34 @@ public class ToolPins {
             default -> ">=9";
         };
     }
-    /** a tool mise installs, under its own name or as an npm package ({@code "npm:pnpm" = "9.1.0"}) */
+    /** a frozen install came with npm 5.7, and none before 7 reads the third format, which Node 14 and older do not carry */
+    private static String npmRange(int lockfileVersion) {
+        return lockfileVersion < 3 ? ">=5.7" : ">=7";
+    }
+    /** the version of the lockfile's format, or 0 when it names none */
+    private static int lockfileVersion(String lockfile) {
+        Matcher version = LOCKFILE_VERSION.matcher(lockfile);
+        return version.find() ? Integer.parseInt(version.group(1)) : 0;
+    }
+    /**
+     * A tool mise installs, under its own name or that of what it comes from ({@code "npm:pnpm" = "9.1.0"}). Its version
+     * can stand in a table beside other options, and of several versions the first one runs.
+     */
     private static Optional<Pin> mise(File workTree, String tool) throws IOException {
-        Pattern written = Pattern.compile("(?m)^\\s*\"?(?:npm:)?" + tool + "\"?\\s*=\\s*[\"']([^\"']+)[\"']");
         for (String file : MISE_FILES) {
-            Matcher version = written.matcher(text(workTree, file).orElse(StringUtils.EMPTY));
-            if (version.find()) {
-                return Optional.of(new Pin(tool, version.group(1), file));
+            JsonNode tools;
+            try {
+                tools = TomlMapper.shared().readTree(text(workTree, file).orElse(StringUtils.EMPTY)).path("tools");
+            } catch (JacksonException err) {
+                throw new IllegalArgumentException("the commit's " + file + " is not valid TOML, so mise can install no tool from it", err);
+            }
+            Optional<Pin> pin = Stream.of(tool, "core:" + tool, "npm:" + tool)
+                    .map(tools::path)
+                    .flatMap(asked -> asked.isArray() ? asked.valueStream().limit(1) : Stream.of(asked))
+                    .flatMap(asked -> written(asked.isObject() ? asked.path("version") : asked, tool, file).stream())
+                    .findFirst();
+            if (pin.isPresent()) {
+                return pin;
             }
         }
         return Optional.empty();
@@ -128,14 +174,13 @@ public class ToolPins {
     private static Optional<String> text(File workTree, String name) throws IOException {
         File file = new File(workTree, name);
         if (file.isFile()) {
-            byte[] content = Files.readAllBytes(file.toPath());
-            String toReturn = new String(content, StandardCharsets.UTF_8);
+            String toReturn = FileUtils.readFileToString(file, StandardCharsets.UTF_8);
             /**
-             * Windows PowerShell's redirect writes UTF-16, which no tool reads here either: the commit's own mistake,
-             * and no unreadable file of codiqo's. Without a byte order mark such a file is valid UTF-8 with a NUL beside
-             * every character, and a version holding one cannot be handed to a process, which would halt the project.
+             * Windows PowerShell's redirect writes UTF-16, which has a NUL beside every character. No tool reads such a
+             * file here either, so it is the commit's own mistake; a version with a NUL in it cannot be handed to a
+             * process, which would halt the project.
              */
-            if (BooleanUtils.or(new boolean[] { toReturn.indexOf(CharUtils.NUL) >= 0, BooleanUtils.negate(Arrays.equals(toReturn.getBytes(StandardCharsets.UTF_8), content)) })) {
+            if (toReturn.indexOf(CharUtils.NUL) >= 0) {
                 throw new IllegalArgumentException("the commit's " + name + " is not UTF-8");
             }
             return Optional.of(toReturn);
@@ -144,15 +189,24 @@ public class ToolPins {
     }
 
     /** a tool, the version or range written for it, and where it was written */
-    @Value
-    public static class Pin {
-        String tool;
-        String version;
-        String source;
+    public static final class Pin extends ImmutableTriple<String, String, String> {
+        private static final long serialVersionUID = 1L;
 
+        public Pin(String tool, String version, String source) {
+            super(tool, version, source);
+        }
+        public String getTool() {
+            return getLeft();
+        }
+        public String getVersion() {
+            return getMiddle();
+        }
+        public String getSource() {
+            return getRight();
+        }
         @Override
         public String toString() {
-            return tool + " " + version + " (" + source + ")";
+            return getTool() + " " + getVersion() + " (" + getSource() + ")";
         }
     }
 }

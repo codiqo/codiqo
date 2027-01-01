@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -281,6 +282,18 @@ class RunArgsTest {
         assertTrue(args.isExcludedAuthor("jenkins@release-host.internal"));
         assertTrue(args.isExcludedAuthor("ci@ci.example.org"));
         assertFalse(args.isExcludedAuthor("bob@example.com"));
+    }
+    @Test
+    void aPatternOfADirectoryExcludesTheFilesBelowIt() {
+        File workTree = Path.of("shop").toFile();
+        RunArgs args = new RunArgs();
+        args.setExcludePaths("vendor,**/generated");
+
+        assertTrue(args.isExcludedTree(workTree, new File(workTree, "vendor/player/play.js")));
+        assertTrue(args.isExcludedTree(workTree, new File(workTree, "ui/generated/api.ts")));
+        assertFalse(args.isExcludedTree(workTree, new File(workTree, "ui/vendor/play.js")));
+        assertFalse(args.isExcludedTree(workTree, new File("vendor/play.js")), "outside the work tree");
+        assertFalse(args.isExcludedPath(workTree, new File(workTree, "vendor/player/play.js")), "which the pattern does not match");
     }
     @Test
     void isAuthorAllowedTrueWhenNoFiltersSet() {

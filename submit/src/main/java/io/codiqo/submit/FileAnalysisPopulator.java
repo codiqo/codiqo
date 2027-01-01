@@ -7,7 +7,6 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -46,7 +45,6 @@ import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.MetricsModel;
 import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.lang.config.ConfigFiles;
-import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.lang.LanguageCapabilities;
 import io.codiqo.util.JGit;
 import lombok.RequiredArgsConstructor;
@@ -67,10 +65,9 @@ public class FileAnalysisPopulator implements SubmissionPopulator {
             fileChangeModel.setPreviousPath(fileAnalysis.getOldPath());
             fileChangeModel.setPath(JGit.effectivePath(fileAnalysis.getChangeType(), fileAnalysis.getOldPath(), fileAnalysis.getNewPath()));
             fileChangeModel.setIsTest(fileAnalysis.isTestFile());
-            Optional.ofNullable(fileAnalysis.getContentAfter())
-                    .or(() -> Optional.ofNullable(fileAnalysis.getContentBefore()))
-                    .filter(content -> FileKinds.of(fileChangeModel.getPath()).filter(kind -> kind.isGenerated(content)).isPresent())
-                    .ifPresent(_ -> fileChangeModel.setIsGenerated(true));
+            if (fileAnalysis.isGenerated()) {
+                fileChangeModel.setIsGenerated(true);
+            }
             if (Objects.nonNull(fileAnalysis.getLanguage())) {
                 fileChangeModel.setLanguage(FileChangeModel.LanguageEnum.fromValue(fileAnalysis.getLanguage().getWireId()));
             }

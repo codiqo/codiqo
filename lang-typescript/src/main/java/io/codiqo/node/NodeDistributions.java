@@ -1,112 +1,98 @@
 package io.codiqo.node;
 
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.ArchUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.SystemUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 
-import com.google.common.base.CharMatcher;
-import com.google.common.base.Splitter;
 import com.google.common.collect.Lists;
-import com.google.common.hash.Hashing;
-import com.google.common.io.MoreFiles;
+import com.google.common.hash.HashCode;
+import com.google.common.io.BaseEncoding;
 
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.util.DownloadFailedException;
 import io.codiqo.util.Fetch;
+import io.netty.handler.codec.http.QueryStringEncoder;
 import lombok.RequiredArgsConstructor;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Node releases as nodejs.org publishes them, each unpacked once into the runner's cache. A version stays available
- * there after its line has ended, so a commit of any age gets the Node its project pinned.
+ * Node releases as nodejs.org publishes them. A version stays available there after its line has ended, so a commit of
+ * any age gets the Node its project pinned.
  */
 @RequiredArgsConstructor
 public class NodeDistributions {
-    private static final Path UNPACKED = Fetch.CACHE.resolve("unpacked");
-    /** taken off as a whole: a version has dots too, and 11.1.0 cut to 11.1 would be served for 11.1.3 */
-    private static final Pattern ARCHIVE_SUFFIX = Pattern.compile("\\.(tar\\.gz|tgz)$");
-    /** the first two bytes of every gzip file */
-    private static final byte[] GZIP = { 0x1f, (byte) 0x8b };
-    private static final Pattern DIGEST_LINE = Pattern.compile("(?m)^\\p{XDigit}{64}\\s");
-    private static final int HASH_LENGTH = 16;
+    private static final Pattern DIGEST_LINE = Pattern.compile("(?m)^(?<digest>[0-9a-f]{64})\\s+(?<archive>\\S+)$");
     private static final String DIST = "https://nodejs.org/dist/";
+    /** the cached copy of a release's digests, and one fresh from the host when that is damaged */
+    private static final int DIGEST_ATTEMPTS = 2;
     /** the first major published for Apple silicon; older ones run as x64 */
     private static final int FIRST_DARWIN_ARM64_MAJOR = 16;
 
     private final LogFactory logFactory;
     private final Fetch fetch;
+    /**
+     * Where this run unpacks its releases, deleted with the run. A copy kept for later runs, half restored by a CI cache
+     * or cleaned up in part, would fail them all, since nothing tells it from a whole one as an archive's digest does.
+     */
+    private final Path directory;
 
     /** the release's directory, holding {@code bin/node} and the npm it ships with */
     public Path install(String version) throws IOException {
-        String name = "node-v" + version + "-" + platform(version);
-        String archive = name + ".tar.gz";
-        /** the query keeps one release's digests apart from another's: the download cache names a file by the end of its URL */
-        Path digests = fetch.download(logFactory, url(DIST + "v" + version + "/SHASUMS256.txt?v=" + version));
-        if (BooleanUtils.negate(DIGEST_LINE.matcher(Files.readString(digests, StandardCharsets.ISO_8859_1)).find())) {
-            Files.deleteIfExists(digests);
-            throw new DownloadFailedException("nodejs.org answered with something else than the digests of Node " + version);
+        Path toReturn = directory.resolve("node-" + version);
+        if (Files.notExists(toReturn)) {
+            unpack(download(version, logFactory, fetch), toReturn);
         }
-        String sha256 = Files.readAllLines(digests, StandardCharsets.UTF_8).stream()
-                .map(line -> Splitter.on(CharMatcher.whitespace()).omitEmptyStrings().splitToList(line))
-                .filter(line -> line.contains(archive))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Node " + version + " was not published for " + platform(version)))
-                .iterator().next();
-        return unpack(fetch.download(logFactory, url(DIST + "v" + version + "/" + archive), sha256)).resolve(name);
+        return toReturn;
     }
-    /** a version missing from the day's copy may have been released since that was read, so the list is then read anew */
     public boolean isReleased(String version) throws IOException {
-        for (boolean fresh : new boolean[] { false, true }) {
-            for (JsonNode release : published(DIST + "index.json", fresh)) {
-                if (release.get("version").asString().equals("v" + version)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return published(DIST + "index.json").valueStream().anyMatch(release -> release.get("version").asString().equals("v" + version));
     }
     /**
-     * A published list of releases.
-     *
-     * @param fresh whether to ask the host now; otherwise the copy the day's first run read is good enough
+     * A published list of releases, which the host is asked for each time. It gets longer every few days, so a copy in the
+     * download cache, which nothing there ever deletes, would miss the newest release or be one of hundreds.
      */
-    public JsonNode published(String address, boolean fresh) throws IOException {
-        Path file = fetch.download(logFactory, url(address + (fresh ? "?at=" + System.currentTimeMillis() : "?day=" + LocalDate.now())));
+    public JsonNode published(String address) throws IOException {
+        Path file = fetch.download(logFactory, url(address, "at", Long.toString(System.currentTimeMillis())));
         try {
-            JsonNode toReturn = JsonMapper.shared().readTree(file.toFile());
-            if (fresh) {
-                Files.deleteIfExists(file);
-            }
-            return toReturn;
+            return JsonMapper.shared().readTree(file.toFile());
         } catch (JacksonException err) {
-            /** a host in trouble can answer with a page and status 200, and kept, the page would fail every run of the day */
-            Files.deleteIfExists(file);
+            /** a host in trouble can answer with a page and status 200 */
             throw new DownloadFailedException(address + " answered with something else than JSON", err);
+        } finally {
+            Files.deleteIfExists(file);
         }
+    }
+    /**
+     * The archive of a package's release.
+     *
+     * @param release as the npm registry describes it, with the digest its archive is checked against
+     */
+    public Path downloadPackage(JsonNode release) throws IOException {
+        String sha512 = StringUtils.removeStart(release.at("/dist/integrity").asString(), "sha512-");
+        return fetch.download(logFactory, url(release.at("/dist/tarball").asString()), HashCode.fromBytes(BaseEncoding.base64().decode(sha512)));
     }
     /** the versions released by the end of the day, newest first */
     public List<Release> releasedBy(LocalDate day) throws IOException {
         List<Release> toReturn = Lists.newArrayList();
-        for (JsonNode release : published(DIST + "index.json", false)) {
+        for (JsonNode release : published(DIST + "index.json")) {
             LocalDate released = LocalDate.parse(release.get("date").asString());
             if (BooleanUtils.negate(released.isAfter(day))) {
                 JsonNode lts = release.get("lts");
@@ -116,52 +102,66 @@ public class NodeDistributions {
         toReturn.sort(Comparator.comparing(Release::getReleased).reversed());
         return toReturn;
     }
-    /** the archive's content, unpacked beside its final place and moved, so a run killed while unpacking leaves no half */
-    public static Path unpack(Path archive) throws IOException {
-        requireArchive(archive);
-        /** named by its content too: a damaged copy unpacked earlier would otherwise run in place of the one just checked */
-        String content = MoreFiles.asByteSource(archive).hash(Hashing.sha256()).toString().substring(0, HASH_LENGTH);
-        Path target = UNPACKED.resolve(ARCHIVE_SUFFIX.matcher(archive.getFileName().toString()).replaceFirst("-" + content));
-        if (Files.isDirectory(target)) {
-            return target;
-        }
-        FileUtils.forceMkdir(UNPACKED.toFile());
-        Path staging = Files.createTempDirectory(UNPACKED, "unpacking");
-        run(staging.toFile(), List.of("tar", "xzf", archive.toString()));
-        if (Files.isDirectory(target)) {
-            FileUtils.deleteDirectory(staging.toFile());
-        } else {
-            Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
-        }
-        return target;
-    }
-    /** a host in trouble can answer with a page and status 200: an outage, whatever digest a commit pins for the archive */
-    public static Path requireArchive(Path downloaded) throws IOException {
-        try (InputStream in = Files.newInputStream(downloaded)) {
-            if (Arrays.equals(in.readNBytes(GZIP.length), GZIP)) {
-                return downloaded;
+    /** the release's archive for this machine, checked against the digest nodejs.org lists for it */
+    public static Path download(String version, LogFactory logFactory, Fetch fetch) throws IOException {
+        String release = DIST + "v" + version + "/";
+        String archive = "node-v" + version + "-" + platform(version) + ".tar.gz";
+        Map<String, String> digests = Map.of();
+        for (int attempt = 0; attempt < DIGEST_ATTEMPTS; attempt++) {
+            Path list = fetch.download(logFactory, url(release + "SHASUMS256.txt", "v", version));
+            digests = DIGEST_LINE.matcher(Files.readString(list, StandardCharsets.ISO_8859_1)).results()
+                    .collect(Collectors.toMap(line -> line.group("archive"), line -> line.group("digest")));
+            if (digests.containsKey(archive)) {
+                return fetch.download(logFactory, url(release + archive), digests.get(archive));
             }
+            Files.deleteIfExists(list);
         }
-        Files.deleteIfExists(downloaded);
-        throw new DownloadFailedException(downloaded.getFileName() + " was downloaded, but is no archive");
+        if (digests.isEmpty()) {
+            throw new DownloadFailedException("nodejs.org answered with something else than the digests of Node " + version);
+        }
+        throw new IllegalArgumentException("Node " + version + " was not published for " + platform(version));
+    }
+    /** the archive's content, without the one directory that a release or a package is packed in */
+    public static void unpack(Path archive, Path target) throws IOException {
+        FileUtils.forceMkdir(target.toFile());
+        List<String> command = List.of("tar", "-xzf", archive.toString(), "-C", target.toString(), "--strip-components=1");
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exit = exitCode(process);
+        if (exit != 0) {
+            throw new IOException(command + " exited with " + exit + ": " + output);
+        }
+    }
+    /**
+     * The exit code of a process that ends by itself, waited for on the calling thread. {@link Process#onExit} completes
+     * on the common pool, and a parallel stream blocks that whole pool on the sidecar's lock while one of its threads
+     * unpacks the sidecar's Node: a wait for it under that lock never ended.
+     */
+    public static int exitCode(Process process) {
+        try {
+            return process.waitFor();
+        } catch (InterruptedException err) {
+            /** thrown while something closes, it is only suppressed by the first failure, and the flag alone tells then that the run was stopped */
+            Thread.currentThread().interrupt();
+            return ExceptionUtils.wrapAndThrow(err);
+        }
     }
     public static URL url(String address) throws IOException {
         return URI.create(address).toURL();
     }
-    private static String platform(String version) {
+    /** a query no host reads: the download cache names a file by the end of its URL, and every list of a kind has the same name */
+    private static URL url(String address, String parameter, String value) throws IOException {
+        QueryStringEncoder toReturn = new QueryStringEncoder(address);
+        toReturn.addParam(parameter, value);
+        return url(toReturn.toString());
+    }
+    /** the system and the processor a release runs on here, as npm packages of native programs are named after them too */
+    public static String platform(String version) {
         int major = Integer.parseInt(StringUtils.substringBefore(version, '.'));
         boolean arm = ArchUtils.getProcessor().isAarch64();
         if (SystemUtils.IS_OS_MAC) {
             return BooleanUtils.and(new boolean[] { arm, major >= FIRST_DARWIN_ARM64_MAJOR }) ? "darwin-arm64" : "darwin-x64";
         }
         return arm ? "linux-arm64" : "linux-x64";
-    }
-    private static void run(File directory, List<String> command) throws IOException {
-        Process process = new ProcessBuilder(command).directory(directory).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        int exit = process.onExit().join().exitValue();
-        if (exit != 0) {
-            throw new IOException(command + " exited with " + exit + ": " + output);
-        }
     }
 }

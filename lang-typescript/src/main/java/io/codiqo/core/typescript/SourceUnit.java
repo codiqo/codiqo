@@ -4,8 +4,11 @@ import java.io.File;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Triple;
 import org.eclipse.collections.api.map.primitive.MutableIntObjectMap;
 import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
@@ -52,7 +55,7 @@ public class SourceUnit implements CodeBlockInfo {
      */
     @Override
     public String getSignature() {
-        String path = Joiner.on(STEP).join(Lists.newArrayList(getDeclaringType(), unit.getName()).stream().filter(step -> BooleanUtils.negate(step.isEmpty())).toList());
+        String path = Stream.of(getDeclaringType(), unit.getName()).filter(StringUtils::isNotEmpty).collect(Collectors.joining(STEP));
         return unit.getOccurrence() > 1 ? path + "#" + unit.getOccurrence() : path;
     }
     @Override
@@ -192,7 +195,8 @@ public class SourceUnit implements CodeBlockInfo {
         }
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "lines: %d, body_lines: %d, cyclo: %d, cognitive: %d, ncss: %d, invocations: %d", lineCount(), bodyCodeLines(), cyclo(), cognitive(), ncss(), directInvocationCount());
+            return String.format(Locale.ROOT, "lines: %d, body_lines: %d, cyclo: %d, cognitive: %d, ncss: %d, invocations: %d",
+                    lineCount(), bodyCodeLines(), cyclo(), cognitive(), ncss(), directInvocationCount());
         }
     }
 }

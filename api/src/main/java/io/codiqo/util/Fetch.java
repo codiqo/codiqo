@@ -23,6 +23,8 @@ import org.apache.commons.io.input.ProxyInputStream;
 import org.apache.commons.lang3.time.StopWatch;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.hash.HashCode;
+import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hashing;
 
 import io.codiqo.api.RunArgs;
@@ -68,7 +70,11 @@ public class Fetch implements Closeable {
         return transfer(logFactory, url, Optional.empty());
     }
     public Path download(LogFactory logFactory, URL url, String sha256) throws IOException {
-        return transfer(logFactory, url, Optional.of(sha256));
+        return download(logFactory, url, HashCode.fromString(sha256));
+    }
+    /** @param digest the file's SHA-256 or SHA-512, which its length tells apart */
+    public Path download(LogFactory logFactory, URL url, HashCode digest) throws IOException {
+        return transfer(logFactory, url, Optional.of(digest));
     }
     @Override
     public void close() throws IOException {
@@ -86,7 +92,7 @@ public class Fetch implements Closeable {
             }
         }
     }
-    private Path transfer(LogFactory logFactory, URL url, Optional<String> sha256) throws IOException {
+    private Path transfer(LogFactory logFactory, URL url, Optional<HashCode> digest) throws IOException {
         String external = url.toExternalForm();
         String fileName = external.substring(external.lastIndexOf('/') + 1);
         Path cached = cacheDir.resolve(fileName);
@@ -94,8 +100,8 @@ public class Fetch implements Closeable {
 
         if (Files.exists(cached)) {
             boolean intact = true;
-            if (sha256.isPresent()) {
-                intact = sha256.get().equals(sha256Of(cached));
+            if (digest.isPresent()) {
+                intact = digest.get().equals(digestOf(cached, digest.get()));
             }
             if (intact) {
                 return cached;
@@ -105,7 +111,7 @@ public class Fetch implements Closeable {
              * something other than this class) is deleted and downloaded again, since the cache is only a copy of the
              * release, and keeping it would fail every run on that runner or run a file nobody checked.
              */
-            logFactory.getLogger(Fetch.class).warn("cached %s does not match its SHA-256 %s; downloading it again from %s", cached, sha256.get(), url);
+            logFactory.getLogger(Fetch.class).warn("cached %s does not match its digest %s; downloading it again from %s", cached, digest.get(), url);
             Files.delete(cached);
         }
 
@@ -126,8 +132,8 @@ public class Fetch implements Closeable {
                 try (InputStream in = new HostStream(response.body().byteStream(), url); OutputStream out = Files.newOutputStream(temp)) {
                     IOUtils.copy(in, out);
                 }
-                if (sha256.isPresent()) {
-                    requireDigest(temp, sha256.get(), url);
+                if (digest.isPresent()) {
+                    requireDigest(temp, digest.get(), url);
                 }
                 Files.move(temp, cached, StandardCopyOption.ATOMIC_MOVE);
                 stopWatch.stop();
@@ -153,16 +159,17 @@ public class Fetch implements Closeable {
      * A file whose digest differs is a failed download: it never enters the cache, the run stops and stores nothing, and
      * the next run downloads it again. Whether the host served a damaged or a replaced file, running it is never right.
      */
-    private static void requireDigest(Path file, String sha256, URL url) throws IOException {
-        String actual = sha256Of(file);
-        if (sha256.equals(actual)) {
+    private static void requireDigest(Path file, HashCode digest, URL url) throws IOException {
+        HashCode actual = digestOf(file, digest);
+        if (digest.equals(actual)) {
             return;
         }
         Files.delete(file);
-        throw new DownloadFailedException(url + " served a file whose SHA-256 is " + actual + ", not " + sha256);
+        throw new DownloadFailedException(url + " served a file whose digest is " + actual + ", not " + digest);
     }
-    private static String sha256Of(Path file) throws IOException {
-        return com.google.common.io.Files.asByteSource(file.toFile()).hash(Hashing.sha256()).toString();
+    private static HashCode digestOf(Path file, HashCode expected) throws IOException {
+        HashFunction function = expected.bits() == Hashing.sha512().bits() ? Hashing.sha512() : Hashing.sha256();
+        return com.google.common.io.Files.asByteSource(file.toFile()).hash(function);
     }
     /** the response body: a read that fails is the download host's (a reset or cut stream), never the runner's */
     private static final class HostStream extends ProxyInputStream {

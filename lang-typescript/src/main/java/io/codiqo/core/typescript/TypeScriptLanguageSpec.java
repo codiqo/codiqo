@@ -1,5 +1,7 @@
 package io.codiqo.core.typescript;
 
+import static java.util.function.Predicate.not;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -12,7 +14,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.FilenameUtils;
@@ -25,11 +26,12 @@ import org.eclipse.jgit.dircache.DirCache;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Stopwatch;
-import com.google.common.collect.HashMultimap;
+import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
+import com.google.common.collect.Streams;
 
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.LanguageSpec;
@@ -50,7 +52,6 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.api.review.CodeNavigation;
 import io.codiqo.lang.config.FileKinds;
-import io.codiqo.node.NodeDistributions;
 import io.codiqo.util.Fetch;
 import net.sourceforge.pmd.lang.Language;
 import tools.jackson.databind.JsonNode;
@@ -63,7 +64,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class TypeScriptLanguageSpec implements LanguageSpec {
     private static final String MANIFEST = "package.json";
     private static final int ESLINT_ERROR = 2;
-    private static final Pattern TEST_FILE = Pattern.compile("(^|/)(__tests__|__mocks__|tests?|e2e)/|\\.(test|spec)\\.[cm]?[jt]sx?$");
+    private static final Set<String> TEST_DIRECTORIES = Set.of("__tests__", "__mocks__", "test", "tests", "e2e");
+    /** as in {@code cart.test.ts} */
+    private static final Set<String> TEST_SUFFIXES = Set.of("test", "spec");
 
     private final RunArgs args;
     private final LogFactory logFactory;
@@ -96,19 +99,35 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
         return true;
     }
     /**
-     * A clone of the minimum length shares that many tokens in a row with its copy, so the files that share none with a
-     * changed file cannot hold one. Without the selection PMD pairs every repetition of the project with every other: on
-     * a large repository whose applications share much of their code, the pairs fill the heap.
+     * Only a clone that touches a changed unit is reported, and one of the minimum length shares that many tokens in a
+     * row with its copy, so a unit that shares none with a changed one is left out. PMD's memory grows with the number of
+     * clones times the number of tokens it reads: in a repository with ten copies of three.js, a change to one function
+     * took more than 3 GB when it read whole files, and 256 MB are enough for the units.
+     *
+     * <p>A generated file that the commit changed is left out. The scorer drops it with its diff, so its code would pass
+     * for code that was there before the commit, and what an author wrote beside it for a copy of it.
      */
     @Override
-    public List<Path> copyPasteScope(List<Path> files, Collection<File> changed) throws IOException {
-        List<String> asked = changed.stream().filter(file -> BooleanUtils.and(new boolean[] { file.isFile(), FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions()) })).map(File::getPath).toList();
-        if (asked.isEmpty()) {
-            return List.of();
+    public Optional<List<Path>> copyPasteScope(List<Path> files, CommitAnalysis analysis) throws IOException {
+        Multimap<String, Integer> changed = ArrayListMultimap.create();
+        Set<Path> generated = Sets.newHashSet();
+        for (FileAnalysis file : analysis) {
+            if (file.isGenerated()) {
+                generated.add(file.getFile().toPath());
+            } else if (file.isExtension(FileKinds.TYPESCRIPT)) {
+                file.getPotentiallyAffectedSymbols().stream()
+                        .map(UnitSymbol.class::cast)
+                        .forEach(symbol -> changed.put(symbol.getFile().getPath(), symbol.unit().getUnit().getFrom()));
+            }
         }
-        List<Path> toReturn = sidecar().ask("sharing", Map.of("changed", asked, "files", files.stream().map(Path::toString).toList(), "window", window), String.class).stream().map(Path::of).toList();
+        if (changed.isEmpty()) {
+            return Optional.of(List.of());
+        }
+
+        List<String> read = files.stream().filter(not(generated::contains)).map(Path::toString).toList();
+        List<Path> toReturn = sidecar().ask("sharing", Map.of("changed", changed.asMap(), "files", read, "window", window), String.class).stream().map(Path::of).toList();
         log.info("copy-paste: %d of %d files share code with the commit", toReturn.size(), files.size());
-        return toReturn;
+        return Optional.of(toReturn);
     }
     /** the tracked sources only, since the build beside the review writes compiled copies of them into the work tree */
     @Override
@@ -120,7 +139,7 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
             DirCache index = args.getGit().readDirCache();
             for (int i = 0; i < index.getEntryCount(); i++) {
                 File file = new File(workTree, index.getEntry(i).getPathString());
-                if (BooleanUtils.and(new boolean[] { file.isFile(), BooleanUtils.negate(args.isExcludedPath(workTree, file)) })) {
+                if (BooleanUtils.and(new boolean[] { file.isFile(), BooleanUtils.negate(args.isExcludedTree(workTree, file)) })) {
                     if (MANIFEST.equals(file.getName())) {
                         manifests.add(file.getPath());
                     } else if (FilenameUtils.isExtension(file.getName(), FileKinds.TYPESCRIPT.getExtensions())) {
@@ -163,13 +182,16 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
     /** the units of each previous revision that the file, as the commit left it, no longer has */
     @Override
     public Multimap<File, CodeBlockInfo> parseRemoved(ProjectSpec owner, Collection<PreviousRevision> revisions) throws IOException {
-        Multimap<File, CodeBlockInfo> toReturn = HashMultimap.create();
+        Multimap<File, CodeBlockInfo> toReturn = ArrayListMultimap.create();
         for (PreviousRevision revision : revisions) {
             String path = revision.getFile().getPath();
-            List<ReadFile> answers = sidecar().ask("units", Map.of("files", List.of(Map.of("path", path), Map.of("path", path, "text", revision.getContent()))), ReadFile.class);
+            List<Map<String, String>> asked = List.of(Map.of("path", path), Map.of("path", path, "text", revision.getContent()));
+            List<ReadFile> answers = sidecar().ask("units", Map.of("files", asked), ReadFile.class);
             ReadFile before = answers.getLast();
             if (Objects.isNull(before.getError())) {
-                Set<Triple<List<String>, String, Integer>> kept = units(revision.getFile(), StringUtils.EMPTY, answers.getFirst()).stream().map(SourceUnit::identity).collect(Collectors.toSet());
+                Set<Triple<List<String>, String, Integer>> kept = units(revision.getFile(), StringUtils.EMPTY, answers.getFirst()).stream()
+                        .map(SourceUnit::identity)
+                        .collect(Collectors.toSet());
                 units(revision.getFile(), revision.getContent(), before).stream()
                         .filter(unit -> BooleanUtils.negate(kept.contains(unit.identity())))
                         .forEach(unit -> toReturn.put(revision.getFile(), unit));
@@ -258,8 +280,15 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
         log.info("incoming calls: %d callers of %d changed units", found, asked.size());
     }
     private void openIndexed(IndexingSummary summary) throws IOException {
-        List<String> sources = summary.getTotalFiles().stream().map(Path::toString).filter(path -> FilenameUtils.isExtension(path, FileKinds.TYPESCRIPT.getExtensions())).toList();
-        List<String> manifests = summary.getModules().getProjects().stream().map(project -> new File(project.getBaseDirectory(), MANIFEST)).filter(File::isFile).map(File::getPath).toList();
+        List<String> sources = summary.getTotalFiles().stream()
+                .map(Path::toString)
+                .filter(path -> FilenameUtils.isExtension(path, FileKinds.TYPESCRIPT.getExtensions()))
+                .toList();
+        List<String> manifests = summary.getModules().getProjects().stream()
+                .map(project -> new File(project.getBaseDirectory(), MANIFEST))
+                .filter(File::isFile)
+                .map(File::getPath)
+                .toList();
         open(summary.getProjectRoot(), sources, manifests);
     }
     private void open(File workTree, List<String> sources, List<String> manifests) throws IOException {
@@ -276,24 +305,17 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
     }
     private synchronized Sidecar sidecar() throws IOException {
         if (sidecar.isEmpty()) {
-            sidecar = Optional.of(new Sidecar(node(logFactory, fetch).resolve("bin").resolve("node"), typescript(logFactory, fetch)));
+            sidecar = Optional.of(Sidecar.start(logFactory, fetch));
         }
         return sidecar.get();
     }
     /** @param file relative to the repository, so a directory above it cannot make every file a test */
     public static boolean isTest(Path file) {
-        return TEST_FILE.matcher(file.toString()).find();
-    }
-    /** codiqo's own Node, never the project's: an old commit's Node may not run the compiler */
-    public static Path node(LogFactory logFactory, Fetch fetch) throws IOException {
-        return new NodeDistributions(logFactory, fetch).install(RunArgs.ANALYSIS_NODE_VERSION);
-    }
-    public static Path typescript(LogFactory logFactory, Fetch fetch) throws IOException {
-        Path archive = fetch.download(
-                logFactory,
-                NodeDistributions.url("https://registry.npmjs.org/typescript/-/typescript-" + RunArgs.TYPESCRIPT_VERSION + ".tgz"),
-                RunArgs.TYPESCRIPT_SHA256);
-        return NodeDistributions.unpack(archive).resolve("package").resolve("lib").resolve("typescript.js");
+        String name = file.getFileName().toString();
+        boolean named = BooleanUtils.and(new boolean[] {
+                FilenameUtils.isExtension(name, FileKinds.TYPESCRIPT.getExtensions()),
+                TEST_SUFFIXES.contains(FilenameUtils.getExtension(FilenameUtils.getBaseName(name))) });
+        return named || Streams.stream(file).map(Path::toString).anyMatch(TEST_DIRECTORIES::contains);
     }
     /** a tool names a file by its real path, while the work tree may be reached through a link, as macOS's /tmp is */
     private static Optional<File> inWorkTree(Path root, String path) throws IOException {

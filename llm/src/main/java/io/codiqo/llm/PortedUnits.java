@@ -13,7 +13,9 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.tuple.Pair;
 
 import com.google.common.collect.HashMultimap;
+import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Maps;
+import com.google.common.collect.Multimaps;
 import com.google.common.collect.SetMultimap;
 
 import io.codiqo.lang.config.FileKind;
@@ -24,35 +26,38 @@ import io.codiqo.llm.schema.LlmScoringRequest.DuplicationInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.DuplicationInfo.CloneDetail;
 import io.codiqo.llm.schema.LlmScoringRequest.DuplicationInfo.CloneLocation;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
-import lombok.experimental.UtilityClass;
 
 /**
- * The new units of a commit whose code another file already held before it: a dialog written for one application and
- * brought to the next. Their copied lines are paid as a repeat is ({@link RepeatedUnits}), and the lines the port
- * changed or added in full. A unit the commit only edited is no port, whatever twin it has elsewhere.
+ * The new units of a commit that copy another file's code, be it older than the commit or in a unit the commit edits
+ * too: a dialog written for one application and brought to the next. Their copied lines are paid as a repeat is
+ * ({@link RepeatedUnits}), and the lines the port changed or added in full. A unit the commit only edited is no port,
+ * whatever twin it has elsewhere.
  *
  * <p>Read from the clones' locations, which a hidden-source submission keeps.
  */
-@UtilityClass
 public class PortedUnits {
+    private final List<CloneDetail> clones;
+    private final ListMultimap<String, CodeBlockChange> units;
+    private final Map<String, FileChange> files = Maps.newHashMap();
+
+    public PortedUnits(LlmScoringRequest request) {
+        this.clones = Optional.ofNullable(request.getDuplication()).map(DuplicationInfo::getCloneDetails).orElseGet(List::of);
+        this.units = Multimaps.index(CollectionUtils.emptyIfNull(request.getCodeBlockChanges()), CodeBlockChange::getFile);
+        CollectionUtils.emptyIfNull(request.getFileChanges()).forEach(file -> files.put(file.getPath(), file));
+    }
     /** For each ported unit ({@link VolumeScoreCalculator#blockKey}), the share of its added lines that are copied. */
-    public Map<Pair<String, String>, Double> find(LlmScoringRequest request) {
+    public Map<Pair<String, String>, Double> find() {
         SetMultimap<CodeBlockChange, Integer> copied = HashMultimap.create();
-        Map<String, Set<Integer>> added = Maps.newHashMap();
-        for (CloneDetail clone : clones(request)) {
+        for (CloneDetail clone : clones) {
             for (CloneLocation location : clone.getLocations()) {
-                Optional<CodeBlockChange> ported = ported(request, clone, location);
-                if (ported.isPresent()) {
-                    Set<Integer> lines = added.computeIfAbsent(location.getFile(), path -> addedLines(request, path));
-                    lines.stream().filter(line -> location.getStartLine() <= line && line <= location.getEndLine()).forEach(line -> copied.put(ported.get(), line));
-                }
+                ported(clone, location).ifPresent(unit -> copied.putAll(unit, addedLines(location.getFile(), location.getStartLine(), location.getEndLine())));
             }
         }
 
         Map<Pair<String, String>, Double> toReturn = Maps.newHashMap();
         copied.asMap().forEach((unit, lines) -> {
-            long written = added.get(unit.getFile()).stream().filter(line -> unit.getStartLine() <= line && line <= unit.getEndLine()).count();
-            toReturn.put(VolumeScoreCalculator.blockKey(unit.getFile(), unit.getSignature()), lines.size() / (double) written);
+            double written = addedLines(unit.getFile(), unit.getStartLine(), unit.getEndLine()).size();
+            toReturn.put(VolumeScoreCalculator.blockKey(unit.getFile(), unit.getSignature()), lines.size() / written);
         });
         return toReturn;
     }
@@ -63,44 +68,49 @@ public class PortedUnits {
      *
      * @param repeats the commit's repeated changes ({@link RepeatedUnits#groups})
      */
-    public boolean isPaidAsCopy(LlmScoringRequest request, CloneDetail clone, Collection<Set<Pair<String, String>>> repeats) {
+    public boolean isPaidAsCopy(CloneDetail clone, Collection<Set<Pair<String, String>>> repeats) {
         List<CloneLocation> unported = clone.getLocations().stream()
                 .filter(CloneLocation::isIntroducedInCommit)
-                .filter(location -> ported(request, clone, location).isEmpty())
+                .filter(location -> ported(clone, location).isEmpty())
                 .toList();
         if (unported.isEmpty()) {
             return true;
         }
 
-        Set<Pair<String, String>> units = unported.stream()
-                .flatMap(location -> unitAt(request, location).stream())
+        Set<Pair<String, String>> written = unported.stream()
+                .flatMap(location -> unitAt(location).stream())
                 .map(unit -> VolumeScoreCalculator.blockKey(unit.getFile(), unit.getSignature()))
                 .collect(Collectors.toSet());
         return BooleanUtils.and(new boolean[] {
                 clone.getLocations().stream().allMatch(CloneLocation::isIntroducedInCommit),
-                units.size() == unported.size(),
-                repeats.stream().anyMatch(repeat -> repeat.containsAll(units)) });
+                written.size() == unported.size(),
+                repeats.stream().anyMatch(repeat -> repeat.containsAll(written)) });
     }
-    private static Optional<CodeBlockChange> ported(LlmScoringRequest request, CloneDetail clone, CloneLocation location) {
-        boolean heldElsewhere = clone.getLocations().stream()
-                .anyMatch(other -> BooleanUtils.and(new boolean[] { BooleanUtils.negate(other.isIntroducedInCommit()), BooleanUtils.negate(other.getFile().equals(location.getFile())) }));
-        boolean copiedKind = FileKinds.of(location.getFile()).filter(FileKind::isCopiedAcrossApplications).isPresent();
-        if (BooleanUtils.and(new boolean[] { location.isIntroducedInCommit(), heldElsewhere, copiedKind })) {
-            return unitAt(request, location).filter(unit -> unit.getOperation() == LlmScoringRequest.Operation.NEW);
-        }
-        return Optional.empty();
+    private Optional<CodeBlockChange> ported(CloneDetail clone, CloneLocation location) {
+        return unitAt(location)
+                .filter(unit -> unit.getOperation() == LlmScoringRequest.Operation.NEW)
+                .filter(unit -> FileKinds.of(unit.getFile()).filter(FileKind::isCopiedAcrossApplications).isPresent())
+                .filter(unit -> clone.getLocations().stream()
+                        .filter(other -> BooleanUtils.negate(other.getFile().equals(unit.getFile())))
+                        .anyMatch(this::isOriginal));
+    }
+    /**
+     * Whether a copy can have its original there: in code older than the commit, and in a unit the commit edited. What
+     * the commit rewrote or added in such a unit is paid there, so a copy of it is paid as one. Read by its changed
+     * lines, an original of which half was rewritten counted as new, and the copy made of it in the same commit was
+     * paid in full too.
+     */
+    private boolean isOriginal(CloneLocation location) {
+        boolean edited = unitAt(location).filter(unit -> unit.getOperation() == LlmScoringRequest.Operation.MODIFY).isPresent();
+        return BooleanUtils.or(new boolean[] { edited, BooleanUtils.negate(location.isIntroducedInCommit()) });
     }
     /** the shortest unit around the copy: units overlap where one line declares several, and where a language reports one inside another */
-    private static Optional<CodeBlockChange> unitAt(LlmScoringRequest request, CloneLocation location) {
-        return CollectionUtils.emptyIfNull(request.getCodeBlockChanges()).stream()
-                .filter(unit -> unit.getFile().equals(location.getFile()))
+    private Optional<CodeBlockChange> unitAt(CloneLocation location) {
+        return units.get(location.getFile()).stream()
                 .filter(unit -> unit.getStartLine() <= location.getStartLine() && location.getEndLine() <= unit.getEndLine())
                 .min(Comparator.comparingInt(unit -> unit.getEndLine() - unit.getStartLine()));
     }
-    private static Set<Integer> addedLines(LlmScoringRequest request, String path) {
-        return request.getFileChanges().stream().filter(file -> file.getPath().equals(path)).findFirst().map(FileChange::diffLines).orElseThrow().getEffectiveAdded().keySet();
-    }
-    private static List<CloneDetail> clones(LlmScoringRequest request) {
-        return Optional.ofNullable(request.getDuplication()).map(DuplicationInfo::getCloneDetails).orElseGet(List::of);
+    private Set<Integer> addedLines(String path, int from, int to) {
+        return files.get(path).diffLines().getEffectiveAdded().subMap(from, true, to, true).keySet();
     }
 }

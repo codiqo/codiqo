@@ -3,6 +3,7 @@ package io.codiqo.api.diff;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -43,8 +44,8 @@ public final class DiffLines {
     private final Set<Integer> deletedLines = Sets.newTreeSet();
     private final Set<Integer> unitAddedLines = Sets.newTreeSet();
     /** the content of each effective line, without its prefix */
-    private final Map<Integer, String> effectiveAdded = Maps.newTreeMap();
-    private final Map<Integer, String> effectiveDeleted = Maps.newTreeMap();
+    private final NavigableMap<Integer, String> effectiveAdded = Maps.newTreeMap();
+    private final NavigableMap<Integer, String> effectiveDeleted = Maps.newTreeMap();
     /**
      * Maps an effective deleted line to its new-file anchor: the number of the next line the new file has. A deletion is
      * billed to the code unit whose new-file span holds its anchor, and a moved-out line is taken back from that unit by
@@ -62,8 +63,8 @@ public final class DiffLines {
         }
     }
     /** the effective deleted lines by the new-file line they are anchored to, trimmed, in diff order */
-    public Map<Integer, List<String>> effectiveDeletedByAnchor() {
-        Map<Integer, List<String>> toReturn = Maps.newTreeMap();
+    public NavigableMap<Integer, List<String>> effectiveDeletedByAnchor() {
+        NavigableMap<Integer, List<String>> toReturn = Maps.newTreeMap();
         effectiveDeleted.forEach((line, content) -> toReturn.computeIfAbsent(deletedAnchors.get(line), _ -> Lists.newArrayList()).add(content.trim()));
         return toReturn;
     }

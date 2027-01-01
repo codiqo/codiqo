@@ -19,11 +19,13 @@ import io.codiqo.lang.config.FileKinds;
  * parameters ({@code UserStore.load}), a test by its call and title ({@code Cart.it("adds an item")}).
  */
 public class TypeScriptReviewLanguage implements ReviewLanguage {
-    private static final String NAMING_RULE = "For a TypeScript or JavaScript file, the signature is the function's name without its parameters, e.g. \"formatPrice\" or \"CheckoutForm\""
-            + " for a component, preceded by the class or object that holds it, e.g. \"UserStore.load\". A function nested in another one belongs to the outer one."
+    private static final String NAMING_RULE = "For a TypeScript or JavaScript file, the signature is the function's name without its parameters,"
+            + " e.g. \"formatPrice\" or \"CheckoutForm\" for a component, preceded by the class or object that holds it, e.g. \"UserStore.load\"."
+            + " A function nested in another one belongs to the outer one."
             + " A test is its call with its title, preceded by its describe titles, e.g. \"Cart.it(\\\"adds an item\\\")\".";
     /** a parameter list a reviewer wrote anyway; a test's title opens with a quote */
     private static final Pattern PARAMETERS = Pattern.compile("\\((?![\"'`]).*$", Pattern.DOTALL);
+    /** behind a name the file repeats, as in {@code save#2} */
     private static final Pattern OCCURRENCE = Pattern.compile("#\\d+$");
 
     @Override

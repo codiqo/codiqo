@@ -12,10 +12,11 @@ const nodePath = require('node:path');
 module.exports = function (ts, units) {
   const navigation = require('./navigation.cjs')(ts, units);
   const K = ts.SyntaxKind;
-  const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.d.ts'];
+  const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.d.ts', '.d.mts', '.d.cts'];
   const EMITTED = /\.(d\.[cm]?ts|[cm]?jsx?)$/;
   /** where a package's build puts what its sources directory holds: dist/index.js, dist/types/index.d.ts, dist/esm/index.js */
   const OUTPUT = /^(dist|build|lib|out)\/((types|esm|cjs|client|server)\/)?/;
+  const OUTPUT_DIRECTORY = /^(dist|build|lib|out)\//;
   const CONFIGS = ['tsconfig.json', 'jsconfig.json'];
   /**
    * Where a name stands without a use of what it names: an import and a re-export only pass it on, a class is used by the
@@ -24,79 +25,97 @@ module.exports = function (ts, units) {
    * name to the function, so nothing else tells of the calls behind it.
    */
   const MENTIONS = new Set([K.ImportDeclaration, K.ExternalModuleReference, K.ExportDeclaration, K.HeritageClause, K.JsxClosingElement, K.JSDoc]);
+  /** what a name has in place of the star of a pattern, none when it does not fit: @/* and @/chart/bar give chart/bar */
+  function starOf(pattern, name) {
+    const [before, after] = pattern.split('*');
+    if (after === undefined) return name === pattern ? '' : undefined;
+    const fits = name.startsWith(before) && name.endsWith(after) && name.length >= before.length + after.length;
+    return fits ? name.slice(before.length, name.length - after.length) : undefined;
+  }
 
   /** @param files the tracked sources, absolute; @param manifests the tracked package.json files, absolute */
   return function open(root, files, manifests) {
     const known = new Set(files);
-    const packages = new Map();
-    for (const manifest of manifests) {
-      const content = manifestAt(manifest);
-      if (content?.name) packages.set(content.name, { directory: nodePath.dirname(manifest), content });
-    }
+    /** what each manifest says, by the directory of its package */
+    const packages = new Map(manifests.map((manifest) => [nodePath.dirname(manifest), manifestAt(manifest)]));
+    /**
+     * The directories of the packages with a name, the nearest to the root first: the others are fixtures and templates. A
+     * workspace's root can have the name of the package it is about, though, and holds none of its sources then.
+     */
+    const depth = (directory) => directory.split(nodePath.sep).length;
+    const directories = Map.groupBy([...packages.keys()].sort((one, other) => depth(one) - depth(other)), (directory) => packages.get(directory).name);
 
-    /** none for a manifest that is no valid JSON: a commit can break one, and nothing can import its package by name then */
+    /** empty for a manifest that is no valid JSON: a commit can break one, and nothing can import its package by name then */
     function manifestAt(path) {
       try {
-        return JSON.parse(fs.readFileSync(path, 'utf8'));
+        return JSON.parse(fs.readFileSync(path, 'utf8')) ?? {};
       } catch (error) {
-        if (error instanceof SyntaxError) return undefined;
+        if (error instanceof SyntaxError) return {};
         throw error;
       }
     }
-    function sourceAt(base) {
+    function fileAt(base) {
       if (known.has(base)) return base;
       const stem = base.replace(EMITTED, '');
       for (const candidate of new Set([base, stem])) {
         for (const extension of EXTENSIONS) if (known.has(candidate + extension)) return candidate + extension;
       }
-      for (const extension of EXTENSIONS) if (known.has(`${base}/index${extension}`)) return `${base}/index${extension}`;
       return undefined;
     }
-    /** every file an exports entry names, whatever its condition: any of them can be the one that maps onto a source */
+    const sourceAt = (base) => fileAt(base) ?? fileAt(`${base}/index`);
+    /** every file an entry of a manifest names, whatever its condition: any of them can be the one that maps onto a source */
     function targets(entry) {
       if (typeof entry === 'string') return [entry];
       if (Array.isArray(entry)) return entry.flatMap(targets);
       return entry ? Object.values(entry).flatMap(targets) : [];
     }
-    function exported(content, subpath) {
-      const key = subpath ? `./${subpath}` : '.';
-      const { exports } = content;
-      if (!exports) return subpath ? [subpath] : [content.types, content.module, content.main, 'index'].filter(Boolean);
-      if (typeof exports === 'string' || Array.isArray(exports) || !Object.keys(exports)[0]?.startsWith('.')) return subpath ? [] : targets(exports);
-      if (exports[key]) return targets(exports[key]);
-      for (const [pattern, entry] of Object.entries(exports)) {
-        const star = pattern.indexOf('*');
-        if (star >= 0 && key.startsWith(pattern.slice(0, star)) && key.endsWith(pattern.slice(star + 1))) {
-          const matched = key.slice(star, key.length - (pattern.length - star - 1));
-          return targets(entry).map((target) => target.replaceAll('*', matched));
-        }
-      }
-      return [];
+    /** what the entry for a name leads to: of several patterns that fit, the most specific one counts, wherever the package writes it */
+    function entryOf(entries, name) {
+      if (entries[name]) return targets(entries[name]);
+      const pattern = Object.keys(entries).filter((key) => key.includes('*') && starOf(key, name) !== undefined).sort(ts.comparePatternKeys)[0];
+      return pattern ? targets(entries[pattern]).map((target) => target.replaceAll('*', () => starOf(pattern, name))) : [];
     }
-    function inPackage({ directory, content }, subpath) {
-      const candidates = [];
-      for (const target of exported(content, subpath)) {
-        const relative = target.replace(/^\.\//, '');
-        candidates.push(relative, relative.replace(OUTPUT, 'src/'), relative.replace(/^(dist|build|lib|out)\//, 'src/'), relative.replace(OUTPUT, ''));
-      }
-      candidates.push(`src/${subpath || 'index'}`);
+    function exported({ exports, types, module, main }, subpath) {
+      if (!exports) return subpath ? [subpath] : [types, module, main, 'index'].filter(Boolean).flatMap(targets);
+      /** what is written without a subpath is the package's own entry: "exports": "./src/index.ts", or { "import": ... } */
+      const entries = Object.keys(exports).some((key) => key.startsWith('.')) ? exports : { '.': exports };
+      return entryOf(entries, subpath ? `./${subpath}` : '.');
+    }
+    /** what a manifest's targets are written in: of a script and the declarations beside it, the script is what its callers reach */
+    function sourceOf(directory, named) {
+      const candidates = named
+        .map((target) => target.replace(/^\.\//, ''))
+        .flatMap((target) => [target, target.replace(OUTPUT, 'src/'), target.replace(OUTPUT_DIRECTORY, 'src/'), target.replace(OUTPUT, '')]);
+      let declared;
       for (const candidate of candidates) {
         const path = nodePath.join(directory, candidate);
         /** a bundler may name its output after a directory: dist/button.js of src/button/index.ts */
         const found = sourceAt(path) ?? sourceAt(path.replace(EMITTED, ''));
-        if (found) return found;
+        if (found && !ts.isDeclarationFileName(found)) return found;
+        declared ??= found;
       }
-      return undefined;
+      return declared;
     }
+    const inPackage = (directory, subpath) => sourceOf(directory, exported(packages.get(directory), subpath)) ?? sourceOf(directory, [`src/${subpath || 'index'}`]);
 
-    const packageDirectories = new Set(manifests.map((manifest) => nodePath.dirname(manifest)));
     function packageOf(directory) {
       let at = directory;
-      while (at !== root && at.startsWith(root) && !packageDirectories.has(at)) at = nodePath.dirname(at);
+      while (at !== root && at.startsWith(root) && !packages.has(at)) at = nodePath.dirname(at);
       return at;
     }
     /** a config may extend one of a workspace package, which an install links into node_modules and a checkout does not have */
-    const linked = (path) => path.replace(/^.*\/node_modules\/((?:@[^/]+\/)?[^/]+)/, (at, name) => packages.get(name)?.directory ?? at);
+    function linked(path) {
+      const installed = path.split('/node_modules/').at(-1);
+      if (installed === path) return path;
+      const { name, file } = packageAndFile(installed);
+      return (directories.get(name) ?? []).map((directory) => nodePath.join(directory, file)).find((source) => ts.sys.fileExists(source)) ?? path;
+    }
+    /** @acme/ui/button is button in the package @acme/ui */
+    function packageAndFile(specifier) {
+      const steps = specifier.split('/');
+      const name = steps.splice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+      return { name, file: steps.join('/') };
+    }
     const configHost = {
       useCaseSensitiveFileNames: true,
       getCurrentDirectory: () => root,
@@ -110,7 +129,11 @@ module.exports = function (ts, units) {
     function configAt(path) {
       if (!parsed.has(path)) {
         const { options, fileNames, projectReferences = [] } = ts.getParsedCommandLineOfConfigFile(path, undefined, configHost);
-        parsed.set(path, { aliases: aliasesIn(options), files: new Set(fileNames), references: projectReferences.map((reference) => ts.resolveProjectReferencePath(reference)) });
+        parsed.set(path, {
+          aliases: aliasesIn(options),
+          files: new Set(fileNames),
+          references: projectReferences.map((reference) => ts.resolveProjectReferencePath(reference)),
+        });
       }
       return parsed.get(path);
     }
@@ -141,8 +164,10 @@ module.exports = function (ts, units) {
     }
     /** the one with most of it before the star comes first, which is the one TypeScript takes of several that fit a name */
     function aliasesIn({ baseUrl, paths, pathsBasePath }) {
-      const found = Object.entries(paths ?? {})
-        .map(([pattern, to]) => ({ pattern, to: [to].flat().filter((path) => typeof path === 'string').map((path) => nodePath.resolve(baseUrl ?? pathsBasePath, path)) }));
+      const found = Object.entries(paths ?? {}).map(([pattern, to]) => ({
+        pattern,
+        to: [to].flat().filter((path) => typeof path === 'string').map((path) => nodePath.resolve(baseUrl ?? pathsBasePath, path)),
+      }));
       /** any other name is looked for below the baseUrl too, before it is taken for a package's */
       if (baseUrl) found.push({ pattern: '*', to: [nodePath.join(baseUrl, '*')] });
       const fixed = ({ pattern }) => pattern.split('*')[0].length;
@@ -159,22 +184,26 @@ module.exports = function (ts, units) {
     }
 
     function resolve(specifier, from) {
-      if (specifier.startsWith('.')) return sourceAt(nodePath.resolve(nodePath.dirname(from), specifier));
+      if (specifier.startsWith('.')) return relative(specifier, nodePath.resolve(nodePath.dirname(from), specifier));
       for (const { pattern, to } of aliasesOf(from)) {
-        const star = pattern.indexOf('*');
-        const matches = star < 0 ? specifier === pattern : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));
-        if (matches) {
-          const matched = star < 0 ? '' : specifier.slice(star, specifier.length - (pattern.length - star - 1));
-          for (const path of to) {
-            const found = sourceAt(path.replace('*', matched));
-            if (found) return found;
-          }
-        }
+        const star = starOf(pattern, specifier);
+        const found = star !== undefined && to.map((path) => sourceAt(path.replace('*', () => star))).find(Boolean);
+        if (found) return found;
       }
-      const steps = specifier.split('/');
-      const name = steps.slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
-      const owner = packages.get(name);
-      return owner ? inPackage(owner, steps.slice(name.split('/').length).join('/')) : undefined;
+      if (!specifier.startsWith('#')) return inWorkspace(specifier);
+      /** #lib/save is a name that the importing package gives to a file or to another package, in its own manifest */
+      const own = packageOf(nodePath.dirname(from));
+      const named = entryOf(packages.get(own)?.imports ?? {}, specifier);
+      return named.map((target) => target.startsWith('.') ? sourceOf(own, [target]) : inWorkspace(target)).find(Boolean);
+    }
+    /** ./ui is a file rather than a directory if there are both, ./ui/ and .. are directories, whose manifest may name where they start */
+    function relative(specifier, path) {
+      const file = /(^|\/)\.{0,2}$/.test(specifier) ? undefined : fileAt(path);
+      return file ?? (packages.has(path) ? inPackage(path, '') : undefined) ?? fileAt(`${path}/index`);
+    }
+    function inWorkspace(specifier) {
+      const { name, file } = packageAndFile(specifier);
+      return (directories.get(name) ?? []).map((directory) => inPackage(directory, file)).find(Boolean);
     }
 
     /** the sources as they are written, which is what an agent is shown of them */
@@ -225,7 +254,7 @@ module.exports = function (ts, units) {
       readFile: () => undefined,
       resolveModuleNameLiterals: (literals, from) => literals.map(({ text }) => {
         const found = resolve(text, from);
-        return { resolvedModule: found && { resolvedFileName: found, extension: found.endsWith('.d.ts') ? '.d.ts' : nodePath.extname(found), isExternalLibraryImport: false } };
+        return { resolvedModule: found && { resolvedFileName: found, extension: ts.extensionFromPath(found), isExternalLibraryImport: false } };
       }),
       resolveTypeReferenceDirectiveReferences: (references) => references.map(() => ({ resolvedTypeReferenceDirective: undefined })),
     });
@@ -238,9 +267,13 @@ module.exports = function (ts, units) {
      * the unit implements or overrides.
      */
     function uses(node) {
-      const { parent } = node;
+      /** a /// <reference> to a file is listed for what the file exports as a whole, and no token stands there */
+      if (!ts.isToken(node)) return false;
+      /** ['save']() { ... } names a member as save() { ... } does */
+      const name = ts.isStringLiteralLike(node) && ts.isComputedPropertyName(node.parent) ? node.parent : node;
+      const { parent } = name;
       /** store.save, const { save } = store and { save } name what they use, every other name is a declaration's own */
-      const declares = parent.name === node && !(ts.isPropertyAccessExpression(parent) || ts.isBindingElement(parent) || ts.isShorthandPropertyAssignment(parent));
+      const declares = parent.name === name && !(ts.isPropertyAccessExpression(parent) || ts.isBindingElement(parent) || ts.isShorthandPropertyAssignment(parent));
       if (declares || ts.isConstructorDeclaration(parent) || ts.isExportAssignment(parent)) return false;
       for (let at = node; at; at = at.parent) {
         if (MENTIONS.has(at.kind)) return false;
@@ -250,36 +283,32 @@ module.exports = function (ts, units) {
       }
       return true;
     }
+    const sourceFile = (path) => service.getProgram().getSourceFile(path);
     const read = new Map();
     function unitsOf(path) {
-      if (!read.has(path)) read.set(path, units.collect(service.getProgram().getSourceFile(path)));
+      if (!read.has(path)) read.set(path, units.collect(sourceFile(path)));
       return read.get(path);
     }
     /** the calls of the unit whose name stands at the position, each caller once with every place it calls from */
     function callers(path, position) {
+      const names = units.listedBy(units.nodeAt(sourceFile(path), position));
+      const references = names.flatMap((name) => service.findReferences(path, name.getStart()) ?? []).flatMap((symbol) => symbol.references);
       const byCaller = new Map();
-      const names = units.listedBy(units.nodeAt(service.getProgram().getSourceFile(path), position));
-      for (const symbol of names.flatMap((name) => service.findReferences(path, name.getStart()) ?? [])) {
-        for (const reference of symbol.references) {
-          const at = reference.textSpan.start;
-          /** module.exports is listed where it is assigned, and not as a definition */
-          if (reference.isDefinition || (reference.fileName === path && at === position)) continue;
-          const sf = service.getProgram().getSourceFile(reference.fileName);
-          const node = units.nodeAt(sf, at);
-          /** a /// <reference> to a file is listed for what the file exports as a whole, and no token stands there */
-          if (!ts.isToken(node) || !uses(node)) continue;
-          const unit = unitsOf(reference.fileName).filter(({ range }) => range.getStart(sf) <= at && at < range.end).at(-1);
-          if (reference.fileName === path && unit && unit.nameNode?.getStart(sf) === position) continue;
-          const key = `${reference.fileName}\0${unit ? unit.range.getStart(sf) : ''}`;
-          if (!byCaller.has(key)) {
-            const range = unit?.range ?? sf;
-            byCaller.set(key, {
-              path: reference.fileName, name: unit?.name, container: unit?.container ?? [], kind: unit?.kind ?? 'MODULE',
-              ...span(sf, range.getStart(sf), range.end), callSites: [],
-            });
-          }
-          byCaller.get(key).callSites.push(span(sf, at, at + reference.textSpan.length));
+      for (const { fileName, textSpan, isDefinition } of references) {
+        const isTheUnit = (start) => fileName === path && start === position;
+        const sf = sourceFile(fileName);
+        const from = textSpan.start;
+        /** module.exports is listed where it is assigned, and not as a definition */
+        if (isDefinition || isTheUnit(from) || !uses(units.nodeAt(sf, from))) continue;
+        const unit = unitsOf(fileName).filter(({ range }) => range.getStart(sf) <= from && from < range.end).at(-1);
+        if (isTheUnit(unit?.nameNode?.getStart(sf))) continue;
+        /** what stands outside every unit is called by the file */
+        const caller = unit?.range ?? sf;
+        if (!byCaller.has(caller)) {
+          const { name, container = [], kind = 'MODULE' } = unit ?? {};
+          byCaller.set(caller, { path: fileName, name, container, kind, ...span(sf, caller.getStart(sf), caller.end), callSites: [] });
         }
+        byCaller.get(caller).callSites.push(span(sf, from, from + textSpan.length));
       }
       return [...byCaller.values()];
     }

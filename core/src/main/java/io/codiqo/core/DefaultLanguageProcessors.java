@@ -501,9 +501,9 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
                     List<Path> files = summary.getTotalFiles().stream()
                             .filter(path -> FilenameUtils.isExtension(path.toFile().getName(), processor.lang().getExtensions()))
                             .toList();
-                    List<Path> scope = files.isEmpty() ? files : processor.copyPasteScope(files, analysis.locations());
-                    if (CollectionUtils.isNotEmpty(scope)) {
-                        tokenizeAndCollect(processor, scope, scope.size() == files.size(), summary, analysis);
+                    if (CollectionUtils.isNotEmpty(files)) {
+                        Optional<List<Path>> scope = processor.copyPasteScope(files, analysis);
+                        tokenizeAndCollect(processor, scope.orElse(files), scope.isEmpty(), summary, analysis);
                     }
                 }
             }

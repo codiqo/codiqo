@@ -137,7 +137,7 @@ class FetchTest {
         try (Fetch fetch = new Fetch(new RunArgs(), cache)) {
             DownloadFailedException err = assertThrows(DownloadFailedException.class, () -> fetch.download(logs(), url(server), OTHER_SHA256));
 
-            assertTrue(err.getMessage().endsWith("SHA-256 is " + PART_SHA256 + ", not " + OTHER_SHA256), err.getMessage());
+            assertTrue(err.getMessage().endsWith("digest is " + PART_SHA256 + ", not " + OTHER_SHA256), err.getMessage());
             try (var files = Files.list(cache)) {
                 assertEquals(0, files.count());
             }

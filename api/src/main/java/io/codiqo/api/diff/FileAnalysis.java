@@ -25,6 +25,8 @@ public interface FileAnalysis extends Consumer<ProjectSpec> {
     /** the units the commit removed from the file, as they were in its previous revision */
     Set<AffectedSymbolInfo> getRemovedSymbols();
     boolean isTestFile();
+    /** whether the file says of itself that a tool wrote it: the scorer drops such a file, its diff included */
+    boolean isGenerated();
     boolean isExtension(SourceLanguage language);
     Optional<ProjectSpec> project();
     IntObjectMap<LineCoverage> getLineCoverage();

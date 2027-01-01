@@ -13,10 +13,13 @@ module.exports = function (ts, units) {
   const MAX_LINE_LENGTH = 240;
   const MAX_BY_NAME = 20;
   /** the compiler's, whose line numbers the answers carry */
-  const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
-  const NAME = /^(?:(.+)\.)?(#?[\p{ID_Start}$_][\p{ID_Continue}$]*)$/u;
+  const LINE_BREAK = /\r\n|[\r\n\p{Line_Separator}\p{Paragraph_Separator}]/u;
+  /** alone or after what qualifies it: total, order.total, this.#load */
+  const NAME = /^(?:(?<qualifier>.+)\.)?(?<name>#?[\p{ID_Start}$_][\p{ID_Continue}$]*)$/u;
   const K = ts.SyntaxKind;
   const PASSING_ON = new Set([ts.ScriptElementKind.alias, ts.ScriptElementKind.moduleElement]);
+  /** the words of the language that name what they declare, a constructor and a default export */
+  const WORDS = new Set([K.ConstructorKeyword, K.DefaultKeyword]);
 
   /**
    * @param known the absolute paths of the repository's own sources
@@ -30,25 +33,44 @@ module.exports = function (ts, units) {
 
     function parts(symbol) {
       const match = NAME.exec(symbol.trim());
-      if (!match) throw refused(`\`${symbol}\` is no name: give the symbol's name alone, or after its qualifier as in \`order.total\`, without arguments, brackets or operators`);
-      return { qualifier: match[1], name: match[2] };
+      if (match) return match.groups;
+      throw refused(`\`${symbol}\` is no name: give the symbol's name alone, or after its qualifier as in \`order.total\`,`
+        + ' without arguments, brackets or operators');
     }
     /** the name nearest to the line asked about: an agent counts lines from a diff or an older listing, and is often a few off */
     function locate(path, line, symbol) {
       const { qualifier, name } = parts(symbol);
       const sf = source(path);
-      let best;
-      (function visit(node) {
-        if ((ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) && node.text === name) {
+      const found = [];
+      const visit = (node) => {
+        if (ts.isJSDoc(node)) return;
+        if (isWritten(node, name) && (!qualifier || isQualified(node, qualifier))) {
           const start = node.getStart(sf);
-          if (!qualifier || sf.text.slice(0, start).replace(/\s*\??\.\s*$/, '.').endsWith(`${qualifier}.`)) {
-            const away = Math.abs(lineOf(sf, start) - line);
-            if (!best || away < best.away) best = { sf, node, start, away, line: lineOf(sf, start) };
-          }
+          found.push({ sf, node, start, line: lineOf(sf, start) });
         }
-        ts.forEachChild(node, visit);
-      })(sf);
-      return best;
+        node.getChildren(sf).forEach(visit);
+      };
+      visit(sf);
+      const away = (at) => Math.abs(at.line - line);
+      return found.sort((a, b) => away(a) - away(b)).at(0);
+    }
+    /** order?.total, or with the dot on a line of its own, is asked for as order.total */
+    function isQualified(node, qualifier) {
+      const before = node.getSourceFile().text.slice(0, node.getStart());
+      return before.replace(/\s*\??\.\s*$/, '.').endsWith(`${qualifier}.`);
+    }
+    /**
+     * Whether the token is the name as a declaration or a use writes it. A member's name can be a string, as in
+     * { 'save': run }, ['save']() { ... } and store['save'].
+     */
+    function isWritten(node, name) {
+      const { parent } = node;
+      if (WORDS.has(node.kind)) return node.getText() === name && !ts.isDefaultClause(parent);
+      if (ts.isStringLiteralLike(node)) {
+        const isMember = ts.isComputedPropertyName(parent) || parent.argumentExpression === node || (parent.name === node && !ts.isModuleDeclaration(parent));
+        return isMember && node.text === name;
+      }
+      return (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) && node.text === name;
     }
     function located(path, line, symbol) {
       const at = locate(path, line, symbol);
@@ -66,12 +88,28 @@ module.exports = function (ts, units) {
       if (file) throw refused(`\`${symbol}\` is everything ${file.fileName} exports: read that file, or ask for one of the names it exports`);
       if (names.length > 0) return new Set(names);
       const from = importedFrom(at);
-      if (from) throw refused(`\`${symbol}\` is imported from '${from}', which is no TypeScript or JavaScript source of this repository: read it there (a package is under node_modules) or grep the repository for its name`);
+      if (from) {
+        throw refused(`\`${symbol}\` is imported from '${from}', which is no TypeScript or JavaScript source of this repository:`
+          + ' read it there (a package is under node_modules) or grep the repository for its name');
+      }
       throw refused(`\`${symbol}\` has no declaration in this repository that the compiler can look it up by: grep the repository for its name`);
     }
     /**
+     * The tokens whose uses are those of the symbol. A subclass uses a class by super(), which the compiler lists for the
+     * constructor alone. From new Card() it leads to the constructor that runs, which Card can have from another class.
+     */
+    function usedBy(at, symbol) {
+      const names = [...declared(at, symbol)];
+      if (at.node.kind === K.ConstructorKeyword && ts.isClassExpression(at.node.parent.parent)) {
+        throw refused('the compiler does not lead from the constructor of a class expression to its uses: ask for the name the class is bound to');
+      }
+      const classes = names.filter(({ parent }) => ts.isClassLike(parent));
+      if (classes.length === 0) return names;
+      return classes.flatMap((name) => [name, ...name.parent.members.filter(ts.isConstructorDeclaration).slice(0, 1).map(units.nameWithin)]).filter(Boolean);
+    }
+    /**
      * A use of import * as api leads to that import, and so does { save } to the import of save: only the import itself
-     * leads to what it names, or nowhere when that is no source of this repository.
+     * leads to what it names, or nowhere when that is no source of this repository. So does export default save.
      */
     function definitions(path, position) {
       return shownAt(path, position)
@@ -79,7 +117,7 @@ module.exports = function (ts, units) {
         .filter(Boolean)
         .flatMap((name) => {
           const isItself = pathOf(name) === path && name.getStart() === position;
-          return isImported(name) && !isItself ? definitions(pathOf(name), name.getStart()) : [name];
+          return isPassedOn(name) && !isItself ? definitions(pathOf(name), name.getStart()) : [name];
         });
     }
     /** the declarations in this repository, as the compiler shows them */
@@ -111,6 +149,14 @@ module.exports = function (ts, units) {
       if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === K.EqualsToken) return parent.left;
       return parent.initializer === fn ? parent.name : undefined;
     }
+    /** every signature of an overloaded function names it, and the compiler leads to one of them */
+    function signatures(name) {
+      if (!ts.isFunctionLike(name.parent)) return [name];
+      return name.parent.symbol.declarations.filter(ts.isFunctionLike).map((declaration) => units.nameWithin(declaration.name ?? declaration));
+    }
+    function isPassedOn(name) {
+      return isImported(name) || (name.parent?.expression === name && ts.isExportAssignment(name.parent));
+    }
     /** import sum = Tools.sum gives a second name to what the file already has, and imports nothing */
     function isImported(node) {
       return Boolean(ts.findAncestor(node, (at) => ts.isImportDeclaration(at) || (ts.isImportEqualsDeclaration(at) && ts.isExternalModuleReference(at.moduleReference))));
@@ -124,16 +170,13 @@ module.exports = function (ts, units) {
     function importedFrom({ sf, node }) {
       let root = node;
       while (ts.isPropertyAccessExpression(root.parent) && root.parent.name === root) root = root.parent.expression;
-      for (const statement of sf.statements) {
-        if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
-        let names = false;
-        (function visit(inner) {
-          if (ts.isIdentifier(inner) && inner.text === root.text) names = true;
-          ts.forEachChild(inner, visit);
-        })(statement.importClause);
-        if (names && shownAt(sf.fileName, statement.moduleSpecifier.getStart()).length === 0) return statement.moduleSpecifier.text;
-      }
-      return undefined;
+      return sf.statements
+        .filter((statement) => ts.isImportDeclaration(statement) && statement.importClause && holds(statement.importClause, root.text))
+        .map((statement) => statement.moduleSpecifier)
+        .find((from) => shownAt(sf.fileName, from.getStart()).length === 0)?.text;
+    }
+    function holds(node, name) {
+      return (ts.isIdentifier(node) && node.text === name) || ts.forEachChild(node, (inner) => holds(inner, name));
     }
     function isType({ parent }) {
       return Boolean(parent) && (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent) || ts.isTypeParameterDeclaration(parent));
@@ -156,18 +199,21 @@ module.exports = function (ts, units) {
     }
     const questions = {
       callers(at, symbol) {
-        const names = [...declared(at, symbol)];
+        const names = usedBy(at, symbol);
         if (names.every(isType)) throw refused(`\`${symbol}\` is a type, so nothing calls it: find_references lists where it is used`);
         /** each signature of an overloaded function is a declaration, and all of them have the same callers */
         const lines = new Map();
         for (const caller of names.flatMap((name) => callers(pathOf(name), name.getStart()))) {
           const member = [...caller.container, caller.name].filter(Boolean).join('.') || undefined;
-          for (const { startLine } of caller.callSites) lines.set(`${caller.path}:${startLine}:${member}`, [caller.path, startLine, member]);
+          for (const { startLine } of caller.callSites) {
+            const line = [caller.path, startLine, member];
+            lines.set(JSON.stringify(line), line);
+          }
         }
         return [...lines.values()].map(([path, line, member]) => place(path, line, member, 0, 0));
       },
       references(at, symbol) {
-        const names = new Set([...declared(at, symbol)].flatMap(units.listedBy));
+        const names = new Set(usedBy(at, symbol).flatMap(units.listedBy).flatMap(signatures));
         const listed = new Set();
         const lines = new Map();
         for (const node of [at.node, ...names]) {
@@ -178,15 +224,17 @@ module.exports = function (ts, units) {
             const token = units.nodeAt(source(fileName), textSpan.start);
             listed.add(token);
             /** an import names the symbol for the uses below it, which are listed, and would double every file */
-            if (names.has(token) || isImported(token)) continue;
+            if (names.has(token) || WORDS.has(token.kind) || isImported(token)) continue;
             const use = placeAt(fileName, textSpan.start);
-            lines.set(`${fileName}:${use.line}`, use);
+            lines.set(JSON.stringify([fileName, use.line]), use);
           }
         }
         return [...lines.values()];
       },
       implementations(at, symbol) {
         const names = declared(at, symbol);
+        /** nothing overrides a constructor, and the compiler shows the class for it with every subclass */
+        if (at.node.kind === K.ConstructorKeyword) return [];
         return (service.getImplementationAtPosition(at.sf.fileName, at.start) ?? [])
           .filter(({ fileName }) => known.has(fileName))
           .filter((found) => !names.has(nameOf(found)) && !passesOn(found))
@@ -206,7 +254,9 @@ module.exports = function (ts, units) {
         return { line: at.line, places: questions[question](at, symbol) };
       } catch (error) {
         if (error.refusal) return { refused: error.message };
-        if (error instanceof ts.OperationCanceledException) return { refused: `the compiler did not find the ${question} of \`${symbol}\` within ${timeout / 1000} s: grep the repository for its name` };
+        if (error instanceof ts.OperationCanceledException) {
+          return { refused: `the compiler did not find the ${question} of \`${symbol}\` within ${timeout / 1000} s: grep the repository for its name` };
+        }
         throw error;
       }
     };

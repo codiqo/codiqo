@@ -11,19 +11,34 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.codiqo.core.logging.SlfLogFactory;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.MissingNode;
 
 class PackageChecksTest {
     @Test
-    void aRouteDirectoryIsNoPattern() {
-        assertEquals("app/\\[id\\]/\\(group\\)/page.tsx", PackageChecks.literally(Path.of("app/[id]/(group)/page.tsx")));
-        assertEquals("src/index.ts", PackageChecks.literally(Path.of("src/index.ts")));
+    void aPatternFitsTheFileFromEveryDirectoryAroundIt() {
+        assertEquals("index.ts", PackageChecks.pattern(Path.of("index.ts")));
+        assertEquals("{{ui/,}src/,}index.ts", PackageChecks.pattern(Path.of("ui/src/index.ts")));
+        assertEquals("{{{{app/,}?id?/,}????all?/,}?group?/,}page.tsx", PackageChecks.pattern(Path.of("app/[id]/[...all]/(group)/page.tsx")), "a route's brackets are no pattern");
+        assertEquals("{.storybook/,}été-1_b.test.ts", PackageChecks.pattern(Path.of(".storybook/été-1_b.test.ts")));
+    }
+    /** a runner whose configuration names the workspace as its root reads the patterns from there */
+    @Test
+    void coverageIsAskedForByThePathFromTheWorkTree(@TempDir File directory) throws Exception {
+        executable(directory.toPath().resolve("ui/node_modules/.bin/jest"), "echo \"$*\" >> " + directory + "/asked");
+        WorkspacePackage pkg = new WorkspacePackage("ui", new File(directory, "ui"), directory, JsonMapper.shared().readTree("{\"scripts\":{\"test\":\"jest\"}}"), new File(directory, "reports"));
+
+        checks(directory, "npm", Duration.ofSeconds(30)).test(pkg, List.of(Path.of("src/index.ts")));
+
+        assertEquals("{{ui/,}src/,}index.ts", StringUtils.substringAfter(Files.readAllLines(directory.toPath().resolve("asked")).getFirst(), "--collectCoverageFrom="));
     }
     @Test
     void testsStoppedByTheTimeLimitDidNotFinish(@TempDir File directory) throws Exception {
@@ -69,6 +84,46 @@ class PackageChecksTest {
         assertFalse(test(directory, "touch started", Duration.ZERO));
         assertFalse(new File(directory, "started").exists());
     }
+    /** pnpm 11 and 12 take the directory without its braces for the package itself and build that one instead */
+    @Test
+    void whatAPackageWithoutANameDependsOnIsBuiltToo(@TempDir File directory) throws Exception {
+        executable(directory.toPath().resolve("pnpm"), "echo \"$*\"");
+        File output = new File(directory, "build.log");
+        List<WorkspacePackage> packages = List.of(
+                new WorkspacePackage(".", directory, directory, JsonMapper.shared().readTree("{\"private\":true}"), new File(directory, "reports")),
+                new WorkspacePackage("ui", new File(directory, "ui"), directory, JsonMapper.shared().readTree("{\"name\":\"@shop/ui\"}"), new File(directory, "reports")));
+
+        checks(directory, "pnpm", Duration.ofSeconds(30)).buildDependencies(packages, output);
+
+        assertEquals("--filter {.}^... --filter @shop/ui^... --no-bail run --if-present build", Files.readString(output.toPath()).strip());
+    }
+    @Test
+    void aDirectoryWithAManifestOfItsOwnIsLintedByThePackageAroundIt(@TempDir File directory) throws Exception {
+        executable(directory.toPath().resolve("app/node_modules/.bin/eslint"), "echo \"$PWD $*\" > " + directory + "/asked");
+        File worker = new File(directory, "app/worker");
+        FileUtils.forceMkdir(worker);
+
+        WorkspacePackage pkg = new WorkspacePackage("app/worker", worker, directory, MissingNode.getInstance(), new File(directory, "reports"));
+        checks(directory, "npm", Duration.ofSeconds(30)).lint(Map.of(pkg, Set.of(Path.of("run.ts"))));
+
+        assertEquals(worker.getCanonicalPath() + " --format json --output-file " + directory + "/reports/eslint.json run.ts", Files.readString(directory.toPath().resolve("asked")).strip());
+    }
+    /** one that hangs in a package mostly hangs in all, and with no time left for any test the commit would not be scored */
+    @Test
+    void lintersThatHangLeaveTheTestsHalfOfTheTime(@TempDir File directory) throws Exception {
+        executable(directory.toPath().resolve("node_modules/.bin/eslint"), "echo started >> " + directory + "/linted; exec sleep 60");
+        executable(directory.toPath().resolve("node_modules/.bin/jest"), writing("{\"numTotalTests\":1}", "{}"));
+        WorkspacePackage app = new WorkspacePackage(".", directory, directory, JsonMapper.shared().readTree("{\"scripts\":{\"test\":\"jest\"}}"), new File(directory, "reports"));
+        File directoryOfUi = new File(directory, "ui");
+        FileUtils.forceMkdir(directoryOfUi);
+        WorkspacePackage ui = new WorkspacePackage("ui", directoryOfUi, directory, MissingNode.getInstance(), new File(directoryOfUi, "reports"));
+
+        PackageChecks checks = checks(directory, "npm", Duration.ofSeconds(6));
+        checks.lint(Map.of(app, Set.of(Path.of("a.ts")), ui, Set.of(Path.of("b.ts"))));
+
+        assertEquals(List.of("started"), Files.readAllLines(directory.toPath().resolve("linted")), "the second gets none of the tests' time");
+        assertTrue(checks.test(app, List.of(Path.of("a.ts"))));
+    }
     private static String writing(String results, String coverage) {
         return "mkdir -p reports/coverage; printf '%s' '" + results + "' > reports/results.json; printf '%s' '" + coverage + "' > reports/coverage/coverage-final.json\n";
     }
@@ -76,13 +131,18 @@ class PackageChecksTest {
         return test(directory, runner, allowed, List.of(Path.of("a.ts")));
     }
     private static boolean test(File directory, String runner, Duration allowed, List<Path> changed) throws IOException {
-        Path jest = directory.toPath().resolve("node_modules/.bin/jest");
-        Files.createDirectories(jest.getParent());
-        Files.writeString(jest, "#!/bin/sh\n" + runner + "\n");
-        assertTrue(jest.toFile().setExecutable(true));
+        executable(directory.toPath().resolve("node_modules/.bin/jest"), runner);
 
-        Toolchain toolchain = new Toolchain(StringUtils.EMPTY, "npm", StringUtils.EMPTY, List.of(), Map.of());
         WorkspacePackage pkg = new WorkspacePackage(".", directory, directory, JsonMapper.shared().readTree("{\"scripts\":{\"test\":\"jest\"}}"), new File(directory, "reports"));
-        return new PackageChecks(directory, toolchain, allowed, new SlfLogFactory().getLogger(PackageChecksTest.class)).test(pkg, changed);
+        return checks(directory, "npm", allowed).test(pkg, changed);
+    }
+    private static PackageChecks checks(File workTree, String packageManager, Duration allowed) {
+        Toolchain toolchain = new Toolchain(StringUtils.EMPTY, packageManager, StringUtils.EMPTY, List.of(workTree + "/" + packageManager), Map.of());
+        return new PackageChecks(workTree, toolchain, allowed, new SlfLogFactory().getLogger(PackageChecksTest.class));
+    }
+    private static void executable(Path file, String script) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "#!/bin/sh\n" + script + "\n");
+        assertTrue(file.toFile().setExecutable(true));
     }
 }

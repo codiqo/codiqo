@@ -24,7 +24,7 @@ import io.codiqo.util.Fetch;
 
 class DefaultLanguageProcessorsRuntimeTest {
     @Test
-    void everyRegisteredLanguageDownloadsItsRuntime(@TempDir Path cache) throws Exception {
+    void everyLanguageOfTheRunDownloadsItsRuntime(@TempDir Path cache) throws Exception {
         List<String> downloaded = Lists.newArrayList();
         RunArgs args = new RunArgs();
         try (Fetch fetch = new Fetch(args, cache)) {
