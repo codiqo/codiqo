@@ -135,7 +135,9 @@ public class DuplicationReportPopulator implements SubmissionPopulator {
         int addedTotal = 0;
         int modifiedDuplicated = 0;
         int modifiedTotal = 0;
-        for (FileChangeModel fileChangeModel : ctx.getSubmissionModel().getFiles()) {
+        /** A generated file is not the author's work: its lines would make the share they copied look smaller than it is. */
+        List<FileChangeModel> written = ctx.getSubmissionModel().getFiles().stream().filter(file -> BooleanUtils.isNotTrue(file.getIsGenerated())).toList();
+        for (FileChangeModel fileChangeModel : written) {
             Set<Integer> duplicatedLines = duplicatedLinesByPath.getOrDefault(fileChangeModel.getPath(), Collections.emptySet());
             ChangedLines changed = changedByPath.get(fileChangeModel.getPath());
             for (Integer line : changed.getAdded()) {

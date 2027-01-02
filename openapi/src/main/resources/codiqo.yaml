@@ -2700,7 +2700,9 @@ components:
           default: false
         isGenerated:
           type: boolean
-          description: Whether a tool wrote the file, by its own header. A generated file is not scored. Absent when it was not.
+          description: |
+            Whether a tool wrote the file, by its own header. A generated file is not scored, and the shares of changed
+            lines that are covered or copied leave its lines out. Absent when no tool wrote it.
         module:
           type: string
         diff:
