@@ -290,11 +290,11 @@ public class VolumeScoreCalculator {
         ToDoubleFunction<CodeBlockEffort> removed = cbe -> cbe.getDriverScore() * prices.share(cbe);
         double besideChangesSize = besideChanges.stream().mapToDouble(removed).sum();
         double firstPass = clipped(ceilingUsed(original, alone, CodeBlockEffort::getDriverScore, 0.0), 1.0);
-        double used = ceilingUsed(original, alone, removed, besideChangesSize);
-        return new RemovalScales(
-                clipped(ceilingUsed(original, alone, CodeBlockEffort::getDriverScore, besideChangesSize), 1.0) / firstPass,
-                clipped(used, 1.0),
-                clipped(ceilingUsed(original, besideChangesInTests, removed, 0.0), Math.max(0.0, 1.0 - used)));
+        double aloneScale = clipped(ceilingUsed(original, alone, CodeBlockEffort::getDriverScore, besideChangesSize), 1.0);
+        double besideChangesScale = clipped(ceilingUsed(original, alone, removed, besideChangesSize), 1.0);
+        double paid = ceilingUsed(original, alone, cbe -> removed.applyAsDouble(cbe) * aloneScale, besideChangesSize * besideChangesScale);
+        return new RemovalScales(aloneScale / firstPass, besideChangesScale,
+                clipped(ceilingUsed(original, besideChangesInTests, removed, 0.0), Math.max(0.0, 1.0 - paid)));
     }
     private double ceilingUsed(PreComputedScores original, List<CodeBlockEffort> removals, ToDoubleFunction<CodeBlockEffort> size, double otherProductionSize) {
         return ceilingUsed(

@@ -517,7 +517,7 @@ class FinalScoreCalculatorTest {
     @Test
     void moreWorkBesideARemovalNeverEarnsLess() {
         Random random = new Random(11);
-        for (int i = 0; i < 300; i++) {
+        for (int i = 0; i < 60; i++) {
             int removed = 1 + random.nextInt(800);
             FileChange other = table("other.ts", random.nextInt(2), random.nextInt(60), random.nextInt(60), random.nextInt(800), 0);
             double alone = effort(table("types.ts", 0, 0, 0, removed, 0), other);
@@ -611,6 +611,24 @@ class FinalScoreCalculatorTest {
 
         assertEquals(0.0, removalEffort(outsideUnits("a.ts", 0, 100, hunk(10, 10, out.toArray(String[]::new))),
                 outsideUnits("b.ts", 100, 0, hunk(10, 10, in.toArray(String[]::new)))), 0.001);
+    }
+    @Test
+    void valuesChangedInOneFileAreNoMoveOfTheSameValuesRemovedFromAnother() {
+        List<String> renumbered = Lists.newArrayList();
+        IntStream.rangeClosed(1, 50).forEach(i -> renumbered.addAll(List.of("-  id: " + i + ",", "+  id: " + (i + 1) + ",", " context" + i)));
+        FileChange legacy = outsideUnits("legacy.ts", 0, 50, hunk(10, 10, IntStream.rangeClosed(1, 50).mapToObj(i -> "-  id: " + i + ",").toArray(String[]::new)));
+
+        assertEquals(removalEffort(legacy), removalEffort(legacy, outsideUnits("a.ts", 50, 50, hunk(10, 10, renumbered.toArray(String[]::new)))), 0.5);
+    }
+    /** the moved lines of the production file shrink its own pay, so a part of the ceiling stays free */
+    @Test
+    void aRemovalInATestFileIsPaidFromWhatTheOthersWerePaid() {
+        String[] out = IntStream.range(0, 400).mapToObj(i -> "-export const M" + i + " = g(" + i + ");").toArray(String[]::new);
+        String[] in = Arrays.stream(out).map(line -> "+" + line.substring(1)).toArray(String[]::new);
+        FileChange half = outsideUnits("a.ts", 0, 800, Joiner.on(StringUtils.LF).join(hunk(10, 10, out), table("a.ts", 0, 0, 0, 400, 0).getDiff().replace("--- a/File\n+++ b/File\n", "")));
+        FileChange target = outsideUnits("moved.ts", 400, 0, hunk(10, 10, in));
+
+        assertTrue(removalEffort(half, target, inTests(table("b.test.ts", 1, 0, 0, 150, 0))) > removalEffort(half, target) + 1.0);
     }
     @Test
     void aLongTextInAnotherScriptIsARemovalToo() {

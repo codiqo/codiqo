@@ -22,6 +22,7 @@ import org.eclipse.jgit.diff.MyersDiff;
 import org.eclipse.jgit.diff.RawText;
 import org.eclipse.jgit.diff.RawTextComparator;
 
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
@@ -56,7 +57,8 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
     private static final String OPERATOR = "[=!]==?|=>|[<>]=";
     private static final String WORD = "[\\w$[^\\p{ASCII}\\p{javaWhitespace}]]+";
     private static final String OTHER_CHARACTER = "\\P{javaWhitespace}";
-    private static final Pattern WORDS = Pattern.compile(WORD);
+    private static final Pattern WORDS = Pattern.compile(LITERAL + '|' + WORD);
+    private static final CharMatcher QUOTES = CharMatcher.anyOf("\"'");
     private static final Pattern TOKEN = Pattern.compile(Joiner.on('|').join(LITERAL, OPERATOR, WORD, OTHER_CHARACTER));
 
     private ReflowedLines(List<Integer> deleted, List<Integer> added) {
@@ -99,9 +101,13 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
     public static boolean isTooLong(List<String> deletedLines, List<String> addedLines) {
         return isTooLong(oneToALine(tokens(deletedLines)), oneToALine(tokens(addedLines)));
     }
-    /** how many words of any script a line holds; a closing bracket holds none */
+    /**
+     * How many words of any script a line holds; a closing bracket holds none. A literal that is not blank counts as one,
+     * whatever it says: a commit that hides its source turns one without an ASCII word, such as '!', into a single
+     * unreadable run, and must score as the plain commit does.
+     */
     public static long words(String line) {
-        return WORDS.matcher(line).results().count();
+        return WORDS.matcher(line).results().map(MatchResult::group).map(QUOTES::removeFrom).filter(StringUtils::isNotBlank).count();
     }
     /** what both versions start and end with takes no time, so a long block in which one word changed is compared */
     private static boolean isTooLong(RawText before, RawText after) {

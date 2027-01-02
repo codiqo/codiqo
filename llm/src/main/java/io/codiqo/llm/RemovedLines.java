@@ -61,11 +61,14 @@ public class RemovedLines {
         classification.getPerFile().stream().filter(entry -> changes.containsKey(entry.getFile())).forEach(entry -> files.put(entry.getFile(), entry));
 
         Multiset<String> written = HashMultiset.create();
+        List<String> replaced = Lists.newArrayList();
         List<DeletedBlock> blocks = Lists.newArrayList();
         files.forEach((path, entry) -> {
             DiffLines lines = changes.get(path).diffLines();
             Stream.concat(entry.getPureAdd().stream(), entry.getTrueModifyPairs().stream().map(LinePair::getAdded))
                     .forEach(line -> written.add(Spacing.withoutSpacing(lines.getEffectiveAdded().get(line))));
+            entry.getTrueModifyPairs().forEach(pair -> replaced.add(Spacing.withoutSpacing(lines.getEffectiveDeleted().get(pair.getDeleted()))));
+
             Set<Integer> pureDelete = Set.copyOf(entry.getPureDelete());
             Set<Integer> moved = Set.copyOf(entry.getMovedDeleted());
             Set<Integer> movedIn = Set.copyOf(entry.getMovedAdded());
@@ -77,6 +80,9 @@ public class RemovedLines {
                                 block.getAddedLines().stream().filter(not(movedIn::contains)).map(lines.getEffectiveAdded()::get).toList())));
             }
         });
+
+        /** rows renumbered in one file write the values they replace again, which are no move out of another file */
+        replaced.forEach(written::remove);
 
         /** the blocks with a limit keep few removals anyway, so the written lines go to the others first */
         Map<String, Integer> removedWithWords = Maps.newHashMap();
