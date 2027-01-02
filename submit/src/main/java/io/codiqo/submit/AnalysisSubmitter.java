@@ -28,6 +28,7 @@ import io.codiqo.client.ApiClient;
 import io.codiqo.client.ApiException;
 import io.codiqo.client.api.AnalysisApi;
 import io.codiqo.client.model.AnalysisAcceptedModel;
+import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisResultModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
@@ -85,6 +86,9 @@ public class AnalysisSubmitter {
             Log log) throws ApiException {
         ApiClient apiClient = CodiqoApiClients.newApiClient(apiUrl, credential, connectTimeoutSeconds, readTimeoutSeconds);
         AnalysisApi client = new AnalysisApi(apiClient);
+        if (Objects.nonNull(submission.getBuildFailure())) {
+            redact(submission.getBuildFailure());
+        }
         hiding.hide(submission);
         /** the trace records every file the agents read and every command's output, so a hidden submission never carries it */
         Optional<File> reviewTrace = trace.filter(_ -> BooleanUtils.negate(hiding.isHidden()));
@@ -244,6 +248,25 @@ public class AnalysisSubmitter {
         });
         log.info(String.format("upload %s: review trace attached (%d KB)", uploadId, trace.length() / FileUtils.ONE_KB));
     }
+    /**
+     * A failed build's text is what its plugins printed, and one that cannot reach a registry prints the URL
+     * it tried with the password in it. The compile errors stay as they are: they quote the source, which the submission
+     * holds as well, and the server compares them with an earlier commit's.
+     */
+    private static void redact(AnalysisBuildFailureModel failure) {
+        Map<String, String> environment = SecretRedaction.environment();
+        failure.setReason(SecretRedaction.redactText(failure.getReason(), environment));
+        if (Objects.nonNull(failure.getDetail())) {
+            failure.setDetail(SecretRedaction.redactText(failure.getDetail(), environment));
+        }
+    }
+    private static void redact(AnalysisExcludeModel exclusion) {
+        Map<String, String> environment = SecretRedaction.environment();
+        exclusion.setReason(SecretRedaction.redactText(exclusion.getReason(), environment));
+        if (Objects.nonNull(exclusion.getDetail())) {
+            exclusion.setDetail(SecretRedaction.redactText(exclusion.getDetail(), environment));
+        }
+    }
     private static void putFiles(AnalysisApi client, String apiUrl, UUID uploadId, List<FileChangeModel> files, Log log) throws ApiException {
         ApiRetry.call(log, "putAnalysisUploadFiles", apiUrl, () -> {
             client.putAnalysisUploadFiles(uploadId, new AnalysisUploadFilesModel().files(files));
@@ -291,6 +314,7 @@ public class AnalysisSubmitter {
             AnalysisExcludeModel body,
             SourceHiding hiding,
             Log log) throws ApiException {
+        redact(body);
         log.info("excluding commit " + commitSha + " of " + projectCode + " at " + apiUrl + " (reason: " + body.getReason() + ", category: " + body.getCategory()
                 + ", files: " + body.getFiles().size() + ")");
 

@@ -4,12 +4,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -147,5 +150,17 @@ class BuildFailureClassifierTest {
                         "[ERROR] Rule 0: org.apache.maven.enforcer.rules.dependency.BannedDependencies failed, see https://maven.apache.org/enforcer/"),
                         AnalysisExcludeCategory.BUILD_FAILURE),
                 Arguments.of(Named.of("no text at all", StringUtils.EMPTY), AnalysisExcludeCategory.BUILD_FAILURE));
+    }
+    /** cut first, the detail would end in a part of the password that matches no secret */
+    @Test
+    void aDetailIsCutOnlyOnceThePasswordIsOut(@TempDir Path home) throws Exception {
+        Files.createDirectory(home.resolve(".m2"));
+        Files.writeString(home.resolve(".m2").resolve("settings.xml"), "<settings><servers><server><password>Reg1stry-Passw0rd</password></server></servers></settings>");
+        String userHome = System.setProperty("user.home", home.toString());
+        try {
+            assertEquals("https://ci:***@reg...", BuildFailureClassifier.detail("https://ci:Reg1stry-Passw0rd@registry.example.com", 21));
+        } finally {
+            System.setProperty("user.home", userHome);
+        }
     }
 }

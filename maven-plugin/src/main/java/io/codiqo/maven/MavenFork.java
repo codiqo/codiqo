@@ -2,6 +2,7 @@ package io.codiqo.maven;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -38,8 +39,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
-import org.apache.commons.io.IOUtils;
-import org.apache.commons.io.input.BoundedReader;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -73,6 +72,7 @@ import io.codiqo.api.testing.TestRecords;
 import io.codiqo.api.testing.TestRun;
 import io.codiqo.api.testing.TestRuns;
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.maven.coverage.CoverageInjectorConfig;
 import io.codiqo.maven.eventspy.BuildFailureConfig;
 import io.codiqo.maven.eventspy.BuildProgressConfig;
@@ -106,6 +106,8 @@ public final class MavenFork implements AutoCloseable {
     private static final String SUREFIRE_INJECTOR_ARTIFACT_ID = "codiqo-maven-surefire-injector";
     private static final String BUILD_EVENTSPY_ARTIFACT_ID = "codiqo-maven-build-eventspy";
     private static final Duration FORK_STOP_GRACE = Duration.ofSeconds(30);
+    /** a report quotes whatever its plugins put in their messages, so it is not read whole, yet far past any detail's end */
+    private static final int MAX_REPORT_BYTES = 1024 * 1024;
 
     private static final String JACOCO_GROUP_ID = "org.jacoco";
     private static final String JACOCO_AGENT_ARTIFACT_ID = "org.jacoco.agent";
@@ -502,8 +504,8 @@ public final class MavenFork implements AutoCloseable {
         return request;
     }
     private BuildVerdict invoke(RunArgs args, InvocationRequest request, BuildPhase phase, Duration timeout, Collection<File> reportDirectories) throws Exception {
-        CapturingOutputHandler sysout = new CapturingOutputHandler(new PrintStreamHandler(System.out, false), args.getBuildErrorCaptureLimit());
-        CapturingOutputHandler syserr = new CapturingOutputHandler(new PrintStreamHandler(System.err, false), args.getBuildErrorCaptureLimit());
+        CapturingOutputHandler sysout = new CapturingOutputHandler(new PrintStreamHandler(System.out, false));
+        CapturingOutputHandler syserr = new CapturingOutputHandler(new PrintStreamHandler(System.err, false));
         request.setOutputHandler(sysout);
         request.setErrorHandler(syserr);
 
@@ -617,7 +619,13 @@ public final class MavenFork implements AutoCloseable {
                 List<String> helpLines = Lists.newArrayList();
                 helpLines.addAll(sysout.helpUrlLines());
                 helpLines.addAll(syserr.helpUrlLines());
-                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, buildFailureDetail(args, sysout, syserr).orElse(reason));
+                /**
+                 * The report is read past its detail, since a failed download can be the last cause of a long stack trace. The
+                 * console is not: there a parallel build's second failure, a download, would excuse the author's first.
+                 */
+                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, readBuildFailureReport()
+                        .or(() -> buildFailureOutput(sysout, syserr).map(output -> StringUtils.abbreviate(output, args.getBuildErrorCaptureLimit())))
+                        .orElse(reason));
                 log.warn(String.format(Locale.ROOT, "fork build failed (exit code %d), skipping with category %s: %s", result.getExitCode(), category, reason));
                 return failed(args, reason, category, false, compileFailure(args, phase), sysout, syserr);
             } else {
@@ -682,27 +690,27 @@ public final class MavenFork implements AutoCloseable {
         }
         return toReturn;
     }
-    private Optional<String> buildFailureDetail(RunArgs args, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
-        return readBuildFailureReport(args)
-                .or(sysout::capturedDetail)
-                .or(syserr::capturedDetail);
+    /** as it was printed: whose failure it is depends on the URL it names, which may be one of the secrets a detail loses */
+    private Optional<String> buildFailureOutput(CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
+        return readBuildFailureReport()
+                .or(sysout::capturedOutput)
+                .or(syserr::capturedOutput);
     }
     private BuildVerdict.Failed failed(RunArgs args, String reason, AnalysisExcludeCategory category, boolean timedOut,
             CompileFailure compileFailure, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
         BuildVerdict.Failed.FailedBuilder toReturn = BuildVerdict.Failed.builder()
-                .reason(reason)
+                .reason(SecretRedaction.redactText(reason, SecretRedaction.environment()))
                 .category(category)
                 .timedOut(timedOut)
                 .compileFailure(compileFailure);
-        buildFailureDetail(args, sysout, syserr).ifPresent(toReturn::detail);
+        buildFailureOutput(sysout, syserr).map(output -> BuildFailureClassifier.detail(output, args.getBuildErrorCaptureLimit())).ifPresent(toReturn::detail);
         return toReturn.build();
     }
-    private Optional<String> readBuildFailureReport(RunArgs args) {
+    private Optional<String> readBuildFailureReport() {
         File reportFile = buildFailureReportFile;
         if (Objects.nonNull(reportFile) && reportFile.isFile() && reportFile.length() > 0L) {
-            try (BoundedReader reader = new BoundedReader(Files.newBufferedReader(reportFile.toPath()), args.getBuildErrorCaptureLimit())) {
-                String content = IOUtils.toString(reader);
-                return StringUtils.isNotEmpty(content) ? Optional.of(content) : Optional.empty();
+            try (InputStream report = Files.newInputStream(reportFile.toPath())) {
+                return Optional.of(new String(report.readNBytes(MAX_REPORT_BYTES), StandardCharsets.UTF_8));
             } catch (IOException err) {
                 log.debug("failed to read build-failure report " + reportFile, err);
             }
@@ -996,7 +1004,6 @@ public final class MavenFork implements AutoCloseable {
         private static final int MAX_CAPTURED_ERROR_LINES = 500;
 
         private final InvocationOutputHandler delegate;
-        private final int captureLimit;
         private final List<String> helpUrlLines = Lists.newArrayList();
         private final Queue<String> capturedLines = EvictingQueue.create(MAX_CAPTURED_ERROR_LINES);
         private final List<String> errorProneWarningLines = Lists.newArrayList();
@@ -1066,8 +1073,8 @@ public final class MavenFork implements AutoCloseable {
         public List<String> errorProneWarningLines() {
             return errorProneWarningLines;
         }
-        public Optional<String> capturedDetail() {
-            return capturedLines.isEmpty() ? Optional.empty() : Optional.of(StringUtils.abbreviate(Joiner.on(CharUtils.LF).join(capturedLines), captureLimit));
+        public Optional<String> capturedOutput() {
+            return capturedLines.isEmpty() ? Optional.empty() : Optional.of(Joiner.on(CharUtils.LF).join(capturedLines));
         }
     }
 }

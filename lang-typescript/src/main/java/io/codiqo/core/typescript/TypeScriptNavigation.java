@@ -48,7 +48,7 @@ public class TypeScriptNavigation implements CodeNavigation {
         return ask("definitions", path, line, symbol);
     }
     private CodeAnswer ask(String question, String path, int line, String symbol) throws IOException {
-        JsonNode answer = sidecar.ask("navigate", Map.of(
+        JsonNode answer = sidecar.lookUp("navigate", Map.of(
                 "question", question,
                 "path", workTree.resolve(path).normalize().toString(),
                 "line", line,

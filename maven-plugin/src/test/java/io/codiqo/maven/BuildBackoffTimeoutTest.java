@@ -2,6 +2,7 @@ package io.codiqo.maven;
 
 import static io.codiqo.maven.ScriptedMaven.out;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.io.TempDir;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.CompileErrorModel;
+import io.codiqo.maven.eventspy.BuildFailureConfig;
 import io.codiqo.maven.eventspy.CompileReport;
 import io.codiqo.submit.outcome.BuildVerdict;
 
@@ -93,6 +95,109 @@ class BuildBackoffTimeoutTest {
                 "the commit-faithful attempt's errors are the ones compared with a later commit's");
         assertEquals(2, maven.requests.size(), "both attempts ran");
         assertNotNull(maven.requests.iterator().next().getLocalRepositoryDirectory(null), "the first attempt pinned the commit's snapshots");
+    }
+    /** the URL that shows a failed download can hold, or be, one of the secrets the detail loses */
+    @Test
+    void aFailedDownloadIsToldByTheTextBeforeItIsScrubbed(@TempDir Path home) throws Exception {
+        String registry = "https://registry.example.com/repository/maven";
+        Files.createDirectory(home.resolve(".m2"));
+        Files.writeString(home.resolve(".m2").resolve("settings.xml"), "<settings><servers><server><password>" + registry + "</password></server></servers></settings>");
+        ScriptedMaven.Run download = request -> {
+            out(request, "[ERROR] Failed to execute goal com.example:formatter:1:apply on project app: " + registry + "/rules.xml: Connection refused");
+            return 1;
+        };
+        maven = new ScriptedMaven(download, download);
+        RunArgs args = args();
+
+        String userHome = System.setProperty("user.home", home.toString());
+        try {
+            BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                    .args(args)
+                    .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
+                    .log(new SystemStreamLog())
+                    .build()
+                    .buildWithBackoff();
+
+            assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, failed.getCategory());
+            assertFalse(failed.getDetail().contains(registry), failed.getDetail());
+        } finally {
+            System.setProperty("user.home", userHome);
+        }
+    }
+    /** cut before it is scrubbed, the detail would end in half a password, which matches no secret */
+    @Test
+    void aPasswordAtTheEndOfTheDetailIsScrubbedWhole(@TempDir Path home) throws Exception {
+        String password = "Reg1stry-Passw0rd";
+        Files.createDirectory(home.resolve(".m2"));
+        Files.writeString(home.resolve(".m2").resolve("settings.xml"), "<settings><servers><server><password>" + password + "</password></server></servers></settings>");
+        RunArgs args = args();
+        /** below what one attempt keeps of its detail, or that cut would hide this one */
+        args.setBuildErrorCaptureLimit(100);
+        ScriptedMaven.Run build = request -> {
+            Files.writeString(Path.of(request.getProperties().getProperty(BuildFailureConfig.PROP_REPORT_FILE)),
+                    StringUtils.repeat('x', args.getBuildErrorCaptureLimit() - password.length() / 2) + password + StringUtils.repeat('y', password.length()));
+            out(request, "[ERROR] Failed to execute goal on project app: Compilation failure");
+            return 1;
+        };
+        maven = new ScriptedMaven(build, build, build, build, build, build, build, build);
+
+        String userHome = System.setProperty("user.home", home.toString());
+        try {
+            BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                    .args(args)
+                    .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
+                    .log(new SystemStreamLog())
+                    .build()
+                    .buildWithBackoff();
+
+            assertFalse(failed.getDetail().contains(password.substring(0, 4)), StringUtils.right(failed.getDetail(), 200));
+        } finally {
+            System.setProperty("user.home", userHome);
+        }
+    }
+    /** the failure report holds whole stack traces, whose last cause can lie past the end of the detail */
+    @Test
+    void aFailedDownloadDeepInTheReportIsTheEnvironments() throws Exception {
+        RunArgs args = args();
+        ScriptedMaven.Run build = request -> {
+            Files.writeString(Path.of(request.getProperties().getProperty(BuildFailureConfig.PROP_REPORT_FILE)),
+                    StringUtils.repeat('x', args.getBuildErrorCaptureLimit()) + "\nCaused by: java.net.ConnectException: https://registry.example.com/rules.xml: Connection refused");
+            out(request, "[ERROR] Failed to execute goal com.example:formatter:1:apply on project app");
+            return 1;
+        };
+        maven = new ScriptedMaven(build, build, build, build, build, build, build, build);
+
+        BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                .args(args)
+                .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
+                .log(new SystemStreamLog())
+                .build()
+                .buildWithBackoff();
+
+        assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, failed.getCategory());
+    }
+    /** under -T another module can fail on a download after the author's own failure filled the detail */
+    @Test
+    void aFailedDownloadPastTheDetailDoesNotExcuseTheAuthor() throws Exception {
+        ScriptedMaven.Run build = request -> {
+            out(request,
+                    "[ERROR] Failed to execute goal on project app: Compilation failure",
+                    "[ERROR] " + StringUtils.repeat('x', new RunArgs().getBuildErrorCaptureLimit()),
+                    "[ERROR] https://registry.example.com/rules.xml: Connection refused");
+            return 1;
+        };
+        /** one for each step of the time machine's ladder, which a build the author broke goes down whole */
+        maven = new ScriptedMaven(build, build, build, build, build, build, build, build);
+        RunArgs args = args();
+
+        BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                .args(args)
+                .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
+                .log(new SystemStreamLog())
+                .build()
+                .buildWithBackoff();
+
+        assertEquals(AnalysisExcludeCategory.BUILD_FAILURE, failed.getCategory());
     }
     private RunArgs args() throws Exception {
         Files.writeString(workTree.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);

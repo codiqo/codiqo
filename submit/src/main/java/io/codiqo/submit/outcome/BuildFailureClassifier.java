@@ -11,6 +11,7 @@ import org.apache.commons.lang3.Strings;
 import com.google.common.base.Splitter;
 
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.util.Jdks;
 import lombok.experimental.UtilityClass;
 
@@ -88,6 +89,13 @@ public class BuildFailureClassifier {
             "Received status code",
             "Could not parse POM http" };
 
+    /**
+     * What a failed build printed, cut to what is sent. The build's secrets are taken out first: a cut through a password
+     * leaves a part that no longer matches it, and what scrubs the text before it is sent would let that part through.
+     */
+    public String detail(String output, int limit) {
+        return StringUtils.abbreviate(SecretRedaction.redactText(output, SecretRedaction.environment()), limit);
+    }
     /** whether one line of a build's output shows the compiler itself crashed */
     public boolean isCompilerCrash(String line) {
         return Strings.CS.containsAny(line, COMPILER_CRASH_MARKERS);
