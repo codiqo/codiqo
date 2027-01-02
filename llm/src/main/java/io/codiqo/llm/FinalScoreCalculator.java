@@ -26,6 +26,7 @@ import com.google.common.collect.Sets;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CallShape;
 import io.codiqo.api.diff.DiffLines;
+import io.codiqo.api.diff.NestedBlockRanges;
 import io.codiqo.api.logging.Log;
 import io.codiqo.api.metrics.DriverScore;
 import io.codiqo.lang.config.FileKind;
@@ -91,14 +92,14 @@ public class FinalScoreCalculator {
         qualityRules.apply(response, preComputed, request, reviewBugs);
 
         PreComputedScores effective = priceLines(response, prices, preComputed, request);
-        Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors = cosmeticDeletedAnchors(request, prices.getFiles());
+        Map<String, Map<Integer, Integer>> deletedAnchors = deletedAnchors(request, prices.getFiles());
 
         double baseEffort = effective.getBaseEffort();
         breakdown.setBaseEffortScore(Precision.round(baseEffort, RunArgs.SCORE_PRECISION));
         breakdown.setVolumeScore(toVolumeScore(effective, prices.getCounts()));
         breakdown.setFileEfforts(
                 effective.getFileEfforts().stream()
-                        .map(fe -> toFileEffortView(fe, prices.getFiles(), cosmeticDeletedAnchors))
+                        .map(fe -> toFileEffortView(fe, prices.getFiles(), deletedAnchors))
                         .collect(Collectors.toList()));
 
         /**
@@ -530,10 +531,10 @@ public class FinalScoreCalculator {
         return toReturn;
     }
     private static FileEffortView toFileEffortView(FileEffort fe, Map<String, FileDiffClassification> classificationByFile,
-            Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors) {
+            Map<String, Map<Integer, Integer>> deletedAnchors) {
         FileDiffClassification fileClassification = classificationByFile.get(fe.getFile());
         List<CodeBlockEffort> blocks = fe.getCodeBlockEfforts();
-        int[] collapsed = collapsedLinesPerBlock(fileClassification, blocks, cosmeticDeletedAnchors.getOrDefault(fe.getFile(), Map.of()));
+        int[] collapsed = collapsedLinesPerBlock(fileClassification, blocks, deletedAnchors.getOrDefault(fe.getFile(), Map.of()));
 
         List<CodeBlockEffortView> blockViews = Lists.newArrayListWithCapacity(blocks.size());
         for (int i = 0; i < blocks.size(); i++) {
@@ -585,27 +586,27 @@ public class FinalScoreCalculator {
                 .build();
     }
     /**
-     * The new-file anchor of each cosmetic deleted line, per file that has any: the per-block view places those lines
-     * where a block counted them. A path can come twice, and the entry without a diff must not hide the anchors of the
+     * The new-file anchor of each deleted line, per classified file: the per-block view places a deleted line where a
+     * block counted it. A path can come twice, and the entry without a diff must not hide the anchors of the
      * one that has them.
      */
-    private static Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors(LlmScoringRequest request, Map<String, FileDiffClassification> classificationByFile) {
+    private static Map<String, Map<Integer, Integer>> deletedAnchors(LlmScoringRequest request, Map<String, FileDiffClassification> classificationByFile) {
         Map<String, Map<Integer, Integer>> toReturn = Maps.newHashMap();
         for (FileChange fc : CollectionUtils.emptyIfNull(request.getFileChanges())) {
             FileDiffClassification classification = classificationByFile.get(fc.getPath());
-            if (Objects.nonNull(classification) && CollectionUtils.isNotEmpty(classification.getCosmeticDeleted()) && StringUtils.isNotBlank(fc.getDiff())) {
+            if (Objects.nonNull(classification) && StringUtils.isNotBlank(fc.getDiff())) {
                 toReturn.put(fc.getPath(), fc.diffLines().getDeletedAnchors());
             }
         }
         return toReturn;
     }
-    private static int[] collapsedLinesPerBlock(FileDiffClassification fileClassification, List<CodeBlockEffort> blocks, Map<Integer, Integer> cosmeticDeletedAnchors) {
+    private static int[] collapsedLinesPerBlock(FileDiffClassification fileClassification, List<CodeBlockEffort> blocks, Map<Integer, Integer> deletedAnchors) {
         int[] toReturn = new int[blocks.size()];
         if (Objects.isNull(fileClassification)) {
             return toReturn;
         }
-        assignPairsToInnermostBlock(fileClassification.getInPlaceModifyPairs(), blocks, toReturn);
-        assignPairsToInnermostBlock(fileClassification.getTrueModifyPairs(), blocks, toReturn);
+        assignPairsToInnermostBlock(fileClassification.getInPlaceModifyPairs(), blocks, deletedAnchors, toReturn);
+        assignPairsToInnermostBlock(fileClassification.getTrueModifyPairs(), blocks, deletedAnchors, toReturn);
 
         /**
          * A cosmetic line costs nothing, so both of its sides leave the block's changed lines, where a pair leaves one:
@@ -630,7 +631,7 @@ public class FinalScoreCalculator {
             }
         }
         for (Integer line : CollectionUtils.emptyIfNull(fileClassification.getCosmeticDeleted())) {
-            Optional.ofNullable(cosmeticDeletedAnchors.get(line))
+            Optional.ofNullable(deletedAnchors.get(line))
                     .map(anchor -> innermostBlockForLine(blocks, anchor, 1))
                     .filter(innermost -> innermost >= 0)
                     .filter(innermost -> blocks.get(innermost).getOperation() == LlmScoringRequest.Operation.MODIFY)
@@ -639,32 +640,24 @@ public class FinalScoreCalculator {
         return toReturn;
     }
     /**
-     * A pair inside a nested block also falls within the enclosing block's body range, so only the innermost block
-     * may collapse it; crediting every enclosing block would collapse the same line more than once.
+     * A MODIFY unit counted a pair as two changed lines when its body holds both sides, and shows it as one. The added
+     * side lies in the innermost block only, since the blocks around it never counted it. The deleted side is placed by
+     * its anchor in the new file: compared by its old-file number, a pair below lines added earlier in the file seemed to
+     * lie outside its own block. Either side on a line of a nested unit, its annotations and signature included, was not
+     * counted by the block around it, and the bodies alone do not tell.
      */
-    private static void assignPairsToInnermostBlock(List<LinePair> pairs, List<CodeBlockEffort> blocks, int[] counts) {
+    private static void assignPairsToInnermostBlock(List<LinePair> pairs, List<CodeBlockEffort> blocks, Map<Integer, Integer> deletedAnchors, int[] counts) {
         for (LinePair pair : CollectionUtils.emptyIfNull(pairs)) {
-            int innermost = -1;
-            for (int i = 0; i < blocks.size(); i++) {
-                if (blockContainsPair(blocks.get(i), pair)) {
-                    if (innermost < 0 || blockBodySpan(blocks.get(i)) < blockBodySpan(blocks.get(innermost))) {
-                        innermost = i;
-                    }
-                }
-            }
-            if (innermost >= 0) {
-                counts[innermost]++;
+            int innermost = innermostBlockForLine(blocks, pair.getAdded(), 0);
+            if (innermost >= 0 && blocks.get(innermost).getOperation() == LlmScoringRequest.Operation.MODIFY) {
+                CodeBlockEffort block = blocks.get(innermost);
+                Optional.ofNullable(deletedAnchors.get(pair.getDeleted()))
+                        .filter(anchor -> BooleanUtils.negate(NestedBlockRanges.coversLine(block.getNestedRanges(), pair.getAdded())))
+                        .filter(block.getDeletedCallAnchors()::contains)
+                        .filter(anchor -> NestedBlockRanges.billsDeletion(block.getBodyStartLine(), block.getBodyEndLine(), block.getNestedRanges(), anchor))
+                        .ifPresent(anchor -> counts[innermost]++);
             }
         }
-    }
-    private static boolean blockContainsPair(CodeBlockEffort block, LinePair pair) {
-        int bodyStartLine = block.getBodyStartLine();
-        int bodyEndLine = block.getBodyEndLine();
-        if (BooleanUtils.or(new boolean[] { bodyStartLine <= 0, bodyEndLine < bodyStartLine })) {
-            return false;
-        }
-        return pair.getAdded() >= bodyStartLine && pair.getAdded() <= bodyEndLine
-                && pair.getDeleted() >= bodyStartLine && pair.getDeleted() <= bodyEndLine;
     }
     private static int innermostBlockForLine(List<CodeBlockEffort> blocks, int line, int endSlack) {
         int innermost = -1;

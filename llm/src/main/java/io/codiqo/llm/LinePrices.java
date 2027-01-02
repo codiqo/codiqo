@@ -4,6 +4,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.tuple.ImmutablePair;
@@ -26,9 +27,8 @@ import lombok.Value;
  * one, a moved line costs a fraction, and a line whose only change is its layout costs nothing.
  */
 public final class LinePrices {
-    private static final Shares WHOLE = new Shares(1.0, 1.0);
-
     private final DiffClassification classification;
+    private final double movedLineCoefficient;
     private final Map<String, FileDiffClassification> files = Maps.newLinkedHashMap();
     private final Map<String, Shares> shares = Maps.newHashMap();
     private final Counts counts;
@@ -39,6 +39,7 @@ public final class LinePrices {
     @VisibleForTesting
     public LinePrices(DiffClassification classification, double movedLineCoefficient) {
         this.classification = classification;
+        this.movedLineCoefficient = movedLineCoefficient;
         countLines(classification);
 
         /**
@@ -93,8 +94,41 @@ public final class LinePrices {
      * earns nothing on the deleted one. A file without a classified line keeps the whole bill.
      */
     public double share(CodeBlockEffort billed) {
-        Shares file = shares.getOrDefault(billed.getFile(), WHOLE);
+        Shares file = shares.get(billed.getFile());
+        if (Objects.isNull(file)) {
+            return 1.0;
+        }
         return billed.getOperation() == LlmScoringRequest.Operation.DELETE ? file.getOfRemoval() : file.getOfChange();
+    }
+    /**
+     * The lines each file changed only outside its units is paid for, by path, when all of them together are paid for at
+     * most {@code limit} lines. Written lines are paid first and moved ones from what is left, each file for its own:
+     * with both scaled alike, a table moved beside a hundred new constants took part of what the constants earned. What
+     * is left is a number of lines at the price of a moved one, or a table moved as a whole would earn as much as one
+     * written by hand. Each side of a move is paid half, as everywhere else, so a move costs the same whether a unit or
+     * code outside the units is on its other side. Of a file without a classified line every billed line is a written one.
+     */
+    public Map<String, Double> linesPaid(int limit, Collection<CodeBlockEffort> outsideUnits) {
+        Map<String, Double> written = Maps.newHashMap();
+        Map<String, Double> moved = Maps.newHashMap();
+        for (CodeBlockEffort billed : outsideUnits) {
+            FileDiffClassification file = files.get(billed.getFile());
+            if (shares.containsKey(billed.getFile())) {
+                written.put(billed.getFile(), (double) writtenLines(file));
+                moved.put(billed.getFile(), file.getMovedLines() * movedLineCoefficient / 2.0);
+            } else {
+                written.put(billed.getFile(), (double) billed.getEffectiveLinesChanged());
+                moved.put(billed.getFile(), 0.0);
+            }
+        }
+
+        double allWritten = written.values().stream().mapToDouble(Double::doubleValue).sum();
+        double allMoved = moved.values().stream().mapToDouble(Double::doubleValue).sum();
+        double writtenScale = Math.min(1.0, limit / Math.max(1.0, allWritten));
+        double left = Math.max(0.0, limit - allWritten) * movedLineCoefficient;
+        double movedScale = allMoved > left ? left / allMoved : 1.0;
+
+        return Maps.transformEntries(written, (file, lines) -> lines * writtenScale + moved.get(file) * movedScale);
     }
     /** whether no file of the commit has a classified line, so every bill stays whole */
     public boolean isEmpty() {
@@ -117,6 +151,14 @@ public final class LinePrices {
     /** the file's added lines and as many deleted ones, since a changed value is one of each */
     public static int written(FileChange file) {
         return file.getLinesAdded() + Math.min(file.getLinesAdded(), file.getLinesDeleted());
+    }
+    /**
+     * The changed and the new lines. Removed ones are not counted: priced with the rest, a unit removed from the file
+     * raised what a value changed beside it earned. They make the file worth one line at least, so a removal beside a
+     * re-spaced line earns something, and a value changed beside both never lowers it.
+     */
+    private static int writtenLines(FileDiffClassification entry) {
+        return Math.max(CollectionUtils.isEmpty(entry.getPureDelete()) ? 0 : 1, entry.getPairsCollapsed() + CollectionUtils.size(entry.getPureAdd()));
     }
     /** writes the number of lines of each kind into the classification, where the stored analysis reports them */
     private static void countLines(DiffClassification classification) {

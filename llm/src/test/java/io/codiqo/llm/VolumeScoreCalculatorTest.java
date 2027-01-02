@@ -55,13 +55,15 @@ class VolumeScoreCalculatorTest {
     }
     /**
      * The scorer takes a moved-out line's calls back from the blocks whose effort carries its anchor, so an effort that
-     * dropped the anchors its request block recorded would silently take no moved call back from any block.
+     * dropped the anchors its request block recorded would silently take no moved call back from any block. The places of
+     * the nested units, which keep a changed line of theirs out of this block's view, travel the same way.
      */
     @Test
-    void aBlockEffortCarriesTheDeletionAnchorsItWasBilled() {
+    void aBlockEffortCarriesTheDeletionAnchorsItWasBilledAndTheUnitsNestedInIt() {
         DriverScaler scaler = uniformScaler(1, 100);
         CodeBlockChange block = newModifyBlock(20, 20, 4);
         block.setDeletedCallAnchors(Set.of(11, 40));
+        block.setNestedRanges(List.of(new int[] { 20, 30 }));
 
         List<CodeBlockEffort> efforts = VolumeScoreCalculator.calculateCodeBlockEfforts(
                 List.of(block),
@@ -71,6 +73,7 @@ class VolumeScoreCalculatorTest {
                 ADD_MULT, MODIFY_MULT, TEST_MULT, NO_CLAMP, false);
 
         assertEquals(Set.of(11, 40), efforts.iterator().next().getDeletedCallAnchors());
+        assertEquals(block.getNestedRanges(), efforts.iterator().next().getNestedRanges());
     }
     @Test
     void testMethodBlockBucketBaselineUsesTestQuantileAndTestWeight() {
