@@ -10,6 +10,7 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Triple;
+import org.eclipse.collections.api.map.primitive.IntObjectMap;
 import org.eclipse.collections.api.map.primitive.MutableIntObjectMap;
 import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
 
@@ -67,8 +68,12 @@ public class SourceUnit implements CodeBlockInfo {
         return findings;
     }
     @Override
-    public MutableIntObjectMap<LineCoverage> getLineCoverage() {
+    public IntObjectMap<LineCoverage> getLineCoverage() {
         return lineCoverage;
+    }
+    @Override
+    public void lineCoverage(int lineNumber, LineCoverage line) {
+        lineCoverage.put(lineNumber, line);
     }
     @Override
     public UnitKind getKind() {

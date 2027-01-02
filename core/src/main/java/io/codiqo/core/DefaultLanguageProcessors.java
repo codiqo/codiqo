@@ -572,8 +572,9 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     @Override
     public void captureViolations(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
         if (BooleanUtils.negate(args.isIgnoreDiagnostics())) {
-            for (LanguageSpec processor : processors.keySet()) {
-                processor.captureViolations(summary, analysis);
+            UnitAttribution attribution = new UnitAttribution(log, summary, analysis);
+            for (Entry<LanguageSpec, SourceLanguage> processor : processors.entrySet()) {
+                attribution.attachFindings(processor.getValue(), processor.getKey().findings(summary));
             }
         }
     }
@@ -586,18 +587,20 @@ public class DefaultLanguageProcessors implements LanguageProcessors {
     @Override
     public void captureCoverage(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
         if (BooleanUtils.negate(args.isIgnoreCoverage())) {
-            for (LanguageSpec processor : processors.keySet()) {
-                processor.captureCoverage(summary, analysis);
-                for (FileAnalysis fileAnalysis : analysis) {
-                    for (AffectedSymbolInfo symbol : fileAnalysis.getPotentiallyAffectedSymbols()) {
-                        symbol.block().ifPresent(block -> {
-                            if (fileAnalysis.isTestFile()) {
-                                log.info("ignoring coverage of test method %s from %s", block, fileAnalysis.getFile());
-                            } else {
-                                log.info("capturing coverage of %s : %s", block, block.coverage());
-                            }
-                        });
-                    }
+            UnitAttribution attribution = new UnitAttribution(log, summary, analysis);
+            for (Entry<LanguageSpec, SourceLanguage> processor : processors.entrySet()) {
+                attribution.attachCoverage(processor.getValue(), processor.getKey().coverage(summary, analysis.locations()));
+            }
+
+            for (FileAnalysis fileAnalysis : analysis) {
+                for (AffectedSymbolInfo symbol : fileAnalysis.getPotentiallyAffectedSymbols()) {
+                    symbol.block().ifPresent(block -> {
+                        if (fileAnalysis.isTestFile()) {
+                            log.info("ignoring coverage of test method %s from %s", block, fileAnalysis.getFile());
+                        } else {
+                            log.info("capturing coverage of %s : %s", block, block.coverage());
+                        }
+                    });
                 }
             }
         }

@@ -54,7 +54,6 @@ import com.google.common.collect.Multimap;
 import com.google.common.collect.Sets;
 import com.google.common.reflect.Reflection;
 
-import edu.umd.cs.findbugs.BugCollection;
 import edu.umd.cs.findbugs.BugCollectionBugReporter;
 import edu.umd.cs.findbugs.BugInstance;
 import edu.umd.cs.findbugs.DetectorFactoryCollection;
@@ -63,7 +62,6 @@ import edu.umd.cs.findbugs.FindBugs2;
 import edu.umd.cs.findbugs.Plugin;
 import edu.umd.cs.findbugs.PluginException;
 import edu.umd.cs.findbugs.PluginLoader;
-import edu.umd.cs.findbugs.SourceLineAnnotation;
 import edu.umd.cs.findbugs.config.UserPreferences;
 import edu.umd.cs.findbugs.plugins.DuplicatePluginIdException;
 import io.codiqo.api.IndexingSummary;
@@ -74,10 +72,12 @@ import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CodeBlockInfo;
 import io.codiqo.api.code.DeclaredType;
+import io.codiqo.api.code.Finding;
 import io.codiqo.api.code.ParsedSources;
 import io.codiqo.api.code.PreviousRevision;
 import io.codiqo.api.code.SourceLocation;
 import io.codiqo.api.code.TypeReference;
+import io.codiqo.api.coverage.LanguageCoverage;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.logging.Log;
@@ -88,6 +88,8 @@ import io.codiqo.jdtls.Lsp4jQuery;
 import io.codiqo.lang.spec.JInvocationBlock;
 import io.codiqo.lang.spec.JavaCodeBlockInfo;
 import io.codiqo.lang.spec.PmdAffectedSymbolInfo;
+import io.codiqo.lang.spec.PmdFinding;
+import io.codiqo.lang.spec.SpotBugsFinding;
 import io.codiqo.util.Fetch;
 import lombok.EqualsAndHashCode;
 import lombok.Value;
@@ -125,7 +127,6 @@ import net.sourceforge.pmd.lang.java.types.JClassType;
 import net.sourceforge.pmd.lang.java.types.JMethodSig;
 import net.sourceforge.pmd.lang.java.types.JTypeMirror;
 import net.sourceforge.pmd.lang.java.types.OverloadSelectionResult;
-import net.sourceforge.pmd.reporting.Report;
 
 public class JavaLanguageSpec implements LanguageSpec {
     public static final EnumSet<SymbolKind> TYPES = EnumSet.of(SymbolKind.Class, SymbolKind.Interface, SymbolKind.Enum);
@@ -364,13 +365,17 @@ public class JavaLanguageSpec implements LanguageSpec {
         return LanguageProcessorRegistry.create(languageRegistry, languageProperties, log);
     }
     @Override
-    public void captureViolations(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
-        capturePmdViolations(summary, analysis);
-        captureSpotbugsViolations(summary, analysis);
+    public LanguageCoverage coverage(IndexingSummary summary, Collection<File> changed) throws IOException {
+        return new JvmCoverage(log, args).read(summary, changed);
     }
+    /** SpotBugs' bugs first, then PMD's violations, each in the order its tool reported them */
     @Override
-    public void captureCoverage(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
-        new JvmCoverage(log, args).capture(summary, analysis);
+    public Multimap<File, Finding> findings(IndexingSummary summary) throws IOException {
+        Multimap<File, Finding> violations = pmdViolations(summary);
+
+        Multimap<File, Finding> toReturn = spotbugs(summary);
+        toReturn.putAll(violations);
+        return toReturn;
     }
     @Override
     public void captureIncomingCalls(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
@@ -504,7 +509,7 @@ public class JavaLanguageSpec implements LanguageSpec {
             }
         }
     }
-    private void capturePmdViolations(IndexingSummary summary, CommitAnalysis analysis) {
+    private Multimap<File, Finding> pmdViolations(IndexingSummary summary) {
         Map<ProjectSpec, List<File>> filesByProject = Maps.newLinkedHashMap();
         List<File> orphans = Lists.newArrayList();
         for (File sourceFile : summary.getBlocks().keySet()) {
@@ -525,12 +530,16 @@ public class JavaLanguageSpec implements LanguageSpec {
         }
 
         StopWatch pmdWatch = StopWatch.createStarted();
-        groups.parallelStream().forEach(filesForProject -> runPmdForGroup(filesForProject, summary, analysis));
+        Multimap<File, Finding> toReturn = ArrayListMultimap.create();
+        groups.parallelStream().map(this::runPmdForGroup).toList().forEach(toReturn::putAll);
         pmdWatch.stop();
 
         log.info("PMD analysis completed in %s", pmdWatch);
+        return toReturn;
     }
-    private void runPmdForGroup(Collection<File> filesForProject, IndexingSummary summary, CommitAnalysis analysis) {
+    private Multimap<File, Finding> runPmdForGroup(Collection<File> filesForProject) {
+        Multimap<File, Finding> toReturn = ArrayListMultimap.create();
+
         PMDConfiguration cfg = new PMDConfiguration(LanguageRegistry.singleton(lang()));
         cfg.setReporter(log);
         cfg.setDefaultLanguageVersion(lang().getDefaultVersion());
@@ -552,33 +561,14 @@ public class JavaLanguageSpec implements LanguageSpec {
             }
 
             if (MapUtils.isNotEmpty(filesByAbsolutePath)) {
-                Report report = pmd.performAnalysisAndCollectReport();
-                report.getViolations().forEach(violation -> {
-                    File sourceFile = filesByAbsolutePath.get(violation.getFileId().getAbsolutePath());
-                    if (Objects.nonNull(sourceFile)) {
-                        int markStart = violation.getLocation().getStartLine();
-                        int markEnd = violation.getLocation().getEndLine();
-                        Collection<CodeBlockInfo> blocks = summary.getBlocks().get(sourceFile);
-                        for (CodeBlockInfo block : blocks) {
-                            if (block.getLocation().getStartLine() <= markStart && markEnd <= block.getLocation().getEndLine() && block instanceof JavaCodeBlockInfo javaBlock) {
-                                javaBlock.pmdViolation(violation);
-                                if (analysis.isPresent(sourceFile, block)) {
-                                    log.info("detected PMD violation for %s : line(%d:%d-%d:%d)  %s",
-                                            block,
-                                            violation.getBeginLine(),
-                                            violation.getBeginColumn(),
-                                            violation.getEndLine(),
-                                            violation.getEndColumn(),
-                                            violation.getDescription());
-                                }
-                            }
-                        }
-                    }
-                });
+                pmd.performAnalysisAndCollectReport().getViolations().forEach(violation -> Optional
+                        .ofNullable(filesByAbsolutePath.get(violation.getFileId().getAbsolutePath()))
+                        .ifPresent(file -> toReturn.put(file, new PmdFinding(violation))));
             }
         }
+        return toReturn;
     }
-    private void captureSpotbugsViolations(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
+    private Multimap<File, Finding> spotbugs(IndexingSummary summary) throws IOException {
         Map<ProjectSpec, edu.umd.cs.findbugs.Project> projects = Maps.newLinkedHashMap();
         for (ProjectSpec project : summary.getModules().getProjects()) {
             if (project instanceof JvmProjectSpec jvm) {
@@ -602,10 +592,11 @@ public class JavaLanguageSpec implements LanguageSpec {
         Map<String, File> filesBySourcePath = ModuleFiles.bySourcePath(summary.getBlocks().keySet(), projects.keySet());
         Set<String> omitVisitors = Sets.newHashSet(Splitter.on(',').trimResults().omitEmptyStrings().splitToList(StringUtils.defaultString(args.getSpotbugsOmitVisitors())));
 
+        Multimap<File, Finding> toReturn = ArrayListMultimap.create();
         StopWatch spotbugsWatch = StopWatch.createStarted();
         for (edu.umd.cs.findbugs.Project spotbugs : projects.values()) {
             try {
-                runSpotbugs(spotbugs, detectorFactory, omitVisitors, filesBySourcePath, summary, analysis);
+                runSpotbugs(spotbugs, detectorFactory, omitVisitors, filesBySourcePath, toReturn);
             } catch (InterruptedException err) {
                 Thread.currentThread().interrupt();
                 throw new IOException("spotbugs analysis was interrupted", err);
@@ -616,14 +607,14 @@ public class JavaLanguageSpec implements LanguageSpec {
         spotbugsWatch.stop();
 
         log.info("spotbugs analysis completed in %s", spotbugsWatch);
+        return toReturn;
     }
     private void runSpotbugs(
             edu.umd.cs.findbugs.Project spotbugs,
             DetectorFactoryCollection detectorFactory,
             Set<String> omitVisitors,
             Map<String, File> filesBySourcePath,
-            IndexingSummary summary,
-            CommitAnalysis analysis) throws IOException, InterruptedException {
+            Multimap<File, Finding> findings) throws IOException, InterruptedException {
         try (StringWriter writer = new StringWriter()) {
             try (PrintWriter printer = new PrintWriter(writer)) {
                 BugCollectionBugReporter bugReporter = new BugCollectionBugReporter(spotbugs, printer);
@@ -648,37 +639,9 @@ public class JavaLanguageSpec implements LanguageSpec {
                     findBugs.setAnalysisFeatureSettings(FindBugs.DEFAULT_EFFORT);
                     findBugs.execute();
 
-                    collectSpotbugs(bugReporter.getBugCollection(), filesBySourcePath, summary, analysis);
-                }
-            }
-        }
-    }
-    private void collectSpotbugs(
-            BugCollection bugCollection,
-            Map<String, File> filesBySourcePath,
-            IndexingSummary summary,
-            CommitAnalysis analysis) {
-        for (BugInstance bug : bugCollection) {
-            SourceLineAnnotation sourceLine = bug.getPrimarySourceLineAnnotation();
-            int markStart = sourceLine.getStartLine();
-            int markEnd = sourceLine.getEndLine();
-
-            File sourceFile = filesBySourcePath.get(sourceLine.getSourcePath());
-            if (Objects.nonNull(sourceFile)) {
-                Collection<CodeBlockInfo> blocks = summary.getBlocks().get(sourceFile);
-                for (CodeBlockInfo block : blocks) {
-                    if (block.getLocation().getStartLine() <= markStart && markEnd <= block.getLocation().getEndLine()) {
-                        if (block instanceof JavaCodeBlockInfo javaBlock) {
-                            javaBlock.spotbug(bug);
-                        }
-                        if (analysis.isPresent(sourceFile, block)) {
-                            log.info("detected spotbug violation for %s : line(%d-%d)  %s ( %s )",
-                                    block,
-                                    sourceLine.getStartLine(),
-                                    sourceLine.getEndLine(),
-                                    bug.getType(),
-                                    bug.getMessage());
-                        }
+                    for (BugInstance bug : bugReporter.getBugCollection()) {
+                        Optional.ofNullable(filesBySourcePath.get(bug.getPrimarySourceLineAnnotation().getSourcePath()))
+                                .ifPresent(file -> findings.put(file, new SpotBugsFinding(bug)));
                     }
                 }
             }

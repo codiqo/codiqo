@@ -19,6 +19,7 @@ import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
+import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -39,6 +40,7 @@ import io.codiqo.api.code.PreviousRevision;
 import io.codiqo.api.code.SourceLocation;
 import io.codiqo.api.code.UnitKind;
 import io.codiqo.api.coverage.CodeBlockCoverage;
+import io.codiqo.api.coverage.LanguageCoverage;
 import io.codiqo.api.coverage.LineCoverage;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -134,9 +136,22 @@ class FakeLanguage implements LanguageSupport {
             return new Symbol((Unit) block);
         }
         @Override
-        public void captureCoverage(IndexingSummary summary, CommitAnalysis analysis) {}
+        public LanguageCoverage coverage(IndexingSummary summary, Collection<File> changed) {
+            return new LanguageCoverage(Map.of(), List.of());
+        }
         @Override
-        public void captureViolations(IndexingSummary summary, CommitAnalysis analysis) {}
+        public Multimap<File, Finding> findings(IndexingSummary summary) throws IOException {
+            Multimap<File, Finding> toReturn = ArrayListMultimap.create();
+            for (File file : summary.getBlocks().keySet()) {
+                List<String> lines = Files.readAllLines(file.toPath());
+                for (int index = 0; index < lines.size(); index++) {
+                    if (lines.get(index).contains(TODO)) {
+                        toReturn.put(file, new StubFinding("pmd", TODO_RULE, Finding.Severity.WARNING, StubFinding.lines(index + 1, index + 1), TODO_RANK));
+                    }
+                }
+            }
+            return toReturn;
+        }
         @Override
         public void captureIncomingCalls(IndexingSummary summary, CommitAnalysis analysis) {}
         @Override
@@ -149,6 +164,7 @@ class FakeLanguage implements LanguageSupport {
         private final String name;
         private final List<String> lines;
         private final int startLine;
+        private final List<Finding> findings = Lists.newArrayList();
 
         private Unit(File file, String name, List<String> lines, int startLine) {
             this.file = file;
@@ -209,14 +225,12 @@ class FakeLanguage implements LanguageSupport {
             return new IntObjectHashMap<>();
         }
         @Override
+        public void lineCoverage(int lineNumber, LineCoverage line) {
+            throw new UnsupportedOperationException();
+        }
+        @Override
         public List<Finding> getFindings() {
-            List<Finding> toReturn = Lists.newArrayList();
-            for (int index = 0; index < lines.size(); index++) {
-                if (lines.get(index).contains(TODO)) {
-                    toReturn.add(new StubFinding("pmd", TODO_RULE, Finding.Severity.WARNING, StubFinding.lines(startLine + index, startLine + index), TODO_RANK));
-                }
-            }
-            return toReturn;
+            return findings;
         }
         @Override
         public CodeBlockInfo block() {

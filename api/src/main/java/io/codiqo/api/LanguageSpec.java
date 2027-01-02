@@ -11,8 +11,10 @@ import java.util.Optional;
 import com.google.common.collect.Multimap;
 
 import io.codiqo.api.code.CodeBlockInfo;
+import io.codiqo.api.code.Finding;
 import io.codiqo.api.code.ParsedSources;
 import io.codiqo.api.code.PreviousRevision;
+import io.codiqo.api.coverage.LanguageCoverage;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.api.diff.CommitAnalysis;
 import io.codiqo.api.review.CodeNavigation;
@@ -49,7 +51,17 @@ public interface LanguageSpec extends Closeable {
      * the callers found later are added to that one.
      */
     AffectedSymbolInfo symbol(CodeBlockInfo block);
-    void captureCoverage(IndexingSummary summary, CommitAnalysis analysis) throws IOException;
-    void captureViolations(IndexingSummary summary, CommitAnalysis analysis) throws IOException;
+    /**
+     * What the language's coverage tool measured in the build, by file and line, with no file when nothing was measured.
+     * The analysis gives the lines to the units.
+     *
+     * @param changed the commit's files, which the language may name when it warns of coverage it cannot give
+     */
+    LanguageCoverage coverage(IndexingSummary summary, Collection<File> changed) throws IOException;
+    /**
+     * What the language's static-analysis tools found in the project's files, each file's findings in the order the
+     * submission lists them. The analysis gives each to the units that hold it ({@link Finding#getLastAttributedLine}).
+     */
+    Multimap<File, Finding> findings(IndexingSummary summary) throws IOException;
     void captureIncomingCalls(IndexingSummary summary, CommitAnalysis analysis) throws IOException;
 }

@@ -23,6 +23,13 @@ public interface Finding {
      * reports lines only (SpotBugs reads bytecode, which keeps line numbers alone).
      */
     SourceLocation getLocation();
+    /**
+     * The last line a unit has to hold, with the finding's first line, for the finding to be the unit's. It is the
+     * finding's last line, unless its tool reports ranges that reach past the unit the finding is about.
+     */
+    default int getLastAttributedLine() {
+        return getLocation().getEndLine();
+    }
     /** the finding's place among its own tool's findings, most severe first: the hotspot report lists them in this order */
     int getRank();
     /**
