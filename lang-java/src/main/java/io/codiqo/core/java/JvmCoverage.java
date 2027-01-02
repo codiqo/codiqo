@@ -11,11 +11,11 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -55,23 +55,20 @@ import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.JvmProjectSpec;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
-import io.codiqo.api.code.CodeBlockInfo;
-import io.codiqo.api.code.SourceLocation;
 import io.codiqo.api.coverage.CoverageExclusionReason;
 import io.codiqo.api.coverage.ExcludedCoverageClass;
+import io.codiqo.api.coverage.FileCoverage;
+import io.codiqo.api.coverage.LanguageCoverage;
 import io.codiqo.api.coverage.LineCoverage;
-import io.codiqo.api.diff.CommitAnalysis;
-import io.codiqo.api.diff.FileAnalysis;
 import io.codiqo.api.logging.Log;
 import io.codiqo.lang.config.FileKinds;
-import io.codiqo.lang.spec.JavaCodeBlockInfo;
 import lombok.RequiredArgsConstructor;
 import lombok.Value;
 
 /**
  * The JaCoCo coverage of an analysed build: loads the execution data its modules left, refuses data older than the
  * sources it describes, resolves every module's classes against it, a module exercised only by another module's tests
- * included, drops the names no copy can be trusted for, and gives the rest to the units and files of the analysis.
+ * included, and drops the names no copy can be trusted for.
  */
 @RequiredArgsConstructor
 public class JvmCoverage {
@@ -95,7 +92,8 @@ public class JvmCoverage {
     private final Log log;
     private final RunArgs args;
 
-    public void capture(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
+    /** @param changed the commit's files, named in the log when their coverage cannot be trusted */
+    public LanguageCoverage read(IndexingSummary summary, Collection<File> changed) throws IOException {
         StopWatch stopWatch = StopWatch.createStarted();
 
         ExecFileLoader loader = new ExecFileLoader();
@@ -107,7 +105,7 @@ public class JvmCoverage {
         }
 
         if (CollectionUtils.isEmpty(coveredProjects)) {
-            return;
+            return new LanguageCoverage(Map.of(), List.of());
         }
 
         Map<File, ISourceFileCoverage> coverages = Maps.newLinkedHashMap();
@@ -115,7 +113,7 @@ public class JvmCoverage {
         CoverageTotals totals = analyzeModules(coveredProjects, loader.getExecutionDataStore(), coverages, collisions);
 
         if (CollectionUtils.isNotEmpty(collisions)) {
-            reportCollisions(collisions, coverages, summary, analysis);
+            dropCollisions(collisions, coverages, summary, changed);
         }
 
         log.info("coverage: %d/%d lines covered across %d modules (%d packages, %d classes analyzed)",
@@ -125,11 +123,19 @@ public class JvmCoverage {
                 totals.getPackages(),
                 totals.getClasses());
 
-        attributeBlockCoverage(summary, coverages);
-        attributeFileCoverage(analysis, coverages);
+        Map<File, FileCoverage> files = Maps.newLinkedHashMap();
+        coverages.forEach((file, source) -> {
+            if (FilenameUtils.isExtension(file.getName(), FileKinds.JAVA.getExtensions())) {
+                files.put(file, new JacocoFileCoverage(source));
+            }
+        });
 
         stopWatch.stop();
         log.info("jacoco coverage analysis completed in %s", stopWatch);
+
+        return new LanguageCoverage(files, collisions.stream()
+                .map(cls -> new ExcludedCoverageClass(JavaBinaryFormat.getBinaryName(cls.getName()), CoverageExclusionReason.DUPLICATE_FULLY_QUALIFIED_NAME))
+                .toList());
     }
     /**
      * Loads the exec file each module produced for itself, and refuses to go on when a module whose tests demonstrably
@@ -312,89 +318,30 @@ public class JvmCoverage {
      * fails the analysis — a classpath collision cannot be fixed by rebuilding, and time-machined historical commits
      * predate any maven-enforcer duplicate-class ban.
      */
-    private void reportCollisions(
+    private void dropCollisions(
             List<IClassCoverage> collisions,
             Map<File, ISourceFileCoverage> coverages,
             IndexingSummary summary,
-            CommitAnalysis analysis) {
-        collisions.forEach(cls -> analysis.excludedCoverageClasses().add(
-                new ExcludedCoverageClass(JavaBinaryFormat.getBinaryName(cls.getName()), CoverageExclusionReason.DUPLICATE_FULLY_QUALIFIED_NAME)));
-
+            Collection<File> changed) {
         Set<CoverageSourceFile> collided = collisions.stream()
                 .map(CoverageSourceFile::of)
                 .flatMap(Optional::stream)
                 .collect(Collectors.toSet());
         coverages.values().removeIf(source -> collided.contains(CoverageSourceFile.of(source)));
 
-        Map<String, File> analyzedBySourcePath = ModuleFiles.bySourcePath(analysis.locations(), summary.getModules().getProjects());
-        List<File> changed = Lists.newArrayList();
+        Map<String, File> analyzedBySourcePath = ModuleFiles.bySourcePath(changed, summary.getModules().getProjects());
+        List<File> dropped = Lists.newArrayList();
         for (CoverageSourceFile source : collided) {
-            Optional.ofNullable(analyzedBySourcePath.get(source.unixPath())).ifPresent(changed::add);
+            Optional.ofNullable(analyzedBySourcePath.get(source.unixPath())).ifPresent(dropped::add);
         }
 
-        if (CollectionUtils.isNotEmpty(changed)) {
-            log.warn("%d of the commit's changed files have a duplicate fully-qualified name on the classpath — coverage is unavailable for them and excluded (no copy is trusted)", changed.size());
-            changed.forEach(file -> log.warn("  - %s", file));
+        if (CollectionUtils.isNotEmpty(dropped)) {
+            log.warn("%d of the commit's changed files have a duplicate fully-qualified name on the classpath — coverage is unavailable for them and excluded (no copy is trusted)", dropped.size());
+            dropped.forEach(file -> log.warn("  - %s", file));
         }
 
         log.warn("%d classes excluded from coverage — their fully-qualified name resolves to more than one class on the classpath (duplicate FQN) or was transformed at load time, so JaCoCo cannot attribute execution data to a single copy", collisions.size());
         collisions.forEach(cls -> log.warn("  - %s", cls.getName()));
-    }
-    /**
-     * Captures coverage for ALL code blocks in the project, not just the commit-affected ones, so quality gates and
-     * reporting can speak for the whole project.
-     */
-    private void attributeBlockCoverage(IndexingSummary summary, Map<File, ISourceFileCoverage> coverages) {
-        int blocksWithCoverage = 0;
-        int blocksProcessed = 0;
-
-        for (Entry<File, Collection<CodeBlockInfo>> entry : summary.getBlocks().asMap().entrySet()) {
-            if (FilenameUtils.isExtension(entry.getKey().getName(), FileKinds.JAVA.getExtensions())) {
-                ISourceFileCoverage source = coverages.get(entry.getKey());
-                if (Objects.nonNull(source)) {
-                    for (CodeBlockInfo block : entry.getValue()) {
-                        if (block instanceof JavaCodeBlockInfo javaBlock) {
-                            blocksProcessed++;
-                            if (attributeLines(javaBlock, source)) {
-                                blocksWithCoverage++;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        log.info("full project coverage: %d/%d code blocks have coverage data", blocksWithCoverage, blocksProcessed);
-    }
-    private void attributeFileCoverage(CommitAnalysis analysis, Map<File, ISourceFileCoverage> coverages) {
-        int matched = 0;
-        int unmatched = 0;
-        int linesWithCoverage = 0;
-
-        for (FileAnalysis fileAnalysis : analysis) {
-            if (fileAnalysis.isExtension(FileKinds.JAVA)) {
-                ISourceFileCoverage source = coverages.get(fileAnalysis.getFile());
-                if (Objects.nonNull(source)) {
-                    matched++;
-
-                    int firstLine = source.getFirstLine();
-                    int lastLine = source.getLastLine();
-                    if (firstLine > 0) {
-                        for (int lineNumber = firstLine; lineNumber <= lastLine; lineNumber++) {
-                            ILine line = source.getLine(lineNumber);
-                            fileAnalysis.lineCoverage(lineNumber, lineCoverage(line));
-                            if (isCovered(line)) {
-                                linesWithCoverage++;
-                            }
-                        }
-                    }
-                } else {
-                    unmatched++;
-                }
-            }
-        }
-
-        log.info("coverage analysis: %d files affected matched, %d unmatched, %d lines with coverage", matched, unmatched, linesWithCoverage);
     }
     @VisibleForTesting
     public static boolean expectsCoverage(ProjectSpec project) throws IOException {
@@ -509,26 +456,6 @@ public class JvmCoverage {
         JacocoExecFiles.load(toRead, file);
         return new LoadedExec(file, executionDataClassNames(toRead));
     }
-    private static boolean attributeLines(JavaCodeBlockInfo javaBlock, ISourceFileCoverage source) {
-        SourceLocation location = javaBlock.getLocation();
-
-        boolean toReturn = false;
-        for (int lineNumber = location.getStartLine(); lineNumber <= location.getEndLine(); lineNumber++) {
-            ILine line = source.getLine(lineNumber);
-            javaBlock.lineCoverage(lineNumber, lineCoverage(line));
-            if (isCovered(line)) {
-                toReturn = true;
-            }
-        }
-        return toReturn;
-    }
-    /**
-     * {@link ICounter#PARTLY_COVERED} is {@code NOT_COVERED | FULLY_COVERED}, so the FULLY_COVERED bit is set for both
-     * the fully and the partly covered statuses — one bit test is the whole predicate.
-     */
-    private static boolean isCovered(ILine line) {
-        return (line.getStatus() & ICounter.FULLY_COVERED) != 0;
-    }
     /** a JaCoCo line as the analysis's own line coverage, any status JaCoCo does not name read as an empty line */
     private static LineCoverage lineCoverage(ILine line) {
         LineCoverage.Status status = switch (line.getStatus()) {
@@ -547,6 +474,22 @@ public class JvmCoverage {
         return loader.getExecutionDataStore().getContents().stream()
                 .map(ExecutionData::getName)
                 .collect(Collectors.toSet());
+    }
+
+    /** JaCoCo's report on one source file, its lines converted as they are asked for */
+    @RequiredArgsConstructor
+    private static final class JacocoFileCoverage implements FileCoverage {
+        private final ISourceFileCoverage source;
+
+        /** from the first line with code to the last, none when the classes were compiled without line numbers */
+        @Override
+        public IntStream lines() {
+            return source.getFirstLine() > 0 ? IntStream.rangeClosed(source.getFirstLine(), source.getLastLine()) : IntStream.empty();
+        }
+        @Override
+        public Optional<LineCoverage> line(int number) {
+            return Optional.of(lineCoverage(source.getLine(number)));
+        }
     }
 
     @VisibleForTesting

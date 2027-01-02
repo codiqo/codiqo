@@ -3,10 +3,6 @@ package io.codiqo.core.java;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -36,10 +32,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
-import com.google.common.collect.Multimap;
 
 import io.codiqo.api.IndexingSummary;
 import io.codiqo.api.JvmProjectSpec;
@@ -47,15 +41,12 @@ import io.codiqo.api.ModuleSet;
 import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.SourceDates;
-import io.codiqo.api.code.CodeBlockInfo;
 import io.codiqo.api.coverage.CoverageExclusionReason;
 import io.codiqo.api.coverage.ExcludedCoverageClass;
+import io.codiqo.api.coverage.FileCoverage;
+import io.codiqo.api.coverage.LanguageCoverage;
 import io.codiqo.api.coverage.LineCoverage;
-import io.codiqo.api.diff.CommitAnalysis;
-import io.codiqo.api.diff.FileAnalysis;
 import io.codiqo.api.logging.Log;
-import io.codiqo.lang.config.FileKinds;
-import io.codiqo.lang.spec.JavaCodeBlockInfo;
 
 /** The whole capture over modules compiled here, whose execution data JaCoCo's own instrumentation recorded. */
 class JvmCoverageTest {
@@ -71,9 +62,7 @@ class JvmCoverageTest {
     private final RunArgs args = new RunArgs();
     private final SourceDates dates = new SourceDates();
     private final List<ProjectSpec> modules = Lists.newArrayList();
-    private final List<FileAnalysis> changed = Lists.newArrayList();
     private final Map<File, Map<Integer, LineCoverage.Status>> lines = Maps.newHashMap();
-    private final Multimap<File, CodeBlockInfo> blocks = ArrayListMultimap.create();
     private final List<ExcludedCoverageClass> excluded = Lists.newArrayList();
 
     @BeforeEach
@@ -83,20 +72,22 @@ class JvmCoverageTest {
         args.setGit(git);
     }
     @Test
-    void aModulesOwnTestsCoverItsFilesAndUnits() throws Exception {
+    void aModulesOwnTestsCoverItsFiles() throws Exception {
         File source = module("app", "Sample", BEFORE, Optional.of(exec("app", "Sample")));
-        JavaCodeBlockInfo unit = mock(JavaCodeBlockInfo.class, RETURNS_DEEP_STUBS);
-        when(unit.getLocation().getStartLine()).thenReturn(RUN_LINE);
-        when(unit.getLocation().getEndLine()).thenReturn(RUN_LINE);
-        Map<Integer, LineCoverage.Status> unitLines = Maps.newHashMap();
-        doAnswer(call -> unitLines.put(call.getArgument(0), call.<LineCoverage> getArgument(1).getStatus())).when(unit).lineCoverage(anyInt(), any());
-        blocks.put(source, unit);
 
         capture();
 
         assertEquals(LineCoverage.Status.COVERED, lines.get(source).get(RUN_LINE));
         assertEquals(LineCoverage.Status.MISSED, lines.get(source).get(IDLE_LINE));
-        assertEquals(Map.of(RUN_LINE, LineCoverage.Status.COVERED), unitLines);
+    }
+    /** a unit can end below the last line with code, as an abstract method does, and its lines still count as read */
+    @Test
+    void aLinePastTheLastOneWithCodeIsEmptyRatherThanUnknown() throws Exception {
+        File source = module("app", "Sample", BEFORE, Optional.of(exec("app", "Sample")));
+
+        FileCoverage covered = new JvmCoverage(mock(Log.class), args).read(summary(), List.of()).getFiles().get(source);
+
+        assertEquals(Optional.of(new LineCoverage(LineCoverage.Status.EMPTY, 0, 0, 0)), covered.line(covered.lines().max().orElseThrow() + 1));
     }
     @Test
     void coverageOlderThanItsModulesSourcesFailsTheRun() throws Exception {
@@ -168,13 +159,13 @@ class JvmCoverageTest {
         assertTrue(err.getMessage().contains("module(s) with tests: app"), err.getMessage());
     }
     private void capture() throws IOException {
-        CommitAnalysis analysis = mock(CommitAnalysis.class);
-        when(analysis.iterator()).thenAnswer(_ -> changed.iterator());
-        when(analysis.locations()).thenReturn(lines.keySet());
-        when(analysis.excludedCoverageClasses()).thenReturn(excluded);
+        LanguageCoverage coverage = new JvmCoverage(mock(Log.class), args).read(summary(), lines.keySet());
 
-        IndexingSummary summary = IndexingSummary.builder().modules(ModuleSet.of(modules.toArray(ProjectSpec[]::new))).blocks(blocks).sourceDates(dates).build();
-        new JvmCoverage(mock(Log.class), args).capture(summary, analysis);
+        coverage.getFiles().forEach((file, covered) -> covered.lines().forEach(number -> lines.get(file).put(number, covered.line(number).orElseThrow().getStatus())));
+        excluded.addAll(coverage.getExcludedClasses());
+    }
+    private IndexingSummary summary() {
+        return IndexingSummary.builder().modules(ModuleSet.of(modules.toArray(ProjectSpec[]::new))).sourceDates(dates).build();
     }
     /** a module of one compiled class, whose source the commit changed */
     private File module(String name, String className, Date sourceDate, Optional<File> coverage) throws IOException {
@@ -187,13 +178,7 @@ class JvmCoverageTest {
         modules.add(module);
         dates.add(module, false, sourceDate);
 
-        Map<Integer, LineCoverage.Status> fileLines = Maps.newHashMap();
-        lines.put(toReturn, fileLines);
-        FileAnalysis file = mock(FileAnalysis.class);
-        when(file.getFile()).thenReturn(toReturn);
-        when(file.isExtension(FileKinds.JAVA)).thenReturn(true);
-        doAnswer(call -> fileLines.put(call.getArgument(0), call.<LineCoverage> getArgument(1).getStatus())).when(file).lineCoverage(anyInt(), any());
-        changed.add(file);
+        lines.put(toReturn, Maps.newHashMap());
         return toReturn;
     }
     private Path compile(String module, String className, String extra) throws IOException {

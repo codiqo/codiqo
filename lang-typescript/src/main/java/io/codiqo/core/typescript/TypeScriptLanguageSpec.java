@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
@@ -40,10 +41,13 @@ import io.codiqo.api.ProjectSpec;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.Caller;
 import io.codiqo.api.code.CodeBlockInfo;
+import io.codiqo.api.code.Finding;
 import io.codiqo.api.code.Finding.Severity;
 import io.codiqo.api.code.ParsedSources;
 import io.codiqo.api.code.PreviousRevision;
 import io.codiqo.api.code.SourceLocation;
+import io.codiqo.api.coverage.FileCoverage;
+import io.codiqo.api.coverage.LanguageCoverage;
 import io.codiqo.api.coverage.LineCoverage;
 import io.codiqo.api.diff.AffectedSymbolInfo;
 import io.codiqo.api.diff.CommitAnalysis;
@@ -204,36 +208,22 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
         return new UnitSymbol((SourceUnit) block);
     }
     @Override
-    public void captureCoverage(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
+    public LanguageCoverage coverage(IndexingSummary summary, Collection<File> changed) throws IOException {
         Path root = summary.getProjectRoot().toPath();
-        Map<File, IntObjectMap<LineCoverage>> byFile = Maps.newHashMap();
+        Map<File, FileCoverage> files = Maps.newLinkedHashMap();
         for (ProjectSpec project : summary.getModules().getProjects()) {
             if (project.coverage().isPresent()) {
                 for (Map.Entry<String, IntObjectMap<LineCoverage>> covered : IstanbulCoverage.read(project.coverage().get()).entrySet()) {
-                    inWorkTree(root, covered.getKey()).ifPresent(file -> byFile.put(file, covered.getValue()));
+                    inWorkTree(root, covered.getKey()).ifPresent(file -> files.put(file, new IstanbulFileCoverage(covered.getValue())));
                 }
             }
         }
-        log.info("coverage: read for %d files", byFile.size());
-
-        byFile.forEach((file, lines) -> {
-            for (CodeBlockInfo block : summary.getBlocks().get(file)) {
-                SourceLocation location = block.getLocation();
-                lines.forEachKeyValue((line, coverage) -> {
-                    if (location.getStartLine() <= line && line <= location.getEndLine()) {
-                        ((SourceUnit) block).getLineCoverage().put(line, coverage);
-                    }
-                });
-            }
-        });
-        for (FileAnalysis file : analysis) {
-            Optional.ofNullable(byFile.get(file.getFile())).ifPresent(lines -> lines.forEachKeyValue(file::lineCoverage));
-        }
+        return new LanguageCoverage(files, List.of());
     }
     @Override
-    public void captureViolations(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
+    public Multimap<File, Finding> findings(IndexingSummary summary) throws IOException {
         Path root = summary.getProjectRoot().toPath();
-        int attached = 0;
+        Multimap<File, Finding> toReturn = ArrayListMultimap.create();
         for (ProjectSpec project : summary.getModules().getProjects()) {
             if (project instanceof PackageProjectSpec module && module.lintReport().isPresent()) {
                 for (JsonNode file : JsonMapper.shared().readTree(module.lintReport().get())) {
@@ -241,13 +231,13 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
                     for (JsonNode message : file.get("messages")) {
                         /** a message without a rule is ESLint failing on the file, not a finding in it */
                         if (BooleanUtils.and(new boolean[] { linted.isPresent(), message.path("ruleId").isString() })) {
-                            attached += attach(summary.getBlocks().get(linted.get()), finding(message));
+                            toReturn.put(linted.get(), finding(message));
                         }
                     }
                 }
             }
         }
-        log.info("eslint: %d findings on units", attached);
+        return toReturn;
     }
     @Override
     public void captureIncomingCalls(IndexingSummary summary, CommitAnalysis analysis) throws IOException {
@@ -327,17 +317,6 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
         }
         return Optional.empty();
     }
-    private static int attach(Collection<CodeBlockInfo> blocks, EslintFinding finding) {
-        int toReturn = 0;
-        for (CodeBlockInfo block : blocks) {
-            int line = finding.getLocation().getStartLine();
-            if (block.getLocation().getStartLine() <= line && line <= block.getLocation().getEndLine()) {
-                block.getFindings().add(finding);
-                toReturn++;
-            }
-        }
-        return toReturn;
-    }
     private static EslintFinding finding(JsonNode message) {
         int line = message.get("line").asInt();
         int column = message.path("column").asInt(SourceLocation.NO_COLUMN);
@@ -369,5 +348,22 @@ public class TypeScriptLanguageSpec implements LanguageSpec {
     /** decoded as Node decodes it, malformed bytes replaced rather than refused */
     private static String text(File file) throws IOException {
         return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    }
+
+    /** the lines of Istanbul's report on one file, which says nothing of the others */
+    private static final class IstanbulFileCoverage implements FileCoverage {
+        private final IntObjectMap<LineCoverage> reported;
+
+        private IstanbulFileCoverage(IntObjectMap<LineCoverage> reported) {
+            this.reported = reported;
+        }
+        @Override
+        public IntStream lines() {
+            return IntStream.of(reported.keySet().toArray());
+        }
+        @Override
+        public Optional<LineCoverage> line(int number) {
+            return Optional.ofNullable(reported.get(number));
+        }
     }
 }

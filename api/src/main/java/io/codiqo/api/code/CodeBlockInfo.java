@@ -25,6 +25,7 @@ public interface CodeBlockInfo {
     CodeBlockMetrics metrics();
     CodeBlockCoverage coverage();
     IntObjectMap<LineCoverage> getLineCoverage();
-    /** the findings of the language's static-analysis tools on the unit, in the order the submission lists them */
+    void lineCoverage(int lineNumber, LineCoverage line);
+    /** the findings of the language's static-analysis tools on the unit, in the order the submission lists them; the analysis adds to it */
     List<Finding> getFindings();
 }

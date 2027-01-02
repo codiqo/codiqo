@@ -29,6 +29,11 @@ public class EslintFinding implements Finding {
     public SourceLocation getLocation() {
         return location;
     }
+    /** the first line alone: a rule such as max-lines reports a range that runs on to the end of the file, past the unit it starts in */
+    @Override
+    public int getLastAttributedLine() {
+        return location.getStartLine();
+    }
     @Override
     public String getTool() {
         return DiagnosticModel.ToolEnum.ESLINT.getValue();
