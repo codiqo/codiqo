@@ -58,16 +58,14 @@ import okhttp3.HttpUrl;
  * the LLM, and every coefficient of the scoring model. One instance is assembled per commit — by the Maven mojo,
  * the Gradle plugin or the backend's replay builder — and threaded through the whole pipeline.
  *
- * <p><b>Four kinds of field live here and they behave very differently:</b>
+ * <p><b>Three kinds of field live here and they behave very differently:</b>
  * <ul>
  * <li><i>Engine behaviour</i> — timeouts, tool toggles, paths, JDT / PMD / SpotBugs configuration. Read directly
  * by the code that does the work.</li>
- * <li><i>Server-enforced scoring</i> — the effort and volume maths in {@code VolumeScoreCalculator} and
- * {@code FinalScoreCalculator}. The LLM cannot influence these; changing one moves the score deterministically.</li>
- * <li><i>Prompt-only advisory</i> — the penalty tables, thresholds and formulas the retired scoring prompt asked its
- * model to follow. No scoring reads them now; they still travel in the submitted scoring config, which old analyses
- * record. Each is marked <i>prompt-only</i> below.</li>
- * <li><i>Report presentation</i> — thresholds that only pick a band or badge in the HTML report.</li>
+ * <li><i>Scoring</i> — the effort and volume maths in {@code VolumeScoreCalculator} and {@code FinalScoreCalculator} and
+ * the penalties, bonuses and thresholds {@code QualityRules} applies to the local review's assessment. The server
+ * computes with them, so changing one moves the score deterministically.</li>
+ * <li><i>Presentation</i> — the few thresholds that only pick a label or a badge.</li>
  * </ul>
  *
  * <p><b>Persistence and replay.</b> The fields the submission's scoring config has a property for are mirrored onto it
@@ -624,14 +622,6 @@ public class RunArgs {
     private Integer llmMaxTokens = 32 * 1024;
 
     /**
-     * Carried in the scoring configuration, but no LLM call reads it: JsonCompletionClient makes one attempt and fails on
-     * an answer that is cut off or cannot be read, and the OpenAI client retries connection failures, 429 and 5xx itself.
-     * Validated {@code >= 1} and clamped in {@link #validate()}.
-     */
-    @Nullable
-    private Short llmMaxRetries = 3;
-
-    /**
      * The model's context window, sent through Ollama's {@code options.num_ctx} (where it actually takes effect).
      * A non-positive value falls back to {@link #DEFAULT_NUM_CTX}.
      */
@@ -865,7 +855,7 @@ public class RunArgs {
 
     private transient Duration reviewRelayConnectTimeout = Duration.ofSeconds(30);
 
-    /** Directory for the submission dump, the HTML report and the result YAML. Unset writes them to temp files, whose paths are logged. */
+    /** Directory for the submission dump and the result YAML. Unset writes them to temp files, whose paths are logged. */
     @Nullable
     @Setting
     private transient File outputDirectory;
@@ -1057,9 +1047,7 @@ public class RunArgs {
     private double deleteRewardMaxQuantileUnits = 10.0;
 
     /**
-     * Floor on the quality multiplier. This clamp and its {@link #qualityMultiplierMax} counterpart are the only
-     * hard guards on the model's quality arithmetic: every per-issue penalty and bonus below it is advisory, so a
-     * model that mis-adds its own table is bounded here and nowhere else.
+     * Floor on the quality multiplier, whatever the penalties add up to. See {@link #qualityMultiplierMax}.
      */
     private double qualityMultiplierMin = 0.5;
 
@@ -1070,16 +1058,12 @@ public class RunArgs {
      */
     private double qualityMultiplierMax = 1.2;
 
-    /**
-     * Cap on the total static-analysis penalty. Enforced server-side on the pre-computed impact <i>and</i>
-     * interpolated into the prompt, so the model's reference table states the same bound that is actually applied.
-     */
+    /** Cap on the total static-analysis penalty. */
     private double staticAnalysisPenaltyCap = 0.2;
 
     /**
-     * Penalty per distinct error-severity rule <b>introduced</b> by the commit. Server-computed and handed to the
-     * model as the mandatory {@code RECOMMENDED IMPACT}, so it moves the score deterministically. Error rules
-     * introduced only in test code are weighted down by {@link #testCodePenaltyWeight}.
+     * Penalty per distinct error-severity rule <b>introduced</b> by the commit. Error rules introduced only in test
+     * code are weighted down by {@link #testCodePenaltyWeight}.
      */
     private double staticAnalysisIntroducedPenalty = -0.05;
 
@@ -1096,10 +1080,10 @@ public class RunArgs {
      */
     private double staticAnalysisCleanBonus = 0.05;
 
-    /** Prompt-only cap on the total architecture/SOLID penalty. Stated to the model in its penalty table; unlike {@link #staticAnalysisPenaltyCap} nothing re-checks the sum afterwards. */
+    /** Cap on the total penalty for SOLID violations and architecture issues. See {@link #architectureSolidPenalty}. */
     private double architecturePenaltyCap = 0.15;
 
-    /** Prompt-only cap on the total quality-gate penalty. Also surfaced in the HTML report so a reader sees the bound the model was given. */
+    /** Cap on the total penalty for failed quality gates. See {@link #qualityGateFailurePenalty}. */
     private double qualityGatePenaltyCap = 0.1;
 
     /**
@@ -1152,27 +1136,9 @@ public class RunArgs {
      */
     private double statsQuantile = 0.95;
 
-    /** Line-coverage percentage below which a changed symbol is listed to the model as an uncovered path. Purely selects what the prompt highlights; it carries no penalty of its own. */
-    private double coverageLowThreshold = 50.0;
-
-    /** Line-coverage percentage below which a changed symbol is labelled {@code CRITICAL} risk in the request payload. */
-    private double coverageCriticalThreshold = 10.0;
-
-    /** Line-coverage percentage below which a changed symbol is labelled {@code HIGH} risk; at or above it the symbol is {@code MEDIUM}. See {@link #coverageCriticalThreshold}. */
-    private double coverageHighThreshold = 30.0;
-
     /**
-     * Cyclomatic complexity above which a changed method is counted as high-complexity in the request's complexity
-     * summary, split by new versus modified. Also sent to the model as the threshold those counts were derived
-     * from, so it can read them without guessing the cut-off.
-     */
-    private int highComplexityThreshold = 10;
-
-    /**
-     * Bonus when effective introduced clones fall at or below {@link #cpdCleanThreshold}. Server-computed and
-     * handed to the model as its mandatory CPD impact, so this and the penalties below move the score
-     * deterministically despite also appearing in the prompt's reference table. Withheld when {@link #ignoreCpd}
-     * suppressed the measurement.
+     * Bonus when effective introduced clones fall at or below {@link #cpdCleanThreshold}. Withheld when
+     * {@link #ignoreCpd} suppressed the measurement.
      */
     private double cpdCleanBonus = 0.05;
 
@@ -1310,44 +1276,17 @@ public class RunArgs {
      */
     private int movedRunMaxGap = 2;
 
-    /** Report presentation: final-score floor for the "huge" band in the HTML report. Cosmetic banding only — no scoring path reads it. */
+    /** Final score from which a commit is classified as huge. The classification is a label shown with the score and changes no score. */
     private int scoreThresholdHuge = 150;
 
-    /** Report presentation: final-score floor for the "large" band. See {@link #scoreThresholdHuge}. */
+    /** Final score from which a commit is classified as large. See {@link #scoreThresholdHuge}. */
     private int scoreThresholdLarge = 90;
 
-    /** Report presentation: final-score floor for the "medium" band. See {@link #scoreThresholdHuge}. */
+    /** Final score from which a commit is classified as medium. See {@link #scoreThresholdHuge}. */
     private int scoreThresholdMedium = 50;
 
-    /** Report presentation: final-score floor for the "small" band; below it the commit renders as trivial. See {@link #scoreThresholdHuge}. */
+    /** Final score from which a commit is classified as small; below it the commit is trivial. See {@link #scoreThresholdHuge}. */
     private int scoreThresholdSmall = 20;
-
-    /** Report presentation: quality-dimension score at which the report renders the dimension as critical. Independent of the per-dimension gate thresholds the model is given. */
-    private int dimensionScoreCritical = 8;
-
-    /** Report presentation: quality-dimension score rendered as major. See {@link #dimensionScoreCritical}. */
-    private int dimensionScoreMajor = 6;
-
-    /** Report presentation: quality-dimension score rendered as moderate. See {@link #dimensionScoreCritical}. */
-    private int dimensionScoreModerate = 4;
-
-    /**
-     * Report presentation: caller count above which the report falls back to {@code HIGH} blast-radius risk when
-     * the model returned no blast-radius analysis at all. A fallback for a missing answer, not a second opinion on
-     * one that arrived.
-     */
-    private int callerThresholdHigh = 10;
-
-    /** Report presentation: caller count above which the same fallback yields {@code MODERATE}. See {@link #callerThresholdHigh}. */
-    private int callerThresholdModerate = 5;
-
-    private int maxClonesToShow = 10;
-
-    /** Carried through the config plumbing and exposed as an override, but currently read by no consumer — no prompt, score or report path uses it. */
-    private int maxSourceLines = 30;
-
-    /** Carried through the config plumbing and exposed as an override, but currently read by no consumer. See {@link #maxSourceLines}. */
-    private int truncateSourceLines = 25;
 
     /**
      * Factor in the architecture bonus, {@code impactScore × baseEffort × factor × qualityFactor}, added after the
@@ -1357,162 +1296,124 @@ public class RunArgs {
      */
     private double architectureBonusFactor = 0.015;
 
-    /** Prompt-only: per-issue impact the model is told to apply to a PMD priority-1 (blocker) finding. Advisory — the applied static-analysis impact is the server's own pre-computed value. */
-    private double pmdPriority1Penalty = -0.05;
-
-    /** Prompt-only: per-issue impact for a PMD priority-2 (critical) finding. See {@link #pmdPriority1Penalty}. */
-    private double pmdPriority2Penalty = -0.03;
-
-    /** Prompt-only: per-issue impact for a PMD priority-3 (important) finding. See {@link #pmdPriority1Penalty}. */
-    private double pmdPriority3Penalty = -0.01;
-
-    /** Prompt-only: per-issue impact for a SpotBugs rank 1-4 (scariest) finding — the rank band that maps to {@code error} severity. See {@link #pmdPriority1Penalty}. */
-    private double spotbugsScariestPenalty = -0.08;
-
-    /** Prompt-only: per-issue impact for a SpotBugs rank 5-9 (scary) finding. See {@link #pmdPriority1Penalty}. */
-    private double spotbugsScaryPenalty = -0.04;
-
-    /** Prompt-only: per-issue impact for a SpotBugs rank 10-14 (troubling) finding. See {@link #pmdPriority1Penalty}. */
-    private double spotbugsTroublingPenalty = -0.02;
-
     /**
-     * Prompt-only: quality-multiplier impact the model is told to award at excellent coverage of changed code. The
-     * band edges are {@link #coverageImpactExcellentMin} and friends; nothing verifies the model applied the row it
-     * was given.
+     * Quality-multiplier bonus for excellent coverage of the changed lines. The bands start at {@link #coverageImpactExcellentMin}
+     * and its siblings.
      */
     private double coverageExcellentBonus = 0.10;
 
-    /** Prompt-only: impact for the good coverage band. See {@link #coverageExcellentBonus}. */
+    /** Bonus in the good coverage band. See {@link #coverageExcellentBonus}. */
     private double coverageGoodBonus = 0.05;
 
-    /** Prompt-only: impact for the low coverage band. See {@link #coverageExcellentBonus}. */
+    /** Penalty in the low coverage band. See {@link #coverageExcellentBonus}. */
     private double coverageLowPenalty = -0.05;
 
-    /** Prompt-only: impact for the poor coverage band. See {@link #coverageExcellentBonus}. */
+    /** Penalty in the poor coverage band. See {@link #coverageExcellentBonus}. */
     private double coveragePoorPenalty = -0.10;
 
-    /** Prompt-only: impact below the poor band. See {@link #coverageExcellentBonus}. */
+    /** Penalty below the poor band. See {@link #coverageExcellentBonus}. */
     private double coverageTerriblePenalty = -0.15;
 
-    /** Prompt-only: per-issue impact for a minor style issue (magic number, deep nesting, over-long symbol), bounded in the prompt by {@link #architecturePenaltyCap}. */
-    private double architectureMinorPenalty = -0.01;
-
-    /** Prompt-only: per-issue impact for a SOLID violation or a leaky abstraction. See {@link #architectureMinorPenalty}. */
+    /** Penalty per SOLID violation or architecture issue the review reports, bounded by {@link #architecturePenaltyCap}. */
     private double architectureSolidPenalty = -0.03;
 
-    /** Prompt-only: per-issue impact for a major architecture issue (god class, circular dependency). See {@link #architectureMinorPenalty}. */
-    private double architectureMajorPenalty = -0.05;
-
-    /** Prompt-only: impact per failed quality gate — a dimension scoring at or above its threshold whose gate criterion is not met. Bounded in the prompt by {@link #qualityGatePenaltyCap}. */
+    /**
+     * Penalty per failed quality gate: a dimension the review scored at or above its threshold without finding its gate met.
+     * Bounded by {@link #qualityGatePenaltyCap}.
+     */
     private double qualityGateFailurePenalty = -0.03;
 
     /**
-     * Prompt-only: architecture-impact dimension score at which its quality gate must be met. Its gate is purely
-     * coverage-based — see {@link #architectureImpactCoverageRequired} — and the prompt says so explicitly, because
-     * the model otherwise failed it on static-analysis findings it was told to ignore.
+     * Architecture-impact score from which its quality gate applies. This gate is decided by coverage alone
+     * ({@link #architectureImpactCoverageRequired}), not by the verdict of the review.
      */
     private int architectureImpactScoreThreshold = 7;
 
-    /** Prompt-only: coverage of changed code that satisfies the architecture-impact gate. See {@link #architectureImpactScoreThreshold}. */
+    /** Coverage of the changed lines, in percent, that meets the architecture-impact gate. See {@link #architectureImpactScoreThreshold}. */
     private int architectureImpactCoverageRequired = 80;
 
     /**
-     * Prompt-only: dimension score at which the concurrency-risk gate (explicit thread-safety tests) must be met.
-     * Set lowest of the ten because concurrency defects are the hardest to reproduce after the fact. Also feeds the
-     * model's risk-score formula through {@link #riskHighDimensionThreshold}.
+     * Concurrency-risk score from which its quality gate (explicit thread-safety tests) must be met. The lowest of the
+     * thresholds, because concurrency defects are the hardest to reproduce after the fact.
      */
     private int concurrencyRiskThreshold = 3;
 
-    /** Prompt-only: dimension score at which the integration-surface gate (contract tests for genuinely new APIs) must be met. See {@link #concurrencyRiskThreshold}. */
+    /** Integration-surface score from which its quality gate (contract tests for genuinely new APIs) must be met. See {@link #concurrencyRiskThreshold}. */
     private int integrationSurfaceThreshold = 7;
 
-    /** Prompt-only: dimension score at which the data-integrity gate (transactional tests) must be met. See {@link #concurrencyRiskThreshold}. */
+    /** Data-integrity score from which its quality gate (transactional tests) must be met. See {@link #concurrencyRiskThreshold}. */
     private int dataIntegrityThreshold = 7;
 
-    /** Prompt-only: dimension score at which the security-sensitivity gate (security review) must be met. Set below the others because unreviewed auth and crypto work is worth flagging early. See {@link #concurrencyRiskThreshold}. */
+    /**
+     * Security-sensitivity score from which its quality gate (security review) must be met. Below most others, because
+     * unreviewed authentication and cryptography work is worth flagging early. See {@link #concurrencyRiskThreshold}.
+     */
     private int securitySensitivityThreshold = 5;
 
-    /** Prompt-only: dimension score at which the scalability gate must be met — and only for newly written bottleneck code, never for a dependency upgrade. See {@link #concurrencyRiskThreshold}. */
+    /** Scalability score from which its quality gate must be met. See {@link #concurrencyRiskThreshold}. */
     private int scalabilityImpactThreshold = 7;
 
-    /** Prompt-only: dimension score at which the observability gate (operational review) must be met. See {@link #concurrencyRiskThreshold}. */
+    /** Observability score from which its quality gate (operational review) must be met. See {@link #concurrencyRiskThreshold}. */
     private int observabilityThreshold = 7;
 
-    /** Prompt-only: dimension score at which the resilience gate (failure-scenario tests) must be met. See {@link #concurrencyRiskThreshold}. */
+    /** Resilience score from which its quality gate (failure-scenario tests) must be met. See {@link #concurrencyRiskThreshold}. */
     private int resilienceThreshold = 7;
 
-    /** Prompt-only: dimension score at which the performance gate must be met — and only for newly written hot-path code. See {@link #concurrencyRiskThreshold}. */
+    /** Performance score from which its quality gate must be met. See {@link #concurrencyRiskThreshold}. */
     private int performanceThreshold = 7;
 
-    /** Report presentation: senior-review score at which the report renders the recommendation as major. */
+    /** Presentation only: senior-review score from which the commit page recommends a senior review. No scoring reads it. */
     private int seniorReviewThreshold = 7;
 
-    /** Report presentation: senior-review score at which the recommendation renders as critical. See {@link #seniorReviewThreshold}. */
+    /** Presentation only: senior-review score from which that recommendation is critical. See {@link #seniorReviewThreshold}. */
     private int seniorReviewCriticalThreshold = 8;
 
-    /** Report presentation: cyclomatic complexity at which a method renders as high complexity. Separate from {@link #highComplexityThreshold}, which decides what the model is told. */
-    private int complexityHighDisplayThreshold = 15;
-
-    /** Report presentation: cyclomatic complexity at which a method renders as moderate. See {@link #complexityHighDisplayThreshold}. */
-    private int complexityModerateDisplayThreshold = 10;
-
-    /** Report presentation: clone similarity at which a duplication finding renders as critical. */
-    private double similarityCriticalThreshold = 0.90;
-
-    /** Report presentation: clone similarity at which a duplication finding renders as major. See {@link #similarityCriticalThreshold}. */
-    private double similarityMajorThreshold = 0.75;
-
     /**
-     * Prompt-only: dimension score counted as "high" by the model's risk formula. The formula is
-     * {@code min(riskScoreMax, maxDimScore × riskBaseMultiplier + modifiers)} and the prompt marks it mandatory —
-     * the model is told to compute rather than judge it — but the result is not recomputed server-side.
+     * Dimension score that counts as high in the risk score, which the server computes as
+     * {@code min(riskScoreMax, highest dimension score × riskBaseMultiplier + the penalties below)}.
      */
     private int riskHighDimensionThreshold = 7;
 
-    /** Prompt-only: multiplier on the highest non-null dimension score, forming the base risk. See {@link #riskHighDimensionThreshold}. */
+    /** Multiplier on the highest dimension score, which forms the base risk. See {@link #riskHighDimensionThreshold}. */
     private int riskBaseMultiplier = 7;
 
-    /** Prompt-only: risk added per high-scoring dimension beyond the first — breadth of exposure, not just its peak. See {@link #riskHighDimensionThreshold}. */
+    /** Risk added per high dimension beyond the first, for the breadth of the exposure. See {@link #riskHighDimensionThreshold}. */
     private int riskHighDimensionPenalty = 5;
 
-    /** Prompt-only: risk added when the changed module is a core library or shared utility, where a defect propagates to consumers. See {@link #riskHighDimensionThreshold}. */
+    /** Risk added when the changed module is a core library or shared utility, where a defect reaches its consumers. See {@link #riskHighDimensionThreshold}. */
     private int riskCoreLibraryPenalty = 10;
 
-    /** Prompt-only: risk added when the commit carries breaking changes. See {@link #riskHighDimensionThreshold}. */
+    /** Risk added when the commit carries breaking changes. See {@link #riskHighDimensionThreshold}. */
     private int riskBreakingChangesPenalty = 10;
 
-    /** Prompt-only: ceiling on the risk score, and the top of the {@code CRITICAL} band. See {@link #riskHighDimensionThreshold}. */
+    /** Ceiling on the risk score. See {@link #riskHighDimensionThreshold}. */
     private int riskScoreMax = 100;
 
-    /** Prompt-only: top of the {@code LOW} risk band. The model derives its risk level from these four cut-offs rather than judging it. */
+    /** Highest risk score of the {@code LOW} level. */
     private int riskLevelLowMax = 25;
 
-    /** Prompt-only: top of the {@code MODERATE} risk band. See {@link #riskLevelLowMax}. */
+    /** Highest risk score of the {@code MODERATE} level. */
     private int riskLevelModerateMax = 50;
 
-    /** Prompt-only: top of the {@code HIGH} risk band. See {@link #riskLevelLowMax}. */
+    /** Highest risk score of the {@code HIGH} level. */
     private int riskLevelHighMax = 75;
 
-    /** Prompt-only: top of the {@code VERY_HIGH} risk band; above it is {@code CRITICAL} up to {@link #riskScoreMax}. See {@link #riskLevelLowMax}. */
+    /** Highest risk score of the {@code VERY_HIGH} level; above it the level is {@code CRITICAL}. */
     private int riskLevelVeryHighMax = 90;
 
-    /**
-     * Prompt-only: floor of the excellent coverage band, and also quoted to the model as the coverage that earns a
-     * full architecture-bonus quality factor. These five minimums are the band edges for
-     * {@link #coverageExcellentBonus} and friends, and are stated in percent of changed-code coverage.
-     */
+    /** Coverage of the changed lines, in percent, from which the excellent band starts. See {@link #coverageExcellentBonus}. */
     private int coverageImpactExcellentMin = 90;
 
-    /** Prompt-only: floor of the good coverage band. See {@link #coverageImpactExcellentMin}. */
+    /** Start of the good coverage band. See {@link #coverageImpactExcellentMin}. */
     private int coverageImpactGoodMin = 80;
 
-    /** Prompt-only: floor of the acceptable band, which carries neither bonus nor penalty. See {@link #coverageImpactExcellentMin}. */
+    /** Start of the acceptable band, which carries neither bonus nor penalty. See {@link #coverageImpactExcellentMin}. */
     private int coverageImpactAcceptableMin = 70;
 
-    /** Prompt-only: floor of the low band. See {@link #coverageImpactExcellentMin}. */
+    /** Start of the low band. See {@link #coverageImpactExcellentMin}. */
     private int coverageImpactLowMin = 60;
 
-    /** Prompt-only: floor of the poor band; below it is the terrible band. See {@link #coverageImpactExcellentMin}. */
+    /** Start of the poor band. See {@link #coverageImpactExcellentMin}. */
     private int coverageImpactPoorMin = 50;
 
     /**
@@ -1551,14 +1452,7 @@ public class RunArgs {
      */
     private double architectureBonusImpactDiscount = 0.5;
 
-    /**
-     * Prompt-only: fan-out above which a block counts as high fan-out when the model judges difficulty. Explicitly
-     * an input to that judgment and not the answer — a wide switch can be mechanical, a short lock-free helper
-     * intricate.
-     */
-    private int fanOutHighThreshold = 10;
-
-    /** Prompt-only: NPath complexity above which a block counts as complex in the same difficulty judgment. See {@link #fanOutHighThreshold}. */
+    /** Presentation only: NPath complexity above which the commit page flags code as complex. No scoring reads it. */
     private int npathComplexThreshold = 16 * 1024;
 
     /**
@@ -1804,7 +1698,6 @@ public class RunArgs {
         this.statsQuantile = Math.max(0.85, requireFinite(this.statsQuantile, "statsQuantile"));
         this.deleteRewardWeight = Math.min(0.20, Math.max(0.0, requireFinite(this.deleteRewardWeight, "deleteRewardWeight")));
         this.deleteRewardMaxQuantileUnits = Math.max(0.0, requireFinite(this.deleteRewardMaxQuantileUnits, "deleteRewardMaxQuantileUnits"));
-        this.llmMaxRetries = (short) Math.max(1, this.llmMaxRetries);
         this.llmConventionFilesMaxChars = Math.max(0, this.llmConventionFilesMaxChars);
         this.buildErrorCaptureLimit = Math.max(MIN_ABBREVIATE_WIDTH, this.buildErrorCaptureLimit);
 

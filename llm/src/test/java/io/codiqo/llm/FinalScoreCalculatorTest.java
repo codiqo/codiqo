@@ -33,7 +33,6 @@ import io.codiqo.llm.VolumeScoreCalculator.CodeBlockEffort;
 import io.codiqo.llm.VolumeScoreCalculator.FileEffort;
 import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
 import io.codiqo.llm.schema.LlmScoringRequest;
-import io.codiqo.llm.schema.LlmScoringRequest.BuildFailureInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.ChangeSummary;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
 import io.codiqo.llm.schema.LlmScoringRequest.Operation;
@@ -1220,10 +1219,7 @@ class FinalScoreCalculatorTest {
         return LlmScoringRequest.builder()
                 .fileChanges(List.of(FileChange.builder().path("Foo.java").diff("dummy").build()))
                 .codeBlockChanges(List.of())
-                .buildFailure(BuildFailureInfo.builder()
-                        .reason("[ERROR] COMPILATION ERROR")
-                        .category("BUILD_FAILURE")
-                        .build())
+                .buildFailed(true)
                 .build();
     }
     @Test

@@ -21,7 +21,6 @@ import com.google.common.collect.Queues;
 import com.google.common.collect.Sets;
 
 import io.codiqo.llm.review.ReviewerAnswerKind;
-import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.llm.schema.RecapAwardsResponse;
 import io.codiqo.llm.schema.SkipRequestResponse;
@@ -29,7 +28,7 @@ import io.codiqo.llm.schema.TagConsolidationResponse;
 
 /**
  * A commons-lang3 tuple is a {@code Map.Entry}, which Jackson writes as {@code {key: value}} instead of a bean, so a
- * tuple anywhere in an LLM request or response type would silently change the JSON shape the model sees or returns.
+ * tuple anywhere in a type a model answers with would silently change the JSON shape.
  * This walks every type reachable from the JSON roots and fails on any tuple.
  */
 class LlmJsonShapeGuardTest {
@@ -38,7 +37,6 @@ class LlmJsonShapeGuardTest {
     @Test
     void noJsonTypeIsATuple() throws Exception {
         List<Class<?>> roots = List.of(
-                LlmScoringRequest.class,
                 LlmScoringResponse.class,
                 TagConsolidationResponse.class,
                 RecapAwardsResponse.class,

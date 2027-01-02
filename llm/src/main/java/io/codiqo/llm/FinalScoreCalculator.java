@@ -109,7 +109,7 @@ public class FinalScoreCalculator {
          * its penalty into a bonus. Without this limit such a commit would score above its base effort.
          */
         double qualityMultiplierMax = args.getQualityMultiplierMax();
-        if (Objects.nonNull(request.getBuildFailure())) {
+        if (request.isBuildFailed()) {
             qualityMultiplierMax = Math.min(qualityMultiplierMax, DEGRADED_QUALITY_MULTIPLIER_MAX);
         }
 

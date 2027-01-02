@@ -1,14 +1,10 @@
 package io.codiqo.llm.client;
 
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 
 import org.apache.commons.collections4.CollectionUtils;
 
-import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.openai.client.OpenAIClient;
 import com.openai.core.http.StreamResponse;
 import com.openai.models.chat.completions.ChatCompletionChunk;
@@ -18,7 +14,6 @@ import com.openai.models.completions.CompletionUsage;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
-import lombok.ToString;
 
 @RequiredArgsConstructor
 public class OpenAIClientWrapper {
@@ -26,7 +21,6 @@ public class OpenAIClientWrapper {
 
     public StreamingResult stream(ChatCompletionCreateParams params, StreamingHandler handler) {
         StreamingResult result = new StreamingResult();
-        Map<Long, AccumulatedToolCall> toolCallMap = Maps.newLinkedHashMap();
 
         try (StreamResponse<ChatCompletionChunk> stream = client.chat().completions().createStreaming(params)) {
             stream.stream().forEach(chunk -> {
@@ -39,17 +33,6 @@ public class OpenAIClientWrapper {
                         result.appendContent(content);
                         handler.onContent(content);
                     });
-
-                    delta.toolCalls().ifPresent(toolCalls -> {
-                        for (ChatCompletionChunk.Choice.Delta.ToolCall tc : toolCalls) {
-                            AccumulatedToolCall accumulated = toolCallMap.computeIfAbsent(tc.indexOrThrow(), idx -> new AccumulatedToolCall((int) (long) idx));
-                            tc.id().ifPresent(accumulated::setId);
-                            tc.function().ifPresent(fn -> {
-                                fn.name().ifPresent(accumulated::setName);
-                                fn.arguments().ifPresent(args -> accumulated.getArguments().append(args));
-                            });
-                        }
-                    });
                 }
 
                 chunk.usage().ifPresent(usage -> {
@@ -61,7 +44,6 @@ public class OpenAIClientWrapper {
             });
         }
 
-        result.setToolCalls(Lists.newArrayList(toolCallMap.values()));
         handler.onComplete(result);
         return result;
     }
@@ -73,17 +55,6 @@ public class OpenAIClientWrapper {
 
     @Getter
     @Setter
-    @ToString
-    @RequiredArgsConstructor
-    public static class AccumulatedToolCall {
-        private final int index;
-        private String id;
-        private String name;
-        private final StringBuilder arguments = new StringBuilder();
-    }
-
-    @Getter
-    @Setter
     public static class StreamingResult {
         private final StringBuilder content = new StringBuilder();
         private String finishReason;
@@ -91,7 +62,6 @@ public class OpenAIClientWrapper {
         private int cachedPromptTokens;
         private int completionTokens;
         private int totalTokens;
-        private List<AccumulatedToolCall> toolCalls = Lists.newArrayList();
 
         private void appendContent(String text) {
             if (Objects.nonNull(text)) {
@@ -100,7 +70,7 @@ public class OpenAIClientWrapper {
         }
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "StreamingResult{content=%d chars, tokens=%d, toolCalls=%d}", content.length(), totalTokens, toolCalls.size());
+            return String.format(Locale.ROOT, "StreamingResult{content=%d chars, tokens=%d}", content.length(), totalTokens);
         }
     }
 }

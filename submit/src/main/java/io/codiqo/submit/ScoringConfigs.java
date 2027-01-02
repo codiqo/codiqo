@@ -51,7 +51,6 @@ public class ScoringConfigs {
         toReturn.setLlmTemperature(args.getLlmTemperature());
         toReturn.setLlmTopP(args.getLlmTopP());
         toReturn.setLlmMaxTokens(args.getLlmMaxTokens());
-        Optional.ofNullable(args.getLlmMaxRetries()).map(Short::intValue).ifPresent(toReturn::setLlmMaxRetries);
         toReturn.setLlmNumCtx(args.getLlmNumCtx());
         toReturn.setLlmSeed(args.getLlmSeed());
         Optional.ofNullable(args.getLlmReadTimeout()).map(Duration::toString).ifPresent(toReturn::setLlmReadTimeout);
@@ -88,11 +87,6 @@ public class ScoringConfigs {
         toReturn.setMoveSimilarityThreshold(args.getMoveSimilarityThreshold());
         toReturn.setMovedLineCoefficient(args.getMovedLineCoefficient());
 
-        toReturn.setCoverageLowThreshold(args.getCoverageLowThreshold());
-        toReturn.setCoverageCriticalThreshold(args.getCoverageCriticalThreshold());
-        toReturn.setCoverageHighThreshold(args.getCoverageHighThreshold());
-        toReturn.setHighComplexityThreshold(args.getHighComplexityThreshold());
-
         toReturn.setCpdCleanBonus(args.getCpdCleanBonus());
         toReturn.setCpdModeratePenalty(args.getCpdModeratePenalty());
         toReturn.setCpdHighPenalty(args.getCpdHighPenalty());
@@ -109,25 +103,7 @@ public class ScoringConfigs {
         toReturn.setScoreThresholdMedium(args.getScoreThresholdMedium());
         toReturn.setScoreThresholdSmall(args.getScoreThresholdSmall());
 
-        toReturn.setDimensionScoreCritical(args.getDimensionScoreCritical());
-        toReturn.setDimensionScoreMajor(args.getDimensionScoreMajor());
-        toReturn.setDimensionScoreModerate(args.getDimensionScoreModerate());
-
-        toReturn.setCallerThresholdHigh(args.getCallerThresholdHigh());
-        toReturn.setCallerThresholdModerate(args.getCallerThresholdModerate());
-
-        toReturn.setMaxClonesToShow(args.getMaxClonesToShow());
-        toReturn.setMaxSourceLines(args.getMaxSourceLines());
-        toReturn.setTruncateSourceLines(args.getTruncateSourceLines());
-
         toReturn.setArchitectureBonusFactor(args.getArchitectureBonusFactor());
-
-        toReturn.setPmdPriority1Penalty(args.getPmdPriority1Penalty());
-        toReturn.setPmdPriority2Penalty(args.getPmdPriority2Penalty());
-        toReturn.setPmdPriority3Penalty(args.getPmdPriority3Penalty());
-        toReturn.setSpotbugsScariestPenalty(args.getSpotbugsScariestPenalty());
-        toReturn.setSpotbugsScaryPenalty(args.getSpotbugsScaryPenalty());
-        toReturn.setSpotbugsTroublingPenalty(args.getSpotbugsTroublingPenalty());
 
         toReturn.setCoverageExcellentBonus(args.getCoverageExcellentBonus());
         toReturn.setCoverageGoodBonus(args.getCoverageGoodBonus());
@@ -135,9 +111,7 @@ public class ScoringConfigs {
         toReturn.setCoveragePoorPenalty(args.getCoveragePoorPenalty());
         toReturn.setCoverageTerriblePenalty(args.getCoverageTerriblePenalty());
 
-        toReturn.setArchitectureMinorPenalty(args.getArchitectureMinorPenalty());
         toReturn.setArchitectureSolidPenalty(args.getArchitectureSolidPenalty());
-        toReturn.setArchitectureMajorPenalty(args.getArchitectureMajorPenalty());
         toReturn.setQualityGateFailurePenalty(args.getQualityGateFailurePenalty());
 
         toReturn.setArchitectureImpactScoreThreshold(args.getArchitectureImpactScoreThreshold());
@@ -152,12 +126,6 @@ public class ScoringConfigs {
         toReturn.setPerformanceThreshold(args.getPerformanceThreshold());
         toReturn.setSeniorReviewThreshold(args.getSeniorReviewThreshold());
         toReturn.setSeniorReviewCriticalThreshold(args.getSeniorReviewCriticalThreshold());
-
-        toReturn.setComplexityHighDisplayThreshold(args.getComplexityHighDisplayThreshold());
-        toReturn.setComplexityModerateDisplayThreshold(args.getComplexityModerateDisplayThreshold());
-
-        toReturn.setSimilarityCriticalThreshold(args.getSimilarityCriticalThreshold());
-        toReturn.setSimilarityMajorThreshold(args.getSimilarityMajorThreshold());
 
         toReturn.setRiskHighDimensionThreshold(args.getRiskHighDimensionThreshold());
         toReturn.setRiskBaseMultiplier(args.getRiskBaseMultiplier());
@@ -176,7 +144,6 @@ public class ScoringConfigs {
         toReturn.setCoverageImpactLowMin(args.getCoverageImpactLowMin());
         toReturn.setCoverageImpactPoorMin(args.getCoverageImpactPoorMin());
 
-        toReturn.setFanOutHighThreshold(args.getFanOutHighThreshold());
         toReturn.setNpathComplexThreshold(args.getNpathComplexThreshold());
 
         return toReturn;

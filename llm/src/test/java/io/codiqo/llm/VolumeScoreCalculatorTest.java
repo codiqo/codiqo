@@ -221,7 +221,7 @@ class VolumeScoreCalculatorTest {
         LlmScoringRequest request = LlmScoringRequest.builder()
                 .changeSummary(ChangeSummary.builder().totalFilesChanged(1).build())
                 .codeBlockChanges(List.of(modifyBlock))
-                .buildFailure(LlmScoringRequest.BuildFailureInfo.builder().reason("COMPILATION ERROR").category("build_failure").build())
+                .buildFailed(true)
                 .methodScalerProd(DriverScaler.EMPTY).methodScalerTest(DriverScaler.EMPTY)
                 .constructorScalerProd(DriverScaler.EMPTY).constructorScalerTest(DriverScaler.EMPTY)
                 .build();
@@ -333,7 +333,7 @@ class VolumeScoreCalculatorTest {
                 .changeSummary(ChangeSummary.builder().totalFilesChanged(2).build())
                 .codeBlockChanges(List.of(newMethodBlock(40, 40, 40, false)))
                 .fileChanges(List.of(parsed, unparsed))
-                .buildFailure(LlmScoringRequest.BuildFailureInfo.builder().reason("COMPILATION ERROR").category("build_failure").build())
+                .buildFailed(true)
                 .methodScalerProd(DriverScaler.EMPTY).methodScalerTest(DriverScaler.EMPTY)
                 .constructorScalerProd(DriverScaler.EMPTY).constructorScalerTest(DriverScaler.EMPTY)
                 .build();
@@ -403,7 +403,7 @@ class VolumeScoreCalculatorTest {
                 .changeSummary(ChangeSummary.builder().totalFilesChanged(filesChanged).build())
                 .codeBlockChanges(List.of())
                 .fileChanges(files)
-                .buildFailure(LlmScoringRequest.BuildFailureInfo.builder().reason("COMPILATION ERROR").category("build_failure").build())
+                .buildFailed(true)
                 .methodScalerProd(DriverScaler.EMPTY).methodScalerTest(DriverScaler.EMPTY)
                 .constructorScalerProd(DriverScaler.EMPTY).constructorScalerTest(DriverScaler.EMPTY)
                 .build();
