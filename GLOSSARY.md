@@ -119,3 +119,8 @@ What a changed file is to the rules that read its lines: which of its lines chan
 free-form (a re-indent or a spacing-only change is then cosmetic), how a call looks on one of its lines, and whether a change to it is scored by its units, by its lines or not
 at all. Every file is of at most one kind, recognised by its whole name before its extension.
 _Avoid_: file type, language (a language is one file kind among others; a build descriptor is another)
+
+**Line price**:
+What one changed line of a file costs: a changed line is one deleted and one added line and costs one, a moved line a
+fraction of one, and a line whose only change is its layout nothing.
+_Avoid_: effective line, line weight

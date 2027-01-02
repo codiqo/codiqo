@@ -28,6 +28,8 @@ import io.codiqo.llm.schema.LlmScoringRequest.CodeBlockChange;
 import io.codiqo.llm.schema.LlmScoringRequest.DiagnosticInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
 import io.codiqo.llm.schema.LlmScoringRequest.Operation;
+import io.codiqo.llm.schema.LlmScoringResponse.DiffClassification;
+import io.codiqo.llm.schema.LlmScoringResponse.FileDiffClassification;
 
 class VolumeScoreCalculatorTest {
     private static final double ADD_MULT = 1.0;
@@ -812,14 +814,17 @@ class VolumeScoreCalculatorTest {
         PreComputedScores pre = new VolumeScoreCalculator(args).calculate(sized(request, 0));
 
         PreComputedScores allMovedOut = new VolumeScoreCalculator(args)
-                .recompute(pre, Map.of(), Map.of("Foo.java", 0.0), Map.of(), Map.of());
+                .recompute(pre, prices(args, FileDiffClassification.builder().file("Foo.java").movedDeleted(List.of(1, 2)).build()), Map.of(), Map.of());
         PreComputedScores genuineRemoval = new VolumeScoreCalculator(args)
-                .recompute(pre, Map.of(), Map.of("Foo.java", 1.0), Map.of(), Map.of());
+                .recompute(pre, prices(args, FileDiffClassification.builder().file("Foo.java").pureDelete(List.of(1, 2)).build()), Map.of(), Map.of());
 
         assertEquals(0.0, allMovedOut.getBaseEffort(), 0.001,
                 "a file whose deletions are all moved-out (deletion factor 0) earns no deletion reward — the move is scored on the added side");
         assertTrue(genuineRemoval.getBaseEffort() > 0.0,
                 "a genuine removal (deletion factor 1.0) keeps the full deletion reward");
+    }
+    private static LinePrices prices(RunArgs args, FileDiffClassification... files) {
+        return new LinePrices(DiffClassification.builder().perFile(List.of(files)).build(), args.getMovedLineCoefficient());
     }
     private static FileChange deletionOnlyFile(int deletedLines, boolean isTest) {
         return FileChange.builder()
@@ -863,7 +868,7 @@ class VolumeScoreCalculatorTest {
         assertEquals(512, scores.getLinesModified(),
                 "MODIFY block bills its capped changed lines plus the pom's 500 config lines");
 
-        PreComputedScores recomputed = new VolumeScoreCalculator(args).recompute(scores, Map.of(), Map.of(), Map.of(), Map.of());
+        PreComputedScores recomputed = new VolumeScoreCalculator(args).recompute(scores, prices(args), Map.of(), Map.of());
         assertEquals(50, recomputed.getLinesNew(), "recompute with neutral factors preserves linesNew");
         assertEquals(512, recomputed.getLinesModified(), "recompute with neutral factors preserves linesModified");
     }
