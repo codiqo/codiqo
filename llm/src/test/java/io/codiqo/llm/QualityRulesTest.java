@@ -164,6 +164,29 @@ class QualityRulesTest {
         rules.apply(response, preComputed(0.0, 0.0), withCoverage(percent), bugs);
         return response.getArchitectureEffortBonus().getQualityFactor();
     }
+    @Test
+    void theIntroducedFindingsAreCountedByTool() {
+        List<LlmScoringRequest.DiagnosticInfo> diagnostics = List.of(
+                introduced("pmd", "AvoidCatchingNPE", LlmScoringRequest.DiagnosticSeverity.ERROR),
+                introduced("pmd", "AvoidCatchingNPE", LlmScoringRequest.DiagnosticSeverity.ERROR),
+                introduced("pmd", "ReturnEmptyCollection", LlmScoringRequest.DiagnosticSeverity.ERROR),
+                introduced("pmd", "LongVariable", LlmScoringRequest.DiagnosticSeverity.NOTE),
+                introduced("spotbugs", "NP_NULL_ON_SOME_PATH", LlmScoringRequest.DiagnosticSeverity.ERROR),
+                introduced("eslint", "eqeqeq", LlmScoringRequest.DiagnosticSeverity.ERROR));
+        LlmScoringRequest request = withCoverage(90.0);
+        request.setCodeBlockChanges(List.of(LlmScoringRequest.CodeBlockChange.builder().file("a/Service.java").diagnostics(diagnostics).build()));
+        LlmScoringResponse response = withDimensions(0);
+
+        rules.apply(response, preComputed(0.0, 0.0), request, NO_BUGS);
+
+        LlmScoringResponse.StaticAnalysisImpact counts = response.getQualityMultiplier().getStaticAnalysis();
+        assertEquals(2, counts.getPmdViolationsInChanges());
+        assertEquals(1, counts.getSpotbugsIssuesInChanges());
+        assertEquals(1, counts.getEslintErrorsInChanges());
+    }
+    private static LlmScoringRequest.DiagnosticInfo introduced(String tool, String rule, LlmScoringRequest.DiagnosticSeverity severity) {
+        return LlmScoringRequest.DiagnosticInfo.builder().tool(tool).ruleId(rule).severity(severity).introducedInCommit(true).build();
+    }
     /** placed by the diff at the tool's severity, each finding once though it is attached to every block it spans */
     @Test
     void theToolFindingsArePlacedByTheDiff() {

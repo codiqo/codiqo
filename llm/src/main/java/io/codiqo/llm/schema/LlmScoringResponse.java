@@ -344,6 +344,7 @@ public class LlmScoringResponse {
     public static class StaticAnalysisImpact {
         private int pmdViolationsInChanges;
         private int spotbugsIssuesInChanges;
+        private int eslintErrorsInChanges;
         private double impact;
     }
 
