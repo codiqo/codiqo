@@ -19,6 +19,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.llm.VolumeScoreCalculator.PreComputedScores;
 import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringResponse;
@@ -80,7 +81,9 @@ public class QualityRules {
         boolean degraded = Objects.nonNull(request.getBuildFailure());
         CpdAnalysis cpd = CpdAnalysis.builder().impact(penaltyOnlyWhen(degraded, preComputed.getCpdRecommendedImpact())).build();
         StaticAnalysisImpact staticAnalysis = StaticAnalysisImpact.builder()
-                .spotbugsIssuesInChanges(preComputed.getStaticAnalysisIntroducedCount())
+                .pmdViolationsInChanges(introducedErrorRules(request, DiagnosticModel.ToolEnum.PMD))
+                .spotbugsIssuesInChanges(introducedErrorRules(request, DiagnosticModel.ToolEnum.SPOTBUGS))
+                .eslintErrorsInChanges(introducedErrorRules(request, DiagnosticModel.ToolEnum.ESLINT))
                 .impact(penaltyOnlyWhen(degraded, preComputed.getStaticAnalysisRecommendedImpact()))
                 .build();
         CoverageAnalysis coverageAnalysis = CoverageAnalysis.builder()
@@ -281,6 +284,18 @@ public class QualityRules {
     }
     private static Triple<String, String, Integer> findingKey(StaticAnalysisFinding finding) {
         return Triple.of(finding.getRule(), finding.getFile(), finding.getLine());
+    }
+    /** counted as the penalty counts them: each rule once, and only at error severity */
+    private static int introducedErrorRules(LlmScoringRequest request, DiagnosticModel.ToolEnum tool) {
+        return (int) CollectionUtils.emptyIfNull(request.getCodeBlockChanges()).stream()
+                .flatMap(block -> CollectionUtils.emptyIfNull(block.getDiagnostics()).stream())
+                .filter(LlmScoringRequest.DiagnosticInfo::isIntroducedInCommit)
+                .filter(diagnostic -> diagnostic.getSeverity() == LlmScoringRequest.DiagnosticSeverity.ERROR)
+                .filter(diagnostic -> tool.getValue().equals(diagnostic.getTool()))
+                .map(LlmScoringRequest.DiagnosticInfo::getRuleId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .count();
     }
     private static FindingSeverity severity(LlmScoringRequest.DiagnosticSeverity severity) {
         if (Objects.isNull(severity)) {
