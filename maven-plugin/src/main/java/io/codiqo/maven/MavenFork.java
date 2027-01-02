@@ -2,6 +2,7 @@ package io.codiqo.maven;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -105,6 +106,8 @@ public final class MavenFork implements AutoCloseable {
     private static final String SUREFIRE_INJECTOR_ARTIFACT_ID = "codiqo-maven-surefire-injector";
     private static final String BUILD_EVENTSPY_ARTIFACT_ID = "codiqo-maven-build-eventspy";
     private static final Duration FORK_STOP_GRACE = Duration.ofSeconds(30);
+    /** a report quotes whatever its plugins put in their messages, so it is not read whole, yet far past any detail's end */
+    private static final int MAX_REPORT_BYTES = 1024 * 1024;
 
     private static final String JACOCO_GROUP_ID = "org.jacoco";
     private static final String JACOCO_AGENT_ARTIFACT_ID = "org.jacoco.agent";
@@ -616,9 +619,13 @@ public final class MavenFork implements AutoCloseable {
                 List<String> helpLines = Lists.newArrayList();
                 helpLines.addAll(sysout.helpUrlLines());
                 helpLines.addAll(syserr.helpUrlLines());
-                /** read no further than a detail goes: a parallel build's second failure, a download that failed, must not excuse the author's first */
-                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines,
-                        buildFailureOutput(sysout, syserr).map(output -> StringUtils.abbreviate(output, args.getBuildErrorCaptureLimit())).orElse(reason));
+                /**
+                 * The report is read past its detail, since a failed download can be the last cause of a long stack trace. The
+                 * console is not: there a parallel build's second failure, a download, would excuse the author's first.
+                 */
+                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, readBuildFailureReport()
+                        .or(() -> buildFailureOutput(sysout, syserr).map(output -> StringUtils.abbreviate(output, args.getBuildErrorCaptureLimit())))
+                        .orElse(reason));
                 log.warn(String.format(Locale.ROOT, "fork build failed (exit code %d), skipping with category %s: %s", result.getExitCode(), category, reason));
                 return failed(args, reason, category, false, compileFailure(args, phase), sysout, syserr);
             } else {
@@ -702,8 +709,8 @@ public final class MavenFork implements AutoCloseable {
     private Optional<String> readBuildFailureReport() {
         File reportFile = buildFailureReportFile;
         if (Objects.nonNull(reportFile) && reportFile.isFile() && reportFile.length() > 0L) {
-            try {
-                return Optional.of(Files.readString(reportFile.toPath()));
+            try (InputStream report = Files.newInputStream(reportFile.toPath())) {
+                return Optional.of(new String(report.readNBytes(MAX_REPORT_BYTES), StandardCharsets.UTF_8));
             } catch (IOException err) {
                 log.debug("failed to read build-failure report " + reportFile, err);
             }
