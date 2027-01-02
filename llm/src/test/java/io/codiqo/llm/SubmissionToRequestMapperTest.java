@@ -22,7 +22,6 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommentSyntax;
 import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.client.model.AnalysisBuildFailureModel;
-import io.codiqo.client.model.AnalysisExcludeCategory;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.CloneLocationModel;
 import io.codiqo.client.model.CloneModel;
@@ -37,7 +36,6 @@ import io.codiqo.client.model.DuplicationReportModel;
 import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.FullProjectCoverageModel;
 import io.codiqo.client.model.JavaInfoModel;
-import io.codiqo.client.model.LineCoverageModel;
 import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.MetricsModel;
 import io.codiqo.client.model.ProjectMetricsModel;
@@ -45,7 +43,6 @@ import io.codiqo.client.model.ProjectModel;
 import io.codiqo.client.model.ProjectQualityModel;
 import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.llm.schema.LlmScoringRequest;
-import io.codiqo.llm.schema.LlmScoringRequest.CoverageInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.DuplicationInfo.CloneDetail;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChangeType;
@@ -65,52 +62,6 @@ class SubmissionToRequestMapperTest {
         """;
 
     private final SubmissionToRequestMapper mapper = new SubmissionToRequestMapper(new RunArgs());
-
-    @Test
-    void happyPathCopiesCommitAndProjectIdentity() {
-        AnalysisSubmissionModel submission = baseSubmission();
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertEquals("abc123", request.getCommitHash());
-        assertEquals("test commit", request.getCommitMessage());
-        assertEquals("Jane", request.getAuthor());
-        assertEquals("main", request.getBranch());
-        assertEquals("proj-1", request.getRepository());
-        assertFalse(request.isRevertCommit());
-    }
-
-    @Test
-    void emptyBranchesListMapsToNullBranch() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        submission.getCommit().setBranches(Lists.newArrayList());
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertNull(request.getBranch(), "commit reachable only from noisy branches → branch is null, not IOOBE");
-    }
-
-    @Test
-    void revertCommitFlagIsLiftedFromCommitModel() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        submission.getCommit().setIsRevert(true);
-        submission.getCommit().setRevertedCommitId("deadbeef");
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertTrue(request.isRevertCommit());
-        assertEquals("deadbeef", request.getRevertedCommitId());
-    }
-
-    @Test
-    void nullIsRevertTreatedAsFalseViaBooleanTrueEquals() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        submission.getCommit().setIsRevert(null);
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertFalse(request.isRevertCommit(), "null isRevert must not NPE; Boolean.TRUE.equals policy");
-    }
 
     @ParameterizedTest
     @EnumSource(FileChangeModel.ChangeTypeEnum.class)
@@ -377,149 +328,11 @@ class SubmissionToRequestMapperTest {
     }
 
     @Test
-    void changedCoverageSourcedFromProjectQualityBranchFromMethods() {
+    void theCoverageOfTheChangedLinesComesFromTheProjectsQuality() {
         AnalysisSubmissionModel submission = baseSubmission();
-        CodeUnitModel method = submission.getFiles().get(0).getCodeUnits().get(0);
-        CoverageModel coverage = new CoverageModel();
-        coverage.setCoveredLines(8);
-        coverage.setMissedLines(2);
-        coverage.setCoveredBranches(3);
-        coverage.setMissedBranches(1);
-        coverage.setLinePercent(80.0);
-        coverage.setBranchPercent(75.0);
-        method.setCoverage(coverage);
-        submission.setFullProjectCoverage(projectCoverage(65.0, 55.0));
+        submission.setProjectQuality(new ProjectQualityModel().changedLineCoverage(72.5));
 
-        ProjectQualityModel projectQuality = new ProjectQualityModel();
-        projectQuality.setChangedLineCoverage(72.5);
-        projectQuality.setAddedLineCoverage(60.0);
-        projectQuality.setModifiedLineCoverage(100.0);
-        submission.setProjectQuality(projectQuality);
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        CoverageInfo info = request.getCoverage();
-        assertEquals(72.5, info.getChangedLineCoverage().doubleValue(), 0.001,
-                "changedLineCoverage is the deterministic value from projectQuality, not whole-method aggregation");
-        assertEquals(60.0, info.getAddedLineCoverage().doubleValue(), 0.001);
-        assertEquals(100.0, info.getModifiedLineCoverage().doubleValue(), 0.001);
-        assertEquals(75.0, info.getChangedBranchCoverage(), 0.001,
-                "changedBranchCoverage still aggregated from touched methods (3 of 4 branches)");
-        assertEquals(65.0, info.getProjectLineCoverage());
-        assertEquals(55.0, info.getProjectBranchCoverage());
-    }
-
-    @Test
-    void coverageBelowLowThresholdAddsUncoveredPath() {
-        RunArgs args = new RunArgs();
-        AnalysisSubmissionModel submission = baseSubmission();
-        CodeUnitModel method = submission.getFiles().get(0).getCodeUnits().get(0);
-        CoverageModel coverage = new CoverageModel();
-        coverage.setCoveredLines(1);
-        coverage.setMissedLines(9);
-        coverage.setLinePercent(5.0);
-        method.setCoverage(coverage);
-        submission.setFullProjectCoverage(projectCoverage(0.0, 0.0));
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertEquals(1, request.getCoverage().getUncoveredPaths().size());
-        CoverageInfo.UncoveredPath path = request.getCoverage().getUncoveredPaths().get(0);
-        assertEquals("Foo.java", path.getFile());
-        assertEquals("doWork", path.getMethod());
-        assertTrue(5.0 < args.getCoverageLowThreshold(),
-                "this test only meaningful while 5% is below the configured low threshold");
-    }
-
-    @Test
-    void coverageCriticalThresholdYieldsCriticalRiskLevel() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        CodeUnitModel method = submission.getFiles().get(0).getCodeUnits().get(0);
-        CoverageModel coverage = new CoverageModel();
-        coverage.setCoveredLines(0);
-        coverage.setMissedLines(10);
-        coverage.setLinePercent(0.0);
-        method.setCoverage(coverage);
-        submission.setFullProjectCoverage(projectCoverage(0.0, 0.0));
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertEquals(CoverageInfo.RiskLevel.CRITICAL,
-                request.getCoverage().getUncoveredPaths().get(0).getRiskLevel());
-    }
-
-    @Test
-    void changedLineCoverageCountsOnlyChangedLinesForModify() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        FileChangeModel file = submission.getFiles().get(0);
-        file.setDiff(
-                """
-                    --- a/Foo.java
-                    +++ b/Foo.java
-                    @@ -1,3 +1,6 @@
-                     package com.example;
-                     class Foo {
-                    +  int a = compute();
-                    +  int b = compute();
-                    +  int c = compute();
-                     }
-                    """);
-        CodeUnitModel method = file.getCodeUnits().get(0);
-        method.setOperation(CodeUnitModel.OperationEnum.MODIFY);
-        method.setLocation(location(2, 6));
-
-        CoverageModel coverage = new CoverageModel();
-        coverage.setLines(Lists.newArrayList(List.of(
-                lineCoverage(3, LineCoverageModel.StatusEnum.COVERED),
-                lineCoverage(4, LineCoverageModel.StatusEnum.MISSED),
-                lineCoverage(5, LineCoverageModel.StatusEnum.PARTIAL),
-                lineCoverage(99, LineCoverageModel.StatusEnum.COVERED))));
-        method.setCoverage(coverage);
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        var block = request.getCodeBlockChanges().get(0);
-        assertEquals(1, block.getChangedLinesCovered());
-        assertEquals(1, block.getChangedLinesMissed());
-        assertEquals(1, block.getChangedLinesPartiallyCovered());
-        assertEquals(Lists.newArrayList(List.of(4)), block.getUncoveredChangedLines(),
-                "only the missed changed line is listed; line 99 sits outside the diff and is ignored");
-    }
-
-    @Test
-    void highComplexityNewMethodIncrementsNewHighComplexityCount() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        CodeUnitModel method = submission.getFiles().get(0).getCodeUnits().get(0);
-        method.setOperation(CodeUnitModel.OperationEnum.NEW);
-        method.getMetrics().setCyclomaticComplexity(new RunArgs().getHighComplexityThreshold() + 1);
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertEquals(1, request.getComplexity().getNewHighComplexityMethods());
-        assertEquals(0, request.getComplexity().getModifiedHighComplexityMethods());
-    }
-
-    @Test
-    void duplicationCloneFlagsSelfDuplicationWhenAllLocationsShareSignature() {
-        AnalysisSubmissionModel submission = baseSubmission();
-        DuplicationReportModel dup = new DuplicationReportModel();
-        dup.setDuplicatedPercentage(5.0);
-        CloneModel clone = new CloneModel();
-        clone.setTokenCount(50);
-        clone.setLineCount(10);
-        clone.setIsCrossFile(false);
-        clone.setLocations(Lists.newArrayList(List.of(
-                cloneLocation("Foo.java", 1, 10, "com.example.Foo.doWork()"),
-                cloneLocation("Foo.java", 20, 30, "com.example.Foo.doWork()"))));
-        dup.setClones(Lists.newArrayList(List.of(clone)));
-        submission.setDuplication(dup);
-
-        LlmScoringRequest request = mapper.apply(submission);
-
-        CloneDetail detail = request.getDuplication().getCloneDetails().get(0);
-        assertTrue(detail.isSelfDuplication(),
-                "two locations with the same method signature mark the clone as self-duplication");
-        assertFalse(detail.isCrossFile());
+        assertEquals(72.5, mapper.apply(submission).getCoverage().getChangedLineCoverage());
     }
 
     @Test
@@ -775,25 +588,16 @@ class SubmissionToRequestMapperTest {
 
         assertNull(request.getDuplication(), "no duplication section in the submission — request field must stay null");
         assertNull(request.getCoverage(), "no coverage source in the submission — request field must stay null, not zeros");
-        assertNull(request.getBuildFailure());
+        assertFalse(request.isBuildFailed());
         assertTrue(request.getCodeBlockChanges().isEmpty(), "no code units — no code block changes");
         assertEquals(1, request.getFileChanges().size());
     }
     @Test
-    void buildFailureMapsReasonCategoryAndAbbreviatedDetail() {
+    void aSubmissionWithABuildFailureIsScoredAsABrokenBuild() {
         AnalysisSubmissionModel submission = diffOnlySubmission();
-        AnalysisBuildFailureModel buildFailure = new AnalysisBuildFailureModel();
-        buildFailure.setReason("[ERROR] COMPILATION ERROR");
-        buildFailure.setCategory(AnalysisExcludeCategory.BUILD_FAILURE);
-        buildFailure.setDetail(StringUtils.repeat('x', 10_000));
-        submission.setBuildFailure(buildFailure);
+        submission.setBuildFailure(new AnalysisBuildFailureModel());
 
-        LlmScoringRequest request = mapper.apply(submission);
-
-        assertEquals("[ERROR] COMPILATION ERROR", request.getBuildFailure().getReason());
-        assertEquals("BUILD_FAILURE", request.getBuildFailure().getCategory());
-        assertEquals(4096, request.getBuildFailure().getDetail().length(),
-                "build-failure detail must be abbreviated to the prompt excerpt limit");
+        assertTrue(mapper.apply(submission).isBuildFailed());
     }
 
     // metrics, coverage and a nested range the plugin never sends: each pass that read DELETE units would move
@@ -807,8 +611,6 @@ class SubmissionToRequestMapperTest {
         LlmScoringRequest with = mapper.apply(submission);
 
         assertEquals(without.getCodeBlockChanges(), with.getCodeBlockChanges(), "a removed method must neither be scored nor nest inside a kept one");
-        assertEquals(without.getCoverage(), with.getCoverage());
-        assertEquals(without.getComplexity(), with.getComplexity());
     }
     @Test
     void aFileWhoseOnlyUnitIsRemovedCountsLikeAFileWithoutUnits() {
@@ -936,13 +738,6 @@ class SubmissionToRequestMapperTest {
         loc.setStartLine(startLine);
         loc.setEndLine(endLine);
         return loc;
-    }
-
-    private static LineCoverageModel lineCoverage(int line, LineCoverageModel.StatusEnum status) {
-        LineCoverageModel toReturn = new LineCoverageModel();
-        toReturn.setLine(line);
-        toReturn.setStatus(status);
-        return toReturn;
     }
 
     private static DriverScalerModel driverScaler(int population, int min, int max) {

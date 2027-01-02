@@ -57,7 +57,7 @@ public class VolumeScoreCalculator {
         double modifyMult = args.getModifyMultiplierBase() + Math.min(args.getModifyMultiplierScale() * sizeFactor / (1.0 + sizeFactor), args.getModifyMultiplierCap());
         double addMult = args.getAddMultiplierBase() + args.getAddMultiplierScale() / (1.0 + sizeFactor);
 
-        boolean degraded = Objects.nonNull(request.getBuildFailure());
+        boolean degraded = request.isBuildFailed();
         double maxDeviation = args.getDriverFactorMaxDeviation();
         List<CodeBlockEffort> initialEfforts = calculateCodeBlockEfforts(
                 request.getCodeBlockChanges(),

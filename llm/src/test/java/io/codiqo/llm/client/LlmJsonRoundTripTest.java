@@ -1,14 +1,9 @@
 package io.codiqo.llm.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.lang.reflect.Field;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -17,7 +12,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import io.codiqo.llm.review.ReviewerAnswerKind;
-import io.codiqo.llm.schema.LlmScoringRequest;
 import io.codiqo.llm.schema.LlmScoringResponse;
 import io.codiqo.llm.schema.LlmScoringResponse.BugSource;
 import io.codiqo.llm.schema.LlmScoringResponse.BugType;
@@ -27,7 +21,6 @@ import io.codiqo.llm.schema.LlmScoringResponse.TaskType;
 import io.codiqo.llm.schema.RecapAwardsResponse;
 import io.codiqo.llm.schema.SkipRequestResponse;
 import io.codiqo.llm.schema.TagConsolidationResponse;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -78,7 +71,6 @@ class LlmJsonRoundTripTest {
         ObjectNode diffClassification = model.putObject("effortBreakdown").putObject("diffClassification");
         diffClassification.putArray("movedPairs").add("src/A.java:10 -> src/B.java:12");
         ObjectNode perFile = diffClassification.putArray("perFile").addObject().put("file", "src/A.java");
-        perFile.putObject("blockKinds").put("m1", "moved");
         perFile.putArray("inPlaceModifyPairs").addObject().put("deleted", 3).put("added", 4);
 
         ObjectNode tags = model.putObject("tags");
@@ -104,71 +96,7 @@ class LlmJsonRoundTripTest {
         assertEquals(Integer.valueOf(42), bug.getLine());
 
         LlmScoringResponse.FileDiffClassification file = response.getEffortBreakdown().getDiffClassification().getPerFile().get(0);
-        assertEquals(Map.of("m1", "moved"), file.getBlockKinds());
         assertEquals(4, file.getInPlaceModifyPairs().get(0).getAdded());
         assertEquals(List.of("checkout"), response.getTags().getFunctional());
-    }
-    /**
-     * The request is only ever written, never read back, so it cannot round-trip: every populated field of the object
-     * is checked against the written JSON instead.
-     */
-    @Test
-    void thePromptCarriesEveryFieldOfTheRequest() throws Exception {
-        LlmScoringRequest request = new JsonFixtures().populated(LlmScoringRequest.class);
-        JsonNode prompt = REQUEST.readTree(REQUEST.writeValueAsString(request));
-
-        assertWritten(request, prompt, "$");
-        assertNoTupleShapes(prompt, "$");
-        for (String input : List.of("methodScalerProd", "methodScalerTest", "constructorScalerProd", "constructorScalerTest", "projectTotalStatements", "projectTotalMethods",
-                "methodCapQuantileProd", "methodCapQuantileTest", "constructorCapQuantileProd", "constructorCapQuantileTest")) {
-            assertFalse(prompt.has(input), input + " must not reach the prompt");
-        }
-        assertFalse(prompt.get("fileChanges").get(0).has("lineFilter"), "lineFilter must not reach the prompt");
-    }
-
-    private static void assertNoTupleShapes(JsonNode node, String path) {
-        if (node.isObject()) {
-            List<String> names = node.propertyNames().stream().toList();
-            assertFalse(names.contains("left") && names.contains("right"), () -> path + " looks like a serialised Pair/Triple: " + names);
-            node.properties().forEach(entry -> assertNoTupleShapes(entry.getValue(), path + "." + entry.getKey()));
-        } else if (node.isArray()) {
-            for (int i = 0; i < node.size(); i++) {
-                assertNoTupleShapes(node.get(i), path + "[" + i + "]");
-            }
-        }
-    }
-    private static void assertWritten(Object bean, JsonNode node, String path) throws Exception {
-        assertTrue(node.isObject(), () -> path + " should be an object: " + node);
-        for (Field field : JsonFixtures.fields(bean.getClass())) {
-            Object value = field.get(bean);
-            if (value != null) {
-                String name = propertyName(field, node);
-                JsonNode written = node.get(name);
-                assertNotNull(written, () -> path + "." + field.getName() + " is missing from the prompt: " + node.propertyNames());
-                if (isCodiqoBean(value.getClass())) {
-                    assertWritten(value, written, path + "." + name);
-                } else if (value instanceof List<?> list && !list.isEmpty() && isCodiqoBean(list.get(0).getClass())) {
-                    assertEquals(list.size(), written.size(), () -> path + "." + name + " lost elements");
-                    assertWritten(list.get(0), written.get(0), path + "." + name + "[0]");
-                }
-            }
-        }
-    }
-    /**
-     * Lombok names the getter of a boolean field {@code isFoo} {@code isFoo()}, and Jackson writes that as the
-     * property {@code foo}, so looking the field name up as-is would report such a field as missing.
-     */
-    private static String propertyName(Field field, JsonNode node) {
-        String name = field.getName();
-        if (node.has(name)) {
-            return name;
-        }
-        if (field.getType() == boolean.class && name.startsWith("is") && name.length() > 2) {
-            return Character.toLowerCase(name.charAt(2)) + name.substring(3);
-        }
-        return name;
-    }
-    private static boolean isCodiqoBean(Class<?> type) {
-        return type.getName().startsWith("io.codiqo.") && !type.isEnum();
     }
 }

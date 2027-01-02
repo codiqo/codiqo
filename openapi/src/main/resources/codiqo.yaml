@@ -4616,8 +4616,6 @@ components:
           format: double
         llmMaxTokens:
           type: integer
-        llmMaxRetries:
-          type: integer
         llmNumCtx:
           type: integer
           description: Ollama context window size sent as options.num_ctx; null means do not send
@@ -4738,17 +4736,6 @@ components:
           type: number
           format: double
           description: Effort of one confirmed moved delete+add pair relative to 1.0 for a normal line. Each side charges half. Default 0.25.
-        coverageLowThreshold:
-          type: number
-          format: double
-        coverageCriticalThreshold:
-          type: number
-          format: double
-        coverageHighThreshold:
-          type: number
-          format: double
-        highComplexityThreshold:
-          type: integer
         cpdCleanBonus:
           type: number
           format: double
@@ -4787,41 +4774,7 @@ components:
           type: integer
         scoreThresholdSmall:
           type: integer
-        dimensionScoreCritical:
-          type: integer
-        dimensionScoreMajor:
-          type: integer
-        dimensionScoreModerate:
-          type: integer
-        callerThresholdHigh:
-          type: integer
-        callerThresholdModerate:
-          type: integer
-        maxClonesToShow:
-          type: integer
-        maxSourceLines:
-          type: integer
-        truncateSourceLines:
-          type: integer
         architectureBonusFactor:
-          type: number
-          format: double
-        pmdPriority1Penalty:
-          type: number
-          format: double
-        pmdPriority2Penalty:
-          type: number
-          format: double
-        pmdPriority3Penalty:
-          type: number
-          format: double
-        spotbugsScariestPenalty:
-          type: number
-          format: double
-        spotbugsScaryPenalty:
-          type: number
-          format: double
-        spotbugsTroublingPenalty:
           type: number
           format: double
         coverageExcellentBonus:
@@ -4839,13 +4792,7 @@ components:
         coverageTerriblePenalty:
           type: number
           format: double
-        architectureMinorPenalty:
-          type: number
-          format: double
         architectureSolidPenalty:
-          type: number
-          format: double
-        architectureMajorPenalty:
           type: number
           format: double
         qualityGateFailurePenalty:
@@ -4875,16 +4822,6 @@ components:
           type: integer
         seniorReviewCriticalThreshold:
           type: integer
-        complexityHighDisplayThreshold:
-          type: integer
-        complexityModerateDisplayThreshold:
-          type: integer
-        similarityCriticalThreshold:
-          type: number
-          format: double
-        similarityMajorThreshold:
-          type: number
-          format: double
         riskHighDimensionThreshold:
           type: integer
         riskBaseMultiplier:
@@ -4914,8 +4851,6 @@ components:
         coverageImpactLowMin:
           type: integer
         coverageImpactPoorMin:
-          type: integer
-        fanOutHighThreshold:
           type: integer
         npathComplexThreshold:
           type: integer

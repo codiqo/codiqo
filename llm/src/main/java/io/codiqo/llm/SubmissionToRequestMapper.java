@@ -1,6 +1,5 @@
 package io.codiqo.llm;
 
-import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -22,7 +21,6 @@ import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.math3.stat.descriptive.rank.Percentile;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -33,23 +31,17 @@ import io.codiqo.api.SourceLanguage;
 import io.codiqo.api.diff.DiffLines;
 import io.codiqo.api.diff.NestedBlockRanges;
 import io.codiqo.api.metrics.DriverScaler;
-import io.codiqo.client.model.AnalysisBuildFailureModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
-import io.codiqo.client.model.CallerModel;
 import io.codiqo.client.model.CloneLocationModel;
 import io.codiqo.client.model.CloneModel;
 import io.codiqo.client.model.CodeUnitModel.OperationEnum;
 import io.codiqo.client.model.CodeUnitModel;
-import io.codiqo.client.model.CoverageModel;
 import io.codiqo.client.model.DiagnosticModel;
 import io.codiqo.client.model.DimensionStatsModel;
 import io.codiqo.client.model.DriverScalerModel;
 import io.codiqo.client.model.DriverScalersModel;
 import io.codiqo.client.model.DuplicationReportModel;
 import io.codiqo.client.model.FileChangeModel;
-import io.codiqo.client.model.FullProjectCoverageModel;
-import io.codiqo.client.model.JavaInfoModel;
-import io.codiqo.client.model.LineCoverageModel;
 import io.codiqo.client.model.LocationModel;
 import io.codiqo.client.model.MetricsModel;
 import io.codiqo.client.model.ProjectMetricsModel;
@@ -58,10 +50,8 @@ import io.codiqo.client.model.SymbolKindModel;
 import io.codiqo.lang.config.FileKind;
 import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.lang.LanguageCapabilities;
-import io.codiqo.llm.schema.LlmScoringRequest.CallerInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.ChangeSummary;
 import io.codiqo.llm.schema.LlmScoringRequest.CodeBlockChange;
-import io.codiqo.llm.schema.LlmScoringRequest.ComplexityMetrics;
 import io.codiqo.llm.schema.LlmScoringRequest.CoverageInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.DiagnosticInfo;
 import io.codiqo.llm.schema.LlmScoringRequest.FileChange;
@@ -71,21 +61,6 @@ import io.codiqo.llm.schema.LlmScoringRequest;
 public class SubmissionToRequestMapper implements Function<AnalysisSubmissionModel, LlmScoringRequest> {
     private static final String DEV_NULL = "/dev/null";
     private static final EnumSet<SymbolKindModel> EXECUTABLE = EnumSet.of(SymbolKindModel.METHOD, SymbolKindModel.CONSTRUCTOR, SymbolKindModel.FUNCTION);
-    private static final int MAX_UNCOVERED_CHANGED_LINES = 20;
-
-    /**
-     * the message is rendered into the scoring prompt, so an unbounded one both bloats the prompt and makes
-     * the fence-stripping fixpoint quadratic in an input the author controls; a squash-merge changelog runs
-     * to hundreds of KB and carries no scoring signal past its first screenful
-     */
-    private static final int MAX_COMMIT_MESSAGE_CHARS = 16 * 1024;
-    private static final int BUILD_FAILURE_DETAIL_LIMIT = 4096;
-    private static final EnumSet<LineCoverageModel.StatusEnum> COVERED_LINE_STATUSES =
-            EnumSet.of(LineCoverageModel.StatusEnum.COVERED, LineCoverageModel.StatusEnum.FULLY_COVERED);
-    private static final EnumSet<LineCoverageModel.StatusEnum> PARTIAL_LINE_STATUSES =
-            EnumSet.of(LineCoverageModel.StatusEnum.PARTIAL, LineCoverageModel.StatusEnum.PARTIALLY_COVERED);
-    private static final EnumSet<LineCoverageModel.StatusEnum> MISSED_LINE_STATUSES =
-            EnumSet.of(LineCoverageModel.StatusEnum.MISSED, LineCoverageModel.StatusEnum.NOT_COVERED);
 
     private final RunArgs args;
 
@@ -95,39 +70,15 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         FileContext fileContext = buildFileContext(files);
         DriverScalers scalers = extractScalers(submission);
         ProjectMetricsModel projectMetrics = Optional.ofNullable(submission.getProjectMetrics()).orElseGet(ProjectMetricsModel::new);
-        List<String> branches = submission.getCommit().getBranches();
         List<CodeBlockChange> codeBlockChanges = mapCodeBlockChanges(files, fileContext);
 
-        /**
-         * a diff-only degraded submission (build failure) carries no coverage or duplication sections —
-         * leave those request fields null so the prompt renders its "n/a" fallbacks instead of misleading zeros
-         */
-        boolean hasCoverageSource = BooleanUtils.or(new boolean[] {
-                Objects.nonNull(submission.getFullProjectCoverage()),
-                Objects.nonNull(submission.getProjectQuality()) });
-
         return LlmScoringRequest.builder()
-                .commitHash(submission.getCommit().getSha())
-                /**
-                 * the scoring user message renders this verbatim, above the PROJECT CONVENTIONS fence — a
-                 * message carrying the opening marker opens a region the system prompt grants standing for
-                 * static-analysis re-review and finding triage, so the author would be writing conventions
-                 * for their own commit. Fencing the classifier alone left this, the larger surface, open
-                 */
-                .commitMessage(PromptFences.stripBounded(submission.getCommit().getMessage(), MAX_COMMIT_MESSAGE_CHARS))
-                .author(submission.getCommit().getAuthor())
-                .timestamp(submission.getCommit().getTimestamp().toString())
-                .branch(CollectionUtils.isNotEmpty(branches) ? branches.iterator().next() : null)
-                .revertCommit(Boolean.TRUE.equals(submission.getCommit().getIsRevert()))
-                .revertedCommitId(submission.getCommit().getRevertedCommitId())
-                .repository(submission.getProject().getCode())
                 .changeSummary(mapChangeSummary(files, codeBlockChanges, fileContext))
                 .fileChanges(mapFileChanges(files, fileContext))
                 .codeBlockChanges(codeBlockChanges)
-                .coverage(hasCoverageSource ? mapCoverage(submission, files) : null)
-                .complexity(mapComplexityMetrics(files))
+                .coverage(Objects.nonNull(submission.getProjectQuality()) ? mapCoverage(submission.getProjectQuality()) : null)
                 .duplication(Objects.nonNull(submission.getDuplication()) ? mapDuplication(submission.getDuplication(), fileContext) : null)
-                .buildFailure(Objects.nonNull(submission.getBuildFailure()) ? mapBuildFailure(submission.getBuildFailure()) : null)
+                .buildFailed(Objects.nonNull(submission.getBuildFailure()))
                 .methodScalerProd(scalers.methodProd())
                 .methodScalerTest(scalers.methodTest())
                 .constructorScalerProd(scalers.ctorProd())
@@ -141,47 +92,16 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .build();
     }
     private LlmScoringRequest.DuplicationInfo mapDuplication(DuplicationReportModel duplication, FileContext fileContext) {
-        LlmScoringRequest.DuplicationInfo.DuplicationInfoBuilder builder = LlmScoringRequest.DuplicationInfo.builder()
-                .duplicatedPercentage(Optional.ofNullable(duplication.getDuplicatedPercentage()).orElse(0.0))
-                .totalDuplicatedLines(Optional.ofNullable(duplication.getTotalDuplicatedLines()).orElse(0))
-                .totalDuplicatedTokens(Optional.ofNullable(duplication.getTotalDuplicatedTokens()).orElse(0))
-                .minimumTokens(Optional.ofNullable(duplication.getMinimumTokens()).orElse(0))
-                .changedLineCpdPercent(duplication.getChangedLineCpdPercent())
-                .addedLineCpdPercent(duplication.getAddedLineCpdPercent())
-                .modifiedLineCpdPercent(duplication.getModifiedLineCpdPercent());
+        LlmScoringRequest.DuplicationInfo.DuplicationInfoBuilder builder = LlmScoringRequest.DuplicationInfo.builder();
         if (CollectionUtils.isNotEmpty(duplication.getClones())) {
             builder.cloneDetails(duplication.getClones().stream()
                     .map(clone -> mapCloneDetail(clone, fileContext))
-                    .collect(Collectors.toList()));
-        }
-        if (CollectionUtils.isNotEmpty(duplication.getClonesFromExisting())) {
-            builder.clonesFromExisting(duplication.getClonesFromExisting().stream()
-                    .map(clone -> LlmScoringRequest.DuplicationInfo.CloneFromExisting.builder()
-                            .affectedSignature(clone.getAffectedSignature())
-                            .sourceSignatures(Optional.ofNullable(clone.getSourceSignatures()).orElse(Lists.newArrayList()))
-                            .build())
-                    .collect(Collectors.toList()));
-        }
-        if (CollectionUtils.isNotEmpty(duplication.getNewClones())) {
-            builder.newClones(duplication.getNewClones().stream()
-                    .map(clone -> LlmScoringRequest.DuplicationInfo.NewCloneGroup.builder()
-                            .memberSignatures(Optional.ofNullable(clone.getMemberSignatures()).orElse(Lists.newArrayList()))
-                            .build())
                     .collect(Collectors.toList()));
         }
         return builder.build();
     }
     private LlmScoringRequest.DuplicationInfo.CloneDetail mapCloneDetail(CloneModel clone, FileContext fileContext) {
         List<CloneLocationModel> locations = clone.getLocations();
-        boolean selfDuplication = false;
-        if (CollectionUtils.isNotEmpty(locations) && locations.size() >= 2) {
-            Set<String> uniqueSignatures = locations.stream()
-                    .map(CloneLocationModel::getCodeUnitSignature)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-            selfDuplication = uniqueSignatures.size() == 1;
-        }
-
         List<LlmScoringRequest.DuplicationInfo.CloneLocation> mappedLocations = Lists.newArrayList();
         if (CollectionUtils.isNotEmpty(locations)) {
             mappedLocations = locations.stream().map(loc -> mapCloneLocation(loc, fileContext)).collect(Collectors.toList());
@@ -192,10 +112,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         boolean introducedInCommit = mappedLocations.stream().anyMatch(LlmScoringRequest.DuplicationInfo.CloneLocation::isIntroducedInCommit);
 
         return LlmScoringRequest.DuplicationInfo.CloneDetail.builder()
-                .tokenCount(Optional.ofNullable(clone.getTokenCount()).orElse(0))
-                .lineCount(Optional.ofNullable(clone.getLineCount()).orElse(0))
-                .crossFile(Boolean.TRUE.equals(clone.getIsCrossFile()))
-                .selfDuplication(selfDuplication)
                 .allTestCode(allTestCode)
                 .introducedInCommit(introducedInCommit)
                 .locations(mappedLocations)
@@ -226,134 +142,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .file(filePath)
                 .startLine(startLine)
                 .endLine(endLine)
-                .methodSignature(loc.getCodeUnitSignature())
-                .sourceSlice(loc.getSourceSlice())
                 .testCode(isTestCode)
                 .introducedInCommit(introducedInCommit)
-                .linesOverlappingDiff(linesOverlapping)
-                .build();
-    }
-    private CoverageInfo mapCoverage(AnalysisSubmissionModel submission, List<FileChangeModel> files) {
-        CoverageInfo.CoverageInfoBuilder builder = CoverageInfo.builder();
-        if (Objects.nonNull(submission.getFullProjectCoverage())) {
-            mapProjectCoverage(submission.getFullProjectCoverage(), builder);
-        }
-        if (Objects.nonNull(submission.getProjectQuality())) {
-            mapChangedCoverage(submission.getProjectQuality(), builder);
-        }
-        mapFileCoverage(files, builder);
-        return builder.build();
-    }
-    private void mapFileCoverage(List<FileChangeModel> files, CoverageInfo.CoverageInfoBuilder builder) {
-        int totalCoveredBranches = 0;
-        int totalBranches = 0;
-        Map<String, CoverageInfo.MethodCoverage> methodCoverages = Maps.newHashMap();
-        List<CoverageInfo.UncoveredPath> uncoveredPaths = Lists.newArrayList();
-        for (FileChangeModel file : files) {
-            if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
-                continue;
-            }
-            for (CodeUnitModel codeUnit : scoredCodeUnits(file)) {
-                CoverageModel coverage = codeUnit.getCoverage();
-                if (Objects.isNull(coverage)) {
-                    continue;
-                }
-                int coveredLines = Optional.ofNullable(coverage.getCoveredLines()).orElse(BigDecimal.ZERO.intValue());
-                int missedLines = Optional.ofNullable(coverage.getMissedLines()).orElse(BigDecimal.ZERO.intValue());
-                int coveredBranches = Optional.ofNullable(coverage.getCoveredBranches()).orElse(BigDecimal.ZERO.intValue());
-                int missedBranches = Optional.ofNullable(coverage.getMissedBranches()).orElse(BigDecimal.ZERO.intValue());
-                totalCoveredBranches += coveredBranches;
-                totalBranches += coveredBranches + missedBranches;
-                double linePercent = Optional.ofNullable(coverage.getLinePercent()).orElse(BigDecimal.ZERO.doubleValue());
-                double branchPercent = Optional.ofNullable(coverage.getBranchPercent()).orElse(BigDecimal.ZERO.doubleValue());
-                methodCoverages.put(codeUnit.getName(), CoverageInfo.MethodCoverage.builder()
-                        .methodName(codeUnit.getName())
-                        .lineCoverage(linePercent)
-                        .branchCoverage(branchPercent)
-                        .coveredLines(coveredLines)
-                        .missedLines(missedLines)
-                        .coveredBranches(coveredBranches)
-                        .missedBranches(missedBranches)
-                        .build());
-                if (linePercent < args.getCoverageLowThreshold()) {
-                    uncoveredPaths.add(buildUncoveredPath(file, codeUnit, linePercent));
-                }
-            }
-        }
-        double changedBranchCoverage = totalBranches > 0 ? totalCoveredBranches * 100.0 / totalBranches : BigDecimal.ZERO.doubleValue();
-        builder.changedBranchCoverage(changedBranchCoverage)
-                .methodCoverages(methodCoverages)
-                .uncoveredPaths(uncoveredPaths);
-    }
-    private CoverageInfo.UncoveredPath buildUncoveredPath(FileChangeModel file, CodeUnitModel codeUnit, double linePercent) {
-        return CoverageInfo.UncoveredPath.builder()
-                .file(file.getPath())
-                .method(codeUnit.getName())
-                .startLine(codeUnit.getLocation().getStartLine())
-                .endLine(codeUnit.getLocation().getEndLine())
-                .riskLevel(classifyRiskLevel(linePercent))
-                .build();
-    }
-    private LlmScoringRequest.CoverageInfo.RiskLevel classifyRiskLevel(double linePercent) {
-        if (linePercent < args.getCoverageCriticalThreshold()) {
-            return LlmScoringRequest.CoverageInfo.RiskLevel.CRITICAL;
-        }
-        if (linePercent < args.getCoverageHighThreshold()) {
-            return LlmScoringRequest.CoverageInfo.RiskLevel.HIGH;
-        }
-        return LlmScoringRequest.CoverageInfo.RiskLevel.MEDIUM;
-    }
-    private ComplexityMetrics mapComplexityMetrics(List<FileChangeModel> files) {
-        int totalCyclomatic = 0;
-        int totalCognitive = 0;
-        int maxComplexity = 0;
-        int newHighComplexity = 0;
-        int modifiedHighComplexity = 0;
-        List<Integer> perMethodCyclomatic = Lists.newArrayList();
-
-        for (FileChangeModel file : files) {
-            if (CollectionUtils.isEmpty(scoredCodeUnits(file))) {
-                continue;
-            }
-            for (CodeUnitModel codeUnit : scoredCodeUnits(file)) {
-                if (isExecutable(codeUnit.getKind())) {
-                    MetricsModel metrics = codeUnit.getMetrics();
-                    if (Objects.isNull(metrics)) {
-                        continue;
-                    }
-                    int cyclomatic = Optional.ofNullable(metrics.getCyclomaticComplexity()).orElse(BigDecimal.ZERO.intValue());
-                    int cognitive = Optional.ofNullable(metrics.getCognitiveComplexity()).orElse(BigDecimal.ZERO.intValue());
-                    totalCyclomatic += cyclomatic;
-                    totalCognitive += cognitive;
-                    maxComplexity = Math.max(maxComplexity, cyclomatic);
-                    perMethodCyclomatic.add(cyclomatic);
-                    if (cyclomatic > args.getHighComplexityThreshold()) {
-                        OperationEnum operation = codeUnit.getOperation();
-                        if (operation == OperationEnum.NEW) {
-                            newHighComplexity++;
-                        } else if (operation == OperationEnum.MODIFY) {
-                            modifiedHighComplexity++;
-                        }
-                    }
-                }
-            }
-        }
-
-        double quantileLevel = args.getStatsQuantile() * 100.0;
-        double complexityQuantile = 0;
-        if (CollectionUtils.isNotEmpty(perMethodCyclomatic)) {
-            double[] values = perMethodCyclomatic.stream().mapToDouble(Integer::doubleValue).toArray();
-            complexityQuantile = new Percentile().evaluate(values, quantileLevel);
-        }
-
-        return ComplexityMetrics.builder()
-                .totalCyclomaticComplexity(totalCyclomatic)
-                .totalCognitiveComplexity(totalCognitive)
-                .maxMethodComplexity(maxComplexity)
-                .methodComplexityQuantile(complexityQuantile)
-                .newHighComplexityMethods(newHighComplexity)
-                .modifiedHighComplexityMethods(modifiedHighComplexity)
-                .complexityThreshold(args.getHighComplexityThreshold())
                 .build();
     }
     /**
@@ -416,17 +206,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         private DriverScaler ctorTest = DriverScaler.EMPTY;
     }
 
-    private static LlmScoringRequest.BuildFailureInfo mapBuildFailure(AnalysisBuildFailureModel buildFailure) {
-        return LlmScoringRequest.BuildFailureInfo.builder()
-                .reason(buildFailure.getReason())
-                .category(buildFailure.getCategory().getValue())
-                .detail(StringUtils.abbreviate(buildFailure.getDetail(), BUILD_FAILURE_DETAIL_LIMIT))
-                .build();
-    }
-    private static void mapChangedCoverage(ProjectQualityModel projectQuality, CoverageInfo.CoverageInfoBuilder builder) {
-        builder.changedLineCoverage(projectQuality.getChangedLineCoverage())
-                .addedLineCoverage(projectQuality.getAddedLineCoverage())
-                .modifiedLineCoverage(projectQuality.getModifiedLineCoverage());
+    private static CoverageInfo mapCoverage(ProjectQualityModel projectQuality) {
+        return CoverageInfo.builder().changedLineCoverage(projectQuality.getChangedLineCoverage()).build();
     }
     private static List<FileChange> mapFileChanges(List<FileChangeModel> files, FileContext fileContext) {
         return files.stream().map(file -> mapFileChange(file, fileContext)).collect(Collectors.toList());
@@ -492,10 +273,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .bodyStartLine(bodyStartLine)
                 .bodyEndLine(bodyEndLine);
 
-        extractClassName(codeUnit).ifPresent(builder::className);
-
         mapMetrics(codeUnit.getMetrics(), builder);
-        mapCallers(codeUnit.getCallers(), builder);
         mapDiagnostics(codeUnit.getDiagnostics(), filePath, fileContext, builder);
         mapChangeMetrics(codeUnit, file, bodyStartLine, bodyEndLine, startLine, endLine, fileContext, builder);
 
@@ -510,7 +288,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .orElse(Optional.ofNullable(metrics.getCodeLines()).orElse(0));
         builder.nonCommentCodeLines(nonCommentCodeLines);
         builder.commentLines(Optional.ofNullable(metrics.getCommentLines()).orElse(0));
-        builder.declarationCodeLines(Optional.ofNullable(metrics.getDeclarationCodeLines()).orElse(0));
         builder.bodyCodeLines(Optional.ofNullable(metrics.getBodyCodeLines()).orElse(nonCommentCodeLines));
 
         if (codeUnit.getOperation() != OperationEnum.MODIFY) {
@@ -554,58 +331,8 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         }
 
         builder.nestedRanges(nestedRanges);
-        builder.linesAdded(effectiveLinesChanged);
         builder.totalLinesChanged(effectiveLinesChanged + effectiveLinesDeleted);
         builder.effectiveInvocationsChanged(Optional.ofNullable(codeUnit.getEffectiveInvocationsChanged()).orElse(0));
-
-        mapChangedLineCoverage(codeUnit, filePath, fileContext, builder);
-    }
-    private static void mapChangedLineCoverage(CodeUnitModel codeUnit, String filePath,
-            FileContext fileContext, CodeBlockChange.CodeBlockChangeBuilder builder) {
-        CoverageModel coverage = codeUnit.getCoverage();
-        Set<Integer> changedLines = fileContext.addedLinesAt(filePath);
-        boolean hasCoverageLines = Objects.nonNull(coverage) && CollectionUtils.isNotEmpty(coverage.getLines());
-        if (BooleanUtils.and(new boolean[] { hasCoverageLines, CollectionUtils.isNotEmpty(changedLines) })) {
-            int covered = 0;
-            int missed = 0;
-            int partial = 0;
-            List<Integer> uncoveredChangedLines = Lists.newArrayList();
-            for (LineCoverageModel line : coverage.getLines()) {
-                if (changedLines.contains(line.getLine())) {
-                    LineCoverageModel.StatusEnum status = line.getStatus();
-                    if (COVERED_LINE_STATUSES.contains(status)) {
-                        covered++;
-                    } else if (PARTIAL_LINE_STATUSES.contains(status)) {
-                        partial++;
-                    } else if (MISSED_LINE_STATUSES.contains(status)) {
-                        missed++;
-                        if (uncoveredChangedLines.size() < MAX_UNCOVERED_CHANGED_LINES) {
-                            uncoveredChangedLines.add(line.getLine());
-                        }
-                    }
-                }
-            }
-
-            builder.changedLinesCovered(covered);
-            builder.changedLinesMissed(missed);
-            builder.changedLinesPartiallyCovered(partial);
-            builder.uncoveredChangedLines(uncoveredChangedLines);
-        }
-    }
-    private static void mapCallers(List<CallerModel> callers, CodeBlockChange.CodeBlockChangeBuilder builder) {
-        builder.callers(callers.stream().map(SubmissionToRequestMapper::mapCaller).collect(Collectors.toList()));
-    }
-    private static CallerInfo mapCaller(CallerModel caller) {
-        return CallerInfo.builder()
-                .callerMethod(caller.getName())
-                .file(caller.getPath())
-                .line(caller.getLocation().getStartLine())
-                .isTestCaller(Boolean.TRUE.equals(caller.getIsTest()))
-                .kind(Objects.nonNull(caller.getKind()) ? caller.getKind().getValue() : null)
-                .symbol(caller.getSymbol())
-                .isDeprecated(Boolean.TRUE.equals(caller.getIsDeprecated()))
-                .callSiteCount(CollectionUtils.size(caller.getCallSites()))
-                .build();
     }
     private static ChangeSummary mapChangeSummary(List<FileChangeModel> files, List<CodeBlockChange> codeBlocks, FileContext fileContext) {
         int linesAdded = 0;
@@ -614,7 +341,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         int testLinesDeleted = 0;
         int codeBlocksAdded = 0;
         int codeBlocksModified = 0;
-        int codeBlocksDeleted = 0;
         int testCodeBlocksAdded = 0;
         int testCodeBlocksModified = 0;
         int classesAdded = 0;
@@ -623,7 +349,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         int testClassesModified = 0;
         int filesWithChanges = 0;
         int testFilesWithChanges = 0;
-        Set<String> packagesAffected = Sets.newHashSet();
         for (FileChangeModel file : files) {
             boolean isTest = Boolean.TRUE.equals(file.getIsTest());
             DiffLines lines = fileContext.diffLinesFor(file);
@@ -675,7 +400,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                         }
                     }
                 }
-                extractPackageName(codeUnit).ifPresent(packagesAffected::add);
             }
 
             if (BooleanUtils.or(new boolean[] { fileHasCodeBlockChange, fileHasClassChange, scoredByLines })) {
@@ -701,19 +425,14 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 if (block.isTest()) {
                     testCodeBlocksModified++;
                 }
-            } else if (block.isDelete()) {
-                codeBlocksDeleted++;
             }
         }
 
         return ChangeSummary.builder()
                 .totalFilesChanged(filesWithChanges)
                 .totalLinesChanged(linesAdded + linesDeleted)
-                .linesAdded(linesAdded)
-                .linesDeleted(linesDeleted)
                 .codeBlocksAdded(codeBlocksAdded)
                 .codeBlocksModified(codeBlocksModified)
-                .codeBlocksDeleted(codeBlocksDeleted)
                 .classesAdded(classesAdded)
                 .classesModified(classesModified)
                 .testLinesChanged(testLinesAdded + testLinesDeleted)
@@ -722,7 +441,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .testClassesAdded(testClassesAdded)
                 .testClassesModified(testClassesModified)
                 .testFilesChanged(testFilesWithChanges)
-                .packagesAffected(Lists.newArrayList(packagesAffected))
                 .build();
     }
     private static FileContext buildFileContext(List<FileChangeModel> files) {
@@ -827,9 +545,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                 .tool(Objects.nonNull(diag.getTool()) ? diag.getTool().getValue() : null)
                 .ruleId(diag.getRuleId())
                 .message(diag.getMessage())
-                .category(diag.getCategory())
                 .startLine(startLine)
-                .endLine(endLine)
                 .introducedInCommit(introducedInCommit);
 
         Optional.ofNullable(diag.getSeverity()).map(SubmissionToRequestMapper::mapDiagnosticSeverity).ifPresent(toReturn::severity);
@@ -849,15 +565,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
         builder.nonCommentCodeStatements(Optional.ofNullable(metrics.getNonCommentCodeStatements())
                 .orElse(Optional.ofNullable(metrics.getCodeLines()).orElse(0)));
         builder.directInvocationCount(Optional.ofNullable(metrics.getDirectInvocationCount()).orElse(0));
-        builder.cyclomaticComplexity(Optional.ofNullable(metrics.getCyclomaticComplexity()).orElse(BigDecimal.ZERO.intValue()));
-        builder.cognitiveComplexity(Optional.ofNullable(metrics.getCognitiveComplexity()).orElse(BigDecimal.ZERO.intValue()));
-        builder.parameterCount(Optional.ofNullable(metrics.getParameterCount()).orElse(BigDecimal.ZERO.intValue()));
-        builder.fanOut(Optional.ofNullable(metrics.getFanOut()).orElse(BigDecimal.ZERO.intValue()));
-        builder.npath(Optional.ofNullable(metrics.getNpath()).orElse(BigDecimal.ZERO.longValue()));
-    }
-    private static void mapProjectCoverage(FullProjectCoverageModel projectCoverage, CoverageInfo.CoverageInfoBuilder builder) {
-        builder.projectLineCoverage(Optional.ofNullable(projectCoverage.getLinePercentage()).orElse(BigDecimal.ZERO.doubleValue()));
-        builder.projectBranchCoverage(Optional.ofNullable(projectCoverage.getBranchPercentage()).orElse(BigDecimal.ZERO.doubleValue()));
     }
     private static String resolveEffectivePath(FileChangeModel file) {
         String path = file.getPath();
@@ -871,25 +578,6 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
     }
     private static boolean isExecutable(SymbolKindModel kind) {
         return EXECUTABLE.contains(kind);
-    }
-    private static Optional<String> extractPackageName(CodeUnitModel codeUnit) {
-        return Optional.ofNullable(codeUnit.getJavaInfo()).map(JavaInfoModel::getPackageName);
-    }
-    private static Optional<String> extractClassName(CodeUnitModel codeUnit) {
-        JavaInfoModel java = codeUnit.getJavaInfo();
-        if (Objects.nonNull(java) && Objects.nonNull(java.getClassName())) {
-            return Optional.of(java.getClassName());
-        }
-        return extractClassNameFromSignature(codeUnit.getSignature());
-    }
-    private static Optional<String> extractClassNameFromSignature(String signature) {
-        int lastDot = signature.lastIndexOf('.');
-        if (lastDot <= 0) {
-            return Optional.empty();
-        }
-        String beforeMethod = signature.substring(0, lastDot);
-        int classNameStart = Math.max(beforeMethod.lastIndexOf('/'), beforeMethod.lastIndexOf('.'));
-        return Optional.of(classNameStart >= 0 ? beforeMethod.substring(classNameStart + 1) : beforeMethod);
     }
     /**
      * The language a file is scored in: the one the analysis resolved, else the wire value of the language its path

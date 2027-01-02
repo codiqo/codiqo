@@ -77,7 +77,7 @@ public class QualityRules {
          * a commit that failed the build carries no coverage, duplication or diagnostics, so no bonus may be earned on
          * their absence; the prompt's degraded mode says the same, and the model followed it
          */
-        boolean degraded = Objects.nonNull(request.getBuildFailure());
+        boolean degraded = request.isBuildFailed();
         CpdAnalysis cpd = CpdAnalysis.builder().impact(penaltyOnlyWhen(degraded, preComputed.getCpdRecommendedImpact())).build();
         StaticAnalysisImpact staticAnalysis = StaticAnalysisImpact.builder()
                 .spotbugsIssuesInChanges(preComputed.getStaticAnalysisIntroducedCount())

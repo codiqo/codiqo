@@ -1,16 +1,9 @@
 package io.codiqo.llm.schema;
 
-import java.util.EnumSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-
-import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.lang3.BooleanUtils;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -22,10 +15,6 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class LlmScoringResponse {
-    private static final EnumSet<RiskLevel> HIGH_RISK_LEVELS = EnumSet.of(RiskLevel.HIGH, RiskLevel.VERY_HIGH, RiskLevel.CRITICAL);
-    private static final EnumSet<ModuleType> SHARED_MODULE_TYPES = EnumSet.of(ModuleType.CORE_LIBRARY, ModuleType.SHARED_UTILITY);
-    private static final EnumSet<ExternalImpact> SIGNIFICANT_EXTERNAL_IMPACTS = EnumSet.of(ExternalImpact.MEDIUM, ExternalImpact.HIGH);
-
     private double score;
     private String scoreCalculation;
     private EffortBreakdown effortBreakdown;
@@ -60,39 +49,6 @@ public class LlmScoringResponse {
 
     @Builder.Default
     private List<CodeBlockCategoryView> blockCategories = Lists.newArrayList();
-
-    public boolean hasBlockingBugs() {
-        return Objects.nonNull(bugs) && CollectionUtils.isNotEmpty(bugs.getBlocking());
-    }
-    public boolean isSeniorReviewRequired(int threshold) {
-        return requiresSeniorReview >= threshold;
-    }
-    public boolean isHighRisk() {
-        if (Objects.isNull(riskAssessment) || Objects.isNull(riskAssessment.getRiskLevel())) {
-            return false;
-        }
-        return HIGH_RISK_LEVELS.contains(riskAssessment.getRiskLevel());
-    }
-    public int getTotalBugCount() {
-        if (Objects.isNull(bugs)) {
-            return 0;
-        }
-        return CollectionUtils.size(bugs.getBlocking()) + CollectionUtils.size(bugs.getMajor()) + CollectionUtils.size(bugs.getMinor());
-    }
-    public boolean hasLibraryBreakingChanges() {
-        if (Objects.isNull(blastRadiusAnalysis)) {
-            return false;
-        }
-        boolean isCoreOrShared = SHARED_MODULE_TYPES.contains(blastRadiusAnalysis.getModuleType());
-        boolean hasBreaking = Objects.nonNull(blastRadiusAnalysis.getSignatureChanges()) && blastRadiusAnalysis.getSignatureChanges().isHasBreakingChanges();
-        return BooleanUtils.and(new boolean[]{isCoreOrShared, hasBreaking});
-    }
-    public boolean hasSignificantExternalImpact() {
-        if (Objects.isNull(blastRadiusAnalysis) || Objects.isNull(blastRadiusAnalysis.getExternalImpactEstimate())) {
-            return false;
-        }
-        return SIGNIFICANT_EXTERNAL_IMPACTS.contains(blastRadiusAnalysis.getExternalImpactEstimate());
-    }
 
     public enum ChangeClassification {
         TRIVIAL,
@@ -177,7 +133,6 @@ public class LlmScoringResponse {
     @AllArgsConstructor
     public static class EffortBreakdown {
         private VolumeScore volumeScore;
-        private ComplexityMultiplier complexityMultiplier;
         private double baseEffortScore;
         @Builder.Default
         private List<FileEffortView> fileEfforts = Lists.newArrayList();
@@ -247,8 +202,6 @@ public class LlmScoringResponse {
         private int movedLines;
 
         @Builder.Default
-        private Map<String, String> blockKinds = Maps.newHashMap();
-        @Builder.Default
         private List<Integer> cosmeticAdded = Lists.newArrayList();
         @Builder.Default
         private List<Integer> cosmeticDeleted = Lists.newArrayList();
@@ -280,14 +233,6 @@ public class LlmScoringResponse {
     public static class LinePair {
         private int deleted;
         private int added;
-    }
-
-    @Data
-    @Builder
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class ComplexityMultiplier {
-        private double combinedMultiplier;
     }
 
     public enum CodeBlockCategory {

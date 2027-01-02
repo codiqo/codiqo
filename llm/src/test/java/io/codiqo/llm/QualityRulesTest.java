@@ -112,7 +112,7 @@ class QualityRulesTest {
     void aFailedBuildIsPricedAsABlockingBug() {
         LlmScoringResponse response = withDimensions(5);
         LlmScoringRequest request = withCoverage(100.0);
-        request.setBuildFailure(LlmScoringRequest.BuildFailureInfo.builder().reason("[ERROR] COMPILATION ERROR").build());
+        request.setBuildFailed(true);
 
         rules.apply(response, preComputed(0.0, 0.0), request, NO_BUGS);
 
@@ -126,7 +126,7 @@ class QualityRulesTest {
     }
     @Test
     void aFailedBuildEarnsNoBonusOnMissingData() {
-        LlmScoringRequest request = LlmScoringRequest.builder().buildFailure(LlmScoringRequest.BuildFailureInfo.builder().build()).build();
+        LlmScoringRequest request = LlmScoringRequest.builder().buildFailed(true).build();
         LlmScoringResponse response = new LlmScoringResponse();
         rules.apply(response, preComputed(0.05, -0.04), request, NO_BUGS);
 
@@ -169,9 +169,9 @@ class QualityRulesTest {
     void theToolFindingsArePlacedByTheDiff() {
         LlmScoringRequest.DiagnosticInfo introduced = LlmScoringRequest.DiagnosticInfo.builder()
                 .tool("spotbugs").ruleId("NP_NULL_ON_SOME_PATH").message("possible null").severity(LlmScoringRequest.DiagnosticSeverity.ERROR)
-                .startLine(12).endLine(12).introducedInCommit(true).build();
+                .startLine(12).introducedInCommit(true).build();
         LlmScoringRequest.DiagnosticInfo preExisting = LlmScoringRequest.DiagnosticInfo.builder()
-                .tool("pmd").ruleId("GodClass").severity(LlmScoringRequest.DiagnosticSeverity.NOTE).startLine(1).endLine(80).build();
+                .tool("pmd").ruleId("GodClass").severity(LlmScoringRequest.DiagnosticSeverity.NOTE).startLine(1).build();
         LlmScoringRequest.DiagnosticInfo otherTool = LlmScoringRequest.DiagnosticInfo.builder().tool("errorprone").ruleId("MissingOverride").startLine(5).build();
         LlmScoringRequest request = withCoverage(90.0);
         request.setCodeBlockChanges(List.of(
@@ -198,9 +198,9 @@ class QualityRulesTest {
     void aJudgedStaticAnalysisReviewKeepsItsVerdictsAndGetsTheRest() {
         LlmScoringRequest.DiagnosticInfo introduced = LlmScoringRequest.DiagnosticInfo.builder()
                 .tool("spotbugs").ruleId("NP_NULL_ON_SOME_PATH").severity(LlmScoringRequest.DiagnosticSeverity.ERROR)
-                .startLine(12).endLine(12).introducedInCommit(true).build();
+                .startLine(12).introducedInCommit(true).build();
         LlmScoringRequest.DiagnosticInfo preExisting = LlmScoringRequest.DiagnosticInfo.builder()
-                .tool("pmd").ruleId("GodClass").severity(LlmScoringRequest.DiagnosticSeverity.NOTE).startLine(1).endLine(80).build();
+                .tool("pmd").ruleId("GodClass").severity(LlmScoringRequest.DiagnosticSeverity.NOTE).startLine(1).build();
         LlmScoringRequest request = withCoverage(90.0);
         request.setCodeBlockChanges(List.of(LlmScoringRequest.CodeBlockChange.builder().file("a/Service.java").diagnostics(List.of(introduced, preExisting)).build()));
 
