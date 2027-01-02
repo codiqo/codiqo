@@ -32,6 +32,7 @@ import io.codiqo.maven.timemachine.TimeMachineConfig;
 import io.codiqo.submit.CodiqoAccess;
 import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitIndexRun;
+import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 
 @Mojo(name = "index-commits",
@@ -141,7 +142,7 @@ public class IndexCommitsMojo extends AbstractMojo {
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
                     MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
-                    Optional.ofNullable(sourceHashKey),
+                    Optional.ofNullable(sourceHashKey).flatMap(Env::resolve),
                     log).server(args, projectCode);
             server.login();
 

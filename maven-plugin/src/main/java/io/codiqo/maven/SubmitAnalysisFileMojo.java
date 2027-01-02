@@ -27,6 +27,7 @@ import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.submit.CodiqoAccess;
+import io.codiqo.util.Env;
 
 @Mojo(name = "submit-analysis-file",
         requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME,
@@ -99,7 +100,7 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
                     MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
-                    Optional.ofNullable(sourceHashKey),
+                    Optional.ofNullable(sourceHashKey).flatMap(Env::resolve),
                     new MavenMessageReporter(getLog())).server(args, submission.getProject().getCode())
                             .submit(submission, Optional.empty());
             getLog().info(String.format("accepted analysis id: %s status: %s", response.getAnalysisId(), response.getStatus()));

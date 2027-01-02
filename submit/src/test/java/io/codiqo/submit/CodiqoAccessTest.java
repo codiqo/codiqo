@@ -52,7 +52,7 @@ class CodiqoAccessTest {
     }
     @Test
     void aHiddenRunNeedsItsKey() {
-        CodiqoAccess access = access("http://127.0.0.1:1", Optional.of("true"), Optional.of("env:CODIQO_TEST_VARIABLE_NOBODY_SETS"));
+        CodiqoAccess access = access("http://127.0.0.1:1", Optional.of("true"), Optional.empty());
 
         assertThrows(IllegalArgumentException.class, () -> access.server(new RunArgs(), PROJECT));
     }
@@ -90,6 +90,11 @@ class CodiqoAccessTest {
         IOException err = assertThrows(IOException.class, () -> access.halt(new RunArgs(), PROJECT, StringUtils.repeat('a', 40), "deadline reached", StringUtils.EMPTY));
 
         assertEquals("no login", err.getMessage());
+    }
+    /** Gradle's daemon has read the variable by now, and what a secret holds is not codiqo's to interpret */
+    @Test
+    void aKeyThatLooksLikeAVariableIsStillTheKey() {
+        assertTrue(access("http://127.0.0.1:1", Optional.of("true"), Optional.of("env:" + KEY.orElseThrow())).server(new RunArgs(), PROJECT).hidesSource());
     }
     private static CodiqoAccess access(String apiUrl, Optional<String> sourceHidden, Optional<String> key) {
         return new CodiqoAccess(apiUrl, RunArgs.DEFAULT_RESOURCE_URL, () -> new ApiKeyCredential("test-api-key"), sourceHidden, key, LOG);

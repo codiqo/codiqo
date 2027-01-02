@@ -115,6 +115,13 @@ class NodeCliTest {
 
         assertTrue(err.getMessage().startsWith(StringUtils.substringBefore(argument, "=")), err.getMessage());
     }
+    /** taken for the key itself, the variable's name would hash every name of the project under something anybody can read */
+    @Test
+    void aKeyInAVariableNobodySetsIsNoKey() {
+        Arguments arguments = new Arguments(List.of("codiqo.sourceHidden=true", "codiqo.sourceHashKey=env:CODIQO_TEST_VARIABLE_NOBODY_SETS"));
+
+        assertThrows(IllegalArgumentException.class, () -> NodeCli.access(arguments, new SlfLogFactory().getLogger(NodeCli.class)).server(new RunArgs(), "acme:shop"));
+    }
     /** a run killed from outside leaves its last words in the log, and no exception to halt the project with */
     @Test
     void aKilledRunHaltsTheProjectWithTheEndOfItsLog(@TempDir File directory) throws Exception {

@@ -11,7 +11,6 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.submit.auth.CodiqoApiClients;
 import io.codiqo.submit.auth.CodiqoCredential;
-import io.codiqo.util.Env;
 
 /**
  * Where a run finds Codiqo, as whom, and whether its source may leave: the one way a Maven goal, a Gradle task and a Node
@@ -31,7 +30,9 @@ public final class CodiqoAccess {
     /**
      * @param credentialSource asked when the first call to Codiqo needs it, not before
      * @param sourceHidden the switch as it was written, empty only when nobody gave it
-     * @param sourceHashKey the key or the {@code env:VAR} that holds it, which only a run that hides its source needs
+     * @param sourceHashKey the key itself, which only a run that hides its source needs. The caller reads an {@code env:VAR},
+     *        since Gradle's daemon has done it by now: read a second time here, a key that starts with {@code env:} would
+     *        be taken for a variable
      */
     public CodiqoAccess(
             String apiUrl,
@@ -61,7 +62,7 @@ public final class CodiqoAccess {
                 args.getConnectTimeout().toSeconds(),
                 args.getReadTimeout().toSeconds(),
                 projectCode,
-                SourceHiding.of(hidden, sourceHashKey.flatMap(Env::resolve)),
+                SourceHiding.of(hidden, sourceHashKey),
                 log);
     }
     /**

@@ -36,6 +36,7 @@ import io.codiqo.submit.outcome.CommitOutcome;
 import io.codiqo.submit.outcome.CommitRun;
 import io.codiqo.submit.outcome.LanguageStarter;
 import io.codiqo.submit.outcome.ReviewStarter;
+import io.codiqo.util.Env;
 import io.codiqo.util.Fetch;
 import io.codiqo.util.JGit;
 import io.codiqo.util.RepositoryUrls;
@@ -153,7 +154,7 @@ public class NodeCli {
                 /** never the browser itself: a CI has nobody at its terminal */
                 () -> CodiqoCredentials.resolve(apiKey, authUrl, resourceUrl, false, log).orElseThrow(() -> new IOException(ERR_NO_CREDENTIAL)),
                 arguments.written("codiqo.sourceHidden"),
-                arguments.take("codiqo.sourceHashKey"),
+                arguments.take("codiqo.sourceHashKey").flatMap(Env::resolve),
                 log);
     }
     /**

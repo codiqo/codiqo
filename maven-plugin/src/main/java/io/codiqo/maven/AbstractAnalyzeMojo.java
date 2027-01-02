@@ -43,6 +43,7 @@ import io.codiqo.client.model.ClientInfoModel;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.submit.CodiqoAccess;
+import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 
 public abstract class AbstractAnalyzeMojo extends AbstractMojo {
@@ -355,7 +356,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
                 resourceUrl,
                 () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
                 MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
-                Optional.ofNullable(sourceHashKey),
+                Optional.ofNullable(sourceHashKey).flatMap(Env::resolve),
                 new MavenMessageReporter(getLog()));
     }
     /** Aether normalises a null version to the empty string, so a missing entry resolves to nothing with no signal why */
