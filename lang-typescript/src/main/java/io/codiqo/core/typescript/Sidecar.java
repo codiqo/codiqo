@@ -13,14 +13,18 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.logging.Log;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.node.NodeDistributions;
 import io.codiqo.util.Fetch;
@@ -42,16 +46,29 @@ public class Sidecar implements Closeable {
      */
     private static final JsonMapper JSON = JsonMapper.builder().enable(JsonWriteFeature.ESCAPE_NON_ASCII).build();
 
+    /**
+     * The questions whose answer the process keeps for later ones: the open program for {@code navigate} and
+     * {@code callers}, the chosen units for {@code tokens}. One started in its place is asked them again; a method of
+     * {@code main.cjs} that keeps something has to be named here, or the questions after a restart fail.
+     */
+    private static final Set<String> KEPT = Set.of("open", "sharing");
+
     /** holds what the process runs and writes, and is deleted when it ends */
     private final Path directory;
     private final File errors;
-    private final Process process;
-    private final BufferedWriter requests;
-    private final BufferedReader answers;
+    private final List<String> command;
+    private final Log log;
+    private volatile Process process;
+    private volatile boolean closed;
+    private BufferedWriter requests;
+    private BufferedReader answers;
+    /** the last of each of {@link #KEPT} the process answered, in the order they were asked */
+    private final Map<String, Object> kept = Maps.newLinkedHashMap();
 
     @VisibleForTesting
-    public Sidecar(Path directory, Path node, Path typescript) throws IOException {
+    public Sidecar(Path directory, Path node, Path typescript, Log log) throws IOException {
         this.directory = Objects.requireNonNull(directory);
+        this.log = Objects.requireNonNull(log);
         for (String script : SCRIPTS) {
             try (InputStream in = Objects.requireNonNull(Sidecar.class.getResourceAsStream("/io/codiqo/typescript/" + script), script)) {
                 Files.copy(in, directory.resolve(script));
@@ -59,28 +76,52 @@ public class Sidecar implements Closeable {
         }
 
         errors = directory.resolve("errors.log").toFile();
-        process = NodeDistributions.process(List.of(
+        command = List.of(
                 node.toString(),
                 "--max-old-space-size=" + RunArgs.TYPESCRIPT_HEAP_MB,
                 "--stack-size=" + RunArgs.TYPESCRIPT_STACK_KB,
                 directory.resolve("main.cjs").toString(),
-                typescript.toString()))
-                .directory(directory.toFile())
-                .redirectError(errors)
-                .start();
-        requests = process.outputWriter(StandardCharsets.UTF_8);
-        answers = process.inputReader(StandardCharsets.UTF_8);
+                typescript.toString());
+        startProcess();
     }
     public synchronized <T> List<T> ask(String method, Object params, Class<T> element) throws IOException {
         return JSON.convertValue(ask(method, params), listOf(element));
     }
+    /**
+     * A process that ended is started again for the next question. The review's agents and the analysis ask the same one,
+     * so a lookup that ran it out of memory would otherwise fail the analysis of a commit that can be analysed, and halt
+     * its project. The question it ended on fails: asked again, it would end the next process as well.
+     */
     public synchronized JsonNode ask(String method, Object params) throws IOException {
+        if (BooleanUtils.and(new boolean[] { BooleanUtils.negate(closed), BooleanUtils.negate(process.isAlive()) })) {
+            log.warn("the TypeScript reader ended after its last answer, so it is started again");
+            startProcess();
+            for (Map.Entry<String, Object> question : kept.entrySet()) {
+                exchange(question.getKey(), question.getValue());
+            }
+        }
+
+        JsonNode toReturn = exchange(method, params);
+        if (KEPT.contains(method)) {
+            kept.put(method, params);
+        }
+        return toReturn;
+    }
+    private void startProcess() throws IOException {
+        process = NodeDistributions.process(command).directory(directory.toFile()).redirectError(errors).start();
+        requests = process.outputWriter(StandardCharsets.UTF_8);
+        answers = process.inputReader(StandardCharsets.UTF_8);
+    }
+    private JsonNode exchange(String method, Object params) throws IOException {
         requests.write(JSON.writeValueAsString(Map.of("method", method, "params", params)));
         requests.write(CharUtils.LF);
         requests.flush();
 
         String line = answers.readLine();
         if (Objects.isNull(line)) {
+            /** its output closes before it has ended, and the next question would take it for alive */
+            process.destroy();
+            NodeDistributions.exitCode(process);
             throw new IOException("the TypeScript reader ended while answering " + method + ": " + Files.readString(errors.toPath(), StandardCharsets.UTF_8));
         }
         JsonNode answer = JSON.readTree(line);
@@ -91,6 +132,7 @@ public class Sidecar implements Closeable {
     }
     @Override
     public void close() throws IOException {
+        closed = true;
         process.destroy();
         try {
             NodeDistributions.exitCode(process);
@@ -102,7 +144,7 @@ public class Sidecar implements Closeable {
     public static Sidecar start(LogFactory logFactory, Fetch fetch) throws IOException {
         Path directory = Files.createTempDirectory("codiqo-typescript");
         try {
-            return new Sidecar(directory, node(directory, logFactory, fetch), typescript(directory, logFactory, fetch));
+            return new Sidecar(directory, node(directory, logFactory, fetch), typescript(directory, logFactory, fetch), logFactory.getLogger(Sidecar.class));
         } catch (Exception err) {
             /** the caller gets nothing to close, so a full disk would keep the half copy that filled it */
             FileUtils.deleteQuietly(directory.toFile());

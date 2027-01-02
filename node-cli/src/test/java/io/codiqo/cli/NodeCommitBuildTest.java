@@ -9,7 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,29 @@ class NodeCommitBuildTest {
             File clone = new File(StringUtils.substringAfterLast(StringUtils.substringBefore(err.getMessage(), "] exited with"), ", "));
             assertEquals("work", clone.getName(), err.getMessage());
             assertFalse(clone.getParentFile().exists());
+        }
+    }
+    /** closing comes after the commit was reported, so what it throws would take the place of the commit's outcome */
+    @Test
+    void aCheckoutThatCannotBeDeletedIsLeftBehind(@TempDir File directory) throws Exception {
+        RunArgs args = new RunArgs();
+        try (Git git = Git.init().setDirectory(directory).call(); Fetch fetch = new Fetch(args)) {
+            write(directory, "src/a.ts", "export const a = 1\n");
+            args.setCommitId(commit(git));
+            args.setGit(git.getRepository());
+
+            AutoCloseable checkout = new NodeCommitBuild(args, Optional.empty(), fetch, new SlfLogFactory()).checkout();
+            File clone = args.getGit().getWorkTree();
+            Path parent = clone.getParentFile().toPath();
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("---------"));
+            try {
+                checkout.close();
+                assertEquals(git.getRepository(), args.getGit());
+            } finally {
+                Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwx------"));
+            }
+            assertTrue(clone.exists());
+            FileUtils.deleteDirectory(parent.toFile());
         }
     }
     /** the build's surefire configuration gives Git the filter of a machine that has git-lfs */

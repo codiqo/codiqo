@@ -1,6 +1,7 @@
 package io.codiqo.submit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,8 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.client.ApiException;
 import io.codiqo.client.model.AnalysisAcceptedModel;
+import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.client.model.AnalysisExcludeModel;
 import io.codiqo.client.model.AnalysisResultModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.client.model.BugsModel;
@@ -44,6 +47,7 @@ import io.codiqo.client.model.FileChangeModel;
 import io.codiqo.client.model.LocalReviewModel;
 import io.codiqo.client.model.ProjectModel;
 import io.codiqo.submit.auth.ApiKeyCredential;
+import io.codiqo.submit.outcome.CompileFailure;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -72,6 +76,45 @@ class AnalysisSubmitterTest {
     @AfterEach
     void stopServer() {
         server.stop(0);
+    }
+    /** a build that cannot reach its registry prints the URL it tried, with the password the Maven settings gave it */
+    @Test
+    void aFailedBuildIsSentWithoutTheRegistryPassword(@TempDir Path home) throws Exception {
+        String password = "Reg1stry-Passw0rd";
+        Files.createDirectory(home.resolve(".m2"));
+        Files.writeString(home.resolve(".m2").resolve("settings.xml"),
+                "<settings><servers><server><id>registry</id><username>ci</username><password>" + password + "</password></server></servers></settings>");
+        server.createContext("/api/v1", exchange -> {
+            RecordedRequest request = RecordedRequest.from(exchange);
+            recorded.add(request);
+            if (Strings.CS.endsWith(request.path, "/uploads")) {
+                respond(exchange, 404, JSON.objectNode().put("message", "not found").toString());
+            } else {
+                respond(exchange, 201, jsonAcceptedBody(UUID.randomUUID(), "accepted"));
+            }
+        });
+        String reason = "could not read https://ci:" + password + "@registry.example.com";
+
+        String userHome = System.setProperty("user.home", home.toString());
+        try {
+            AnalysisSubmitter.exclude(serverUrl(), new ApiKeyCredential(API_KEY), 5, 5, "codiqo-test", SHA, new AnalysisExcludeModel()
+                    .reason(reason)
+                    .category(AnalysisExcludeCategory.BUILD_FAILURE)
+                    .detail(reason + StringUtils.LF + "BUILD FAILURE")
+                    .files(List.of()), SourceHiding.NONE, LOG);
+            AnalysisSubmissionModel submission = sampleSubmission();
+            submission.setBuildFailure(SubmissionAssembly.buildFailure(reason, AnalysisExcludeCategory.BUILD_FAILURE, reason + StringUtils.LF + "BUILD FAILURE", CompileFailure.none()));
+            AnalysisSubmitter.submit(serverUrl(), new ApiKeyCredential(API_KEY), 5, 5, submission, SourceHiding.NONE, LOG);
+        } finally {
+            System.setProperty("user.home", userHome);
+        }
+
+        assertEquals(3, recorded.size());
+        for (RecordedRequest request : recorded) {
+            assertFalse(Strings.CS.contains(request.body, password), request.body);
+            assertTrue(Strings.CS.contains(request.body, "could not read https://ci:***@registry.example.com"), request.body);
+            assertTrue(Strings.CS.contains(request.body, "BUILD FAILURE"), request.body);
+        }
     }
     /** a server without staged uploads answers the open call 404, and the submission goes in one request as before */
     @Test

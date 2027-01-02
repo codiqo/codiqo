@@ -14,12 +14,15 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -30,6 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.event.Level;
 
 import com.google.common.collect.Maps;
+import com.google.common.collect.MoreCollectors;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.code.CodeBlockInfo;
@@ -68,7 +72,7 @@ class TypeScriptLanguageSpecTest {
     }
     @BeforeEach
     void start() throws IOException {
-        sidecar = new Sidecar(Files.createTempDirectory("codiqo-typescript"), node, typescript);
+        sidecar = new Sidecar(Files.createTempDirectory("codiqo-typescript"), node, typescript, new NoopLog());
     }
     @AfterEach
     void stop() throws IOException {
@@ -1123,6 +1127,39 @@ class TypeScriptLanguageSpecTest {
         assertTrue(refusal(() -> hurried.callers("save.ts", 1, "save")).startsWith("the compiler did not find the callers of `save` within 0 s"));
         assertEquals(List.of("use.ts:2"), places(navigation.callers("save.ts", 1, "save")), "the compiler goes on to answer the next one");
     }
+    /** the review's agents and the analysis ask the same process, so a lookup that ends it must not end the analysis */
+    @Test
+    void aProcessThatEndedIsStartedAgainWithWhatItHeld() throws Exception {
+        Path save = write("save.ts", "export function save() { return 1 }\nexport function load() { return 2 }\n");
+        write("use.ts", "import { save } from './save'\nexport const press = () => { return save() }\n");
+        CodeNavigation navigation = navigation("save.ts", "use.ts");
+        List<String> chosen = tokens(save, 0);
+
+        endProcess();
+        assertEquals(chosen, chosenTokens(save), "the units chosen for copy-paste detection");
+        endProcess();
+        assertEquals(List.of("use.ts:2"), places(navigation.callers("save.ts", 1, "save")), "the open program");
+    }
+    /** a question the process ends on fails, and the next one is answered */
+    @Test
+    void aProcessThatEndsWhileItAnswersFailsThatQuestionAlone() throws Exception {
+        Path save = write("save.ts", "export function save() { return 1 }\n");
+        ProcessHandle reader = reader();
+        /** stopped, it takes the question and cannot answer it before it is ended */
+        assertEquals(0, new ProcessBuilder("kill", "-STOP", String.valueOf(reader.pid())).start().waitFor());
+        CompletableFuture<Void> ended = CompletableFuture.runAsync(reader::destroyForcibly, CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
+
+        assertThrows(IOException.class, () -> units("save.ts", Files.readString(save)));
+        ended.join();
+        assertEquals(Set.of("save"), units("save.ts", Files.readString(save)).keySet());
+    }
+    @Test
+    void aClosedProcessIsNotStartedAgain() throws Exception {
+        sidecar.close();
+
+        assertThrows(IOException.class, () -> sidecar.ask("units", Map.of("files", List.of())));
+        assertTrue(ProcessHandle.current().children().noneMatch(TypeScriptLanguageSpecTest::isReader));
+    }
     @Test
     void anAnswerShowsTheLineItNames() throws IOException {
         write("lines.ts", "const a = 1" + LINE_SEPARATOR + "const b = 2" + PARAGRAPH_SEPARATOR + "export function third() { return a + b }\nexport function fourth() { return third() }\n");
@@ -1205,8 +1242,22 @@ class TypeScriptLanguageSpecTest {
     /** @param changed where the changed units of the file start */
     private List<String> tokens(Path file, Integer... changed) throws IOException {
         sidecar.ask("sharing", Map.of("changed", Map.of(file.toString(), List.of(changed)), "files", strings(file), "window", 1));
+        return chosenTokens(file);
+    }
+    private List<String> chosenTokens(Path file) throws IOException {
         JsonNode tokens = sidecar.ask("tokens", Map.of("path", file.toString(), "text", Files.readString(file)));
         return IntStream.range(0, tokens.size() / 3).mapToObj(i -> tokens.get(i * 3).asString()).toList();
+    }
+    private static void endProcess() throws Exception {
+        ProcessHandle reader = reader();
+        reader.destroyForcibly();
+        reader.onExit().get(10, TimeUnit.SECONDS);
+    }
+    private static ProcessHandle reader() {
+        return ProcessHandle.current().children().filter(TypeScriptLanguageSpecTest::isReader).collect(MoreCollectors.onlyElement());
+    }
+    private static boolean isReader(ProcessHandle process) {
+        return process.info().command().filter(command -> Strings.CS.endsWith(command, "/bin/node")).isPresent();
     }
     private CodeNavigation navigation(String... files) throws IOException {
         open(Arrays.stream(files).map(root::resolve).toArray(Path[]::new));

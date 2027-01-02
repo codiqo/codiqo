@@ -120,7 +120,12 @@ public final class NodeCommitBuild implements CommitBuild {
         return () -> {
             args.setGit(original);
             checkedOut.close();
-            FileUtils.deleteDirectory(temp);
+            /** the commit is settled and reported by now, so a clone that will not delete must not turn it into a failed run */
+            try {
+                FileUtils.deleteDirectory(temp);
+            } catch (IOException err) {
+                log.warn("could not delete the analysis checkout %s, leaving it behind: %s", temp, err);
+            }
         };
     }
     @Override
