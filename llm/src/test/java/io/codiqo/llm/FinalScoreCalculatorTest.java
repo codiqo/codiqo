@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -12,6 +13,7 @@ import java.util.stream.IntStream;
 
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Test;
 
 import com.google.common.base.Joiner;
@@ -22,6 +24,7 @@ import io.codiqo.api.RunArgs;
 import io.codiqo.api.diff.CommentSyntax;
 import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.metrics.DriverScore;
+import io.codiqo.lang.config.FileKinds;
 import io.codiqo.llm.MovedLineDetector.MoveCandidate;
 import io.codiqo.llm.VolumeScoreCalculator.CodeBlockEffort;
 import io.codiqo.llm.VolumeScoreCalculator.FileEffort;
@@ -302,8 +305,199 @@ class FinalScoreCalculatorTest {
         assertEquals(1, blocksOf(inside).getFirst().getEffectiveLinesChanged());
 
         LlmScoringResponse across = new LlmScoringResponse();
-        calculator.applyRules(across, scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13), requestWithFileChangeAndDiff("Foo.java", 1, 1, hunk(119, 57, "-a(1);", "+a(2);")), noBugs());
-        assertEquals(2, blocksOf(across).getFirst().getEffectiveLinesChanged(), "the deleted side, old line 120, lies outside the block");
+        calculator.applyRules(across, scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13), requestWithFileChangeAndDiff("Foo.java", 2, 2, hunk(53, 53, "-void a(int i) {", "-b(1);", "+void a(long i) {", "+b(2);")), noBugs());
+        assertEquals(2, blocksOf(across).getFirst().getEffectiveLinesChanged(), "the deleted side is counted where the block's signature is, outside its body");
+    }
+    @Test
+    void aPairBelowLinesAddedEarlierInTheFileStillCollapses() {
+        LlmScoringResponse response = new LlmScoringResponse();
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithBlockBody("Foo.java", 100.0, 2, 55, 67, 13), requestWithFileChangeAndDiff("Foo.java", 1, 1, hunk(19, 57, "-a(1);", "+a(2);")), noBugs());
+
+        assertEquals(1, blocksOf(response).getFirst().getEffectiveLinesChanged(), "old line 20 is where new line 58 was before the lines above it came in");
+    }
+    /** the unit around a nested one never counted the nested unit's annotation, whose line lies above the nested body */
+    @Test
+    void aPairOnANestedUnitsAnnotationDoesNotCollapseInTheUnitAroundIt() {
+        CodeBlockEffort outer = blockEffort("Foo.java", "outer", 2, 5, 12, 8).toBuilder().deletedCallAnchors(Set.of(6)).build();
+        CodeBlockEffort inner = blockEffort("Foo.java", "run", 0, 8, 10, 3);
+        LlmScoringResponse response = new LlmScoringResponse();
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithBlocks("Foo.java", outer, inner), requestWithFileChangeAndDiff("Foo.java", 2, 2, Joiner.on(StringUtils.LF).join("--- a/File", "+++ b/File",
+                "@@ -6 +6 @@", "-a(1);", "+a(2);", "@@ -7 +7 @@", "-@Old", "+@New")), noBugs());
+
+        assertEquals(1, blocksOf(response).getFirst().getEffectiveLinesChanged(), "only the pair on line 6 was counted twice");
+    }
+    /**
+     * Two calls wrapped into an anonymous class: every deleted line of the hunk is anchored at its first added line, so
+     * only the added side tells that the second pair stands on the nested unit's annotation. The unit around it counted
+     * the added lines 6 and 11 and both deleted ones.
+     */
+    @Test
+    void aPairOnANestedUnitsAnnotationInTheSameHunkDoesNotCollapseInTheUnitAroundIt() {
+        CodeBlockEffort outer = blockEffort("Foo.java", "outer", 4, 5, 12, 8).toBuilder().nestedRanges(List.of(new int[] { 7, 10 })).build();
+        CodeBlockEffort inner = blockEffort("Foo.java", "run", 0, 8, 10, 3);
+        LlmScoringResponse response = new LlmScoringResponse();
+
+        new FinalScoreCalculator(new RunArgs(), NoopLog.INSTANCE).applyRules(response, scoresWithBlocks("Foo.java", outer, inner), requestWithFileChangeAndDiff("Foo.java", 6, 2, Joiner.on(StringUtils.LF).join("--- a/File", "+++ b/File",
+                "@@ -6,2 +6,6 @@", "-a(1);", "-b(1);", "+exec(new Runnable() {", "+@Override", "+public void run() {", "+c(1);", "+}", "+});")), noBugs());
+
+        assertEquals(3, blocksOf(response).getFirst().getEffectiveLinesChanged(), "only the pair on line 6 was counted twice");
+    }
+    @Test
+    void aValueChangedBesideARemovalAndARespacedLineNeverLowersWhatTheFileEarns() {
+        String removal = Joiner.on(StringUtils.LF).join("--- a/File", "+++ b/File",
+                "@@ -1,3 +1,3 @@", " context", "-export const A = f( 1);", "+export const A = f(1);", " context2",
+                "@@ -40,6 +40,2 @@", " context", "-interface Unused {", "-  name: string;", "-  size: number;", "-}", " context2");
+        String oneValue = Joiner.on(StringUtils.LF).join(removal, "@@ -60,3 +56,3 @@", " context", "-export const B = 1;", "+export const B = 2;", " context2");
+        String twoValues = Joiner.on(StringUtils.LF).join(oneValue, "@@ -80,3 +76,3 @@", " context", "-export const C = 1;", "+export const C = 2;", " context2");
+
+        assertEquals(1.0, linesPaid(outsideUnits("types.ts", 1, 5, removal)), 0.001);
+        assertEquals(1.0, linesPaid(outsideUnits("types.ts", 2, 6, oneValue)), 0.001);
+        assertEquals(2.0, linesPaid(outsideUnits("types.ts", 3, 7, twoValues)), 0.001);
+    }
+    @Test
+    void aValueChangedOutsideTheUnitsPaysTheSameBesideAUnitRemovedFromItsFile() {
+        String value = hunk(10, 10, "-export const LIMIT = 1;", "+export const LIMIT = 2;");
+        String beside = Joiner.on(StringUtils.LF).join(value,
+                "@@ -40,12 +40,2 @@", " context", "-function a() {", "-  b(1);", "-  c(2);", "-  d(3);", "-  e(4);", "-  f(5);", "-  g(6);", "-  h(7);", "-  i(8);", "-}", " context2");
+
+        assertEquals(1.0, linesPaid(outsideUnits("limits.ts", 1, 1, value)), 0.001);
+        assertEquals(1.0, linesPaid(outsideUnits("limits.ts", 1, 11, beside)), 0.001, "a removal is no value anyone wrote");
+    }
+    @Test
+    void respacedLinesDoNotUseUpTheLimitForCodeOutsideTheUnits() {
+        int respaced = new RunArgs().getLinesOutsideUnitsMax();
+        List<String> lines = Lists.newArrayList("--- a/File", "+++ b/File");
+        for (int i = 0; i < respaced; i++) {
+            int line = 10 * i + 1;
+            lines.addAll(List.of("@@ -" + line + ",3 +" + line + ",3 @@", " context", "-export const A" + i + " = f( " + i + ");", "+export const A" + i + " = f(" + i + ");", " context2"));
+        }
+        FileChange formatted = outsideUnits("formatted.ts", respaced, respaced, Joiner.on(StringUtils.LF).join(lines));
+        FileChange changed = outsideUnits("limits.ts", 1, 1, hunk(10, 10, "-export const LIMIT = 1;", "+export const LIMIT = 2;"));
+
+        assertEquals(1.0, linesPaid(formatted, changed), 0.001);
+    }
+    /** neighbouring re-spaced lines are confirmed as moved, which costs a fraction of a line and not nothing */
+    @Test
+    void movedLinesOutsideTheUnitsAreLimitedBeforeTheirDiscount() {
+        RunArgs args = new RunArgs();
+        int rows = 5 * args.getLinesOutsideUnitsMax();
+        List<String> lines = Lists.newArrayList();
+        for (int i = 0; i < rows; i++) {
+            lines.add("-export const A" + i + " = f( " + i + ");");
+        }
+        for (int i = 0; i < rows; i++) {
+            lines.add("+export const A" + i + " = f(" + i + ");");
+        }
+
+        assertEquals(args.getLinesOutsideUnitsMax() * args.getMovedLineCoefficient(), linesPaid(outsideUnits("table.ts", rows, rows, hunk(10, 10, lines.toArray(String[]::new)))), 0.001);
+    }
+    /**
+     * Files of changed values, new constants, re-spaced lines, removals and runs of lines moved within the file: what a
+     * commit earns never passes the limit, never falls when its author writes one line more, and never falls when a
+     * formatter touches a file beside it.
+     */
+    @Test
+    void moreWorkOutsideTheUnitsNeverEarnsLess() {
+        Random random = new Random(7);
+        double limit = new RunArgs().getLinesOutsideUnitsMax();
+        /** the effort is rounded to a hundredth before linesPaid takes the discount out of it again */
+        double rounding = 0.011 / new RunArgs().getConfigFileScoreMultiplier();
+        for (int i = 0; i < 300; i++) {
+            List<FileChange> files = Lists.newArrayList();
+            for (int file = 0; file <= random.nextInt(3); file++) {
+                files.add(table("t" + file + ".ts", random.nextInt(60), random.nextInt(60), random.nextInt(60), random.nextInt(60), random.nextInt(2) * random.nextInt(200)));
+            }
+            double before = linesPaid(files.toArray(FileChange[]::new));
+            assertTrue(before <= limit + rounding, "paid " + before);
+
+            files.add(table("value.ts", 1, 0, 0, 0, 0));
+            double value = linesPaid(files.toArray(FileChange[]::new));
+            assertTrue(value >= before - rounding, "a changed value lowered " + before + " to " + value);
+
+            files.add(table("formatted.ts", 0, 0, 1 + random.nextInt(100), 0, 1 + random.nextInt(200)));
+            double formatted = linesPaid(files.toArray(FileChange[]::new));
+            assertTrue(formatted >= value - rounding, "a formatter pass lowered " + value + " to " + formatted);
+        }
+    }
+    /** every kind of change stands in hunks of its own, and only the re-spaced run is one block, which reads as moved */
+    private static FileChange table(String file, int changed, int added, int respaced, int removed, int respacedRun) {
+        List<String> lines = Lists.newArrayList("--- a/File", "+++ b/File");
+        int line = 1;
+        for (int i = 0; i < Math.max(Math.max(changed, added), Math.max(respaced, removed)); i++) {
+            String name = "export const A" + i + " = f(";
+            List<List<String>> hunks = Lists.newArrayList();
+            if (i < changed) {
+                hunks.add(List.of("-" + name + "1);", "+" + name + "2);"));
+            }
+            if (i < added) {
+                hunks.add(List.of("+" + name + "3);"));
+            }
+            if (i < respaced) {
+                hunks.add(List.of("-" + name + " 4);", "+" + name + "4);"));
+            }
+            if (i < removed) {
+                hunks.add(List.of("-" + name + "5);"));
+            }
+            for (List<String> hunk : hunks) {
+                lines.add("@@ -" + line + " +" + line + " @@");
+                lines.add(" context");
+                lines.addAll(hunk);
+                lines.add(" context2");
+                line += 10;
+            }
+        }
+        lines.add("@@ -" + line + " +" + line + " @@");
+        lines.add(" context");
+        IntStream.range(0, respacedRun).forEach(i -> lines.add("-export const R" + i + " = f( " + i + ");"));
+        IntStream.range(0, respacedRun).forEach(i -> lines.add("+export const R" + i + " = f(" + i + ");"));
+        return outsideUnits(file, changed + added + respaced + respacedRun, changed + respaced + removed + respacedRun, Joiner.on(StringUtils.LF).join(lines));
+    }
+    /** a thousand re-spaced lines, ten apart so none reads as moved, beside one changed value */
+    @Test
+    void theFiguresBesideTheScoreCountTheLinesPaidFor() {
+        LlmScoringResponse response = scored(table("formatted.ts", 0, 0, 1000, 0, 0), table("limits.ts", 1, 0, 0, 0, 0));
+
+        assertEquals(1, response.getEffortBreakdown().getVolumeScore().getLinesModified());
+        Map<String, Double> scaledLines = response.getEffortBreakdown().getFileEfforts().stream()
+                .flatMap(file -> file.getCodeBlockEfforts().stream().map(block -> Pair.of(file.getFile(), block.getScaledLines())))
+                .collect(Collectors.toMap(Pair::getLeft, Pair::getRight));
+        assertEquals(Map.of("formatted.ts", 0.0, "limits.ts", 1.0), scaledLines);
+    }
+    @Test
+    void aTableMovedToAnotherFileEarnsWhatItEarnsMovedWithinItsOwn() {
+        int rows = 20;
+        String[] removed = IntStream.range(0, rows).mapToObj(i -> "-export const ROW" + i + " = f(" + i + ", 'row');").toArray(String[]::new);
+        String[] added = IntStream.range(0, rows).mapToObj(i -> "+export const ROW" + i + " = f(" + i + ", 'row');").toArray(String[]::new);
+        String value = hunk(10, 10, "-export const LIMIT = 1;", "+export const LIMIT = 2;");
+        String out = Joiner.on(StringUtils.LF).join("@@ -40 +40 @@", " context", (Object[]) removed);
+        String in = Joiner.on(StringUtils.LF).join("@@ -90 +70 @@", " context", (Object[]) added);
+
+        double moved = 1.0 + rows * new RunArgs().getMovedLineCoefficient();
+        assertEquals(moved, linesPaid(outsideUnits("a.ts", 1 + rows, 1 + rows, Joiner.on(StringUtils.LF).join(value, out, in))), 0.04);
+        assertEquals(moved, linesPaid(outsideUnits("a.ts", 1, 1 + rows, Joiner.on(StringUtils.LF).join(value, out)), outsideUnits("b.ts", rows, 0, hunk(10, 10, added))), 0.04);
+    }
+    /** a test file is paid at a fraction, so what the limit took from the constants for the fixture would be lost */
+    @Test
+    void movedLinesOfATestFileTakeNothingFromTheConstantsBesideThem() {
+        int limit = new RunArgs().getLinesOutsideUnitsMax();
+        FileChange constants = table("constants.ts", 0, limit, 0, 0, 0);
+        FileChange fixture = table("fixture.ts", 0, 0, 0, 0, 8 * limit);
+        fixture.setTest(true);
+
+        assertEquals(limit, linesPaid(constants), 0.04);
+        assertEquals(limit, linesPaid(constants, fixture), 0.04);
+    }
+    @Test
+    void codeOutsideTheUnitsIsPaidUpToTheLimit() {
+        int limit = new RunArgs().getLinesOutsideUnitsMax();
+        List<String> lines = Lists.newArrayList();
+        for (int i = 0; i < 3 * limit; i++) {
+            lines.add("+export const A" + i + " = " + i + ";");
+        }
+
+        assertEquals(limit, linesPaid(outsideUnits("table.ts", lines.size(), 0, hunk(10, 10, lines.toArray(String[]::new)))), 0.001);
     }
     @Test
     void aPairInsideANestedBlockCollapsesOnlyThere() {
@@ -369,6 +563,31 @@ class FinalScoreCalculatorTest {
     }
     private static List<LlmScoringResponse.CodeBlockEffortView> blocksOf(LlmScoringResponse response) {
         return response.getEffortBreakdown().getFileEfforts().getFirst().getCodeBlockEfforts();
+    }
+    private static FileChange outsideUnits(String file, int linesAdded, int linesDeleted, String diff) {
+        FileChange toReturn = fileChange(file, linesAdded, linesDeleted, true);
+        toReturn.setLineFilter(FileKinds.of(file).orElseThrow().getLineFilter());
+        toReturn.setDiff(diff);
+        return toReturn;
+    }
+    /** how many lines the files' scored effort pays for, the discount and the modify multiplier taken out */
+    private static double linesPaid(FileChange... files) {
+        return scored(files).getEffortBreakdown().getVolumeScore().getBlockEffortSum() / new RunArgs().getConfigFileScoreMultiplier();
+    }
+    private static LlmScoringResponse scored(FileChange... files) {
+        RunArgs args = new RunArgs();
+        args.setModifyMultiplierBase(1.0);
+        args.setModifyMultiplierScale(0.0);
+        LlmScoringRequest request = LlmScoringRequest.builder()
+                .changeSummary(ChangeSummary.builder().totalFilesChanged(files.length).build())
+                .codeBlockChanges(List.of())
+                .fileChanges(List.of(files))
+                .projectTotalStatements(1000)
+                .projectTotalMethods(100)
+                .build();
+        LlmScoringResponse response = new LlmScoringResponse();
+        new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(response, new VolumeScoreCalculator(args).calculate(request), request, noBugs());
+        return response;
     }
     private static LlmScoringResponse architectureImpact(int score) {
         LlmScoringResponse toReturn = new LlmScoringResponse();
@@ -886,7 +1105,7 @@ class FinalScoreCalculatorTest {
                 /*effort*/ blockEffort, /*bucketBaseline*/ 1000.0, /*isTest*/ false,
                 /*deviationNcss*/ 0.0, /*deviationInvocations*/ 0.0, /*ratioOutlier*/ false,
                 /*effortShare*/ 1.0, /*globalCapDriver*/ false,
-                bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false, /**deletedCallAnchors*/ Set.of());
+                bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false, /*isOutsideUnits*/ false, /**deletedCallAnchors*/ bodyAnchors(bodyStart, bodyEnd), /*nestedRanges*/ List.of());
         FileEffort fileEffort = new FileEffort(file, blockEffort, false, List.of(cbe), 0, 0, 0.0, 0.0, false);
 
         double volumeExponent = 1.0;
@@ -918,7 +1137,7 @@ class FinalScoreCalculatorTest {
                 /*effort*/ blockEffort, /*bucketBaseline*/ 0.0, /*isTest*/ false,
                 /*deviationNcss*/ 0.0, /*deviationInvocations*/ 0.0, /*ratioOutlier*/ false,
                 /*effortShare*/ 1.0, /*globalCapDriver*/ false,
-                0, 0, 0, /*isConfig*/ false, /**deletedCallAnchors*/ Set.of());
+                0, 0, 0, /*isConfig*/ false, /*isOutsideUnits*/ false, /**deletedCallAnchors*/ Set.of(), /*nestedRanges*/ List.of());
         FileEffort fileEffort = new FileEffort(file, blockEffort, false, List.of(cbe), 0, 0, 0.0, 0.0, false);
 
         return PreComputedScores.builder()
@@ -943,7 +1162,7 @@ class FinalScoreCalculatorTest {
                 /*effort*/ blockEffort, /*bucketBaseline*/ 0.0, /*isTest*/ false,
                 /*deviationNcss*/ 0.0, /*deviationInvocations*/ 0.0, /*ratioOutlier*/ false,
                 /*effortShare*/ 1.0, /*globalCapDriver*/ false,
-                0, 0, 0, /*isConfig*/ false, /**deletedCallAnchors*/ Set.of());
+                0, 0, 0, /*isConfig*/ false, /*isOutsideUnits*/ false, /**deletedCallAnchors*/ Set.of(), /*nestedRanges*/ List.of());
         FileEffort fileEffort = new FileEffort(file, blockEffort, false, List.of(cbe), 0, 0, 0.0, 0.0, false);
 
         return PreComputedScores.builder()
@@ -997,10 +1216,14 @@ class FinalScoreCalculatorTest {
                 driver, (int) driver, /*effort*/ driver, /*bucketBaseline*/ 1000.0, /*isTest*/ false,
                 /*deviationNcss*/ 0.0, /*deviationInvocations*/ 0.0, /*ratioOutlier*/ false,
                 /*effortShare*/ 0.5, /*globalCapDriver*/ false,
-                bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false,
+                bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false, /*isOutsideUnits*/ false,
                 /**deletedCallAnchors*/ BooleanUtils.and(new boolean[] { operation == Operation.MODIFY, bodyStart > 0 })
-                        ? IntStream.rangeClosed(bodyStart, bodyEnd + 1).boxed().collect(Collectors.toSet())
-                        : Set.of());
+                        ? bodyAnchors(bodyStart, bodyEnd)
+                        : Set.of(), /*nestedRanges*/ List.of());
+    }
+    /** the anchors of a unit whose location is its body: from its first line to one past its last */
+    private static Set<Integer> bodyAnchors(int bodyStart, int bodyEnd) {
+        return IntStream.rangeClosed(bodyStart, bodyEnd + 1).boxed().collect(Collectors.toSet());
     }
     private static CodeBlockEffort blockEffort(String file, String name, int effLinesChanged, int bodyStart, int bodyEnd, int bodyCodeLines) {
         return blockEffort(file, name, Operation.MODIFY, effLinesChanged, bodyStart, bodyEnd, bodyCodeLines);
@@ -1015,7 +1238,7 @@ class FinalScoreCalculatorTest {
                 /*effort*/ 50.0, /*bucketBaseline*/ 1000.0, /*isTest*/ false,
                 /*deviationNcss*/ 0.0, /*deviationInvocations*/ 0.0, /*ratioOutlier*/ false,
                 /*effortShare*/ 0.5, /*globalCapDriver*/ false,
-                bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false, /**deletedCallAnchors*/ Set.of());
+                bodyStart, bodyEnd, bodyCodeLines, /*isConfig*/ false, /*isOutsideUnits*/ false, /**deletedCallAnchors*/ bodyAnchors(bodyStart, bodyEnd), /*nestedRanges*/ List.of());
     }
     /**
      * Two lines moved together within one file, since a lone line within a file is no relocation: deleted at old 11 and 12

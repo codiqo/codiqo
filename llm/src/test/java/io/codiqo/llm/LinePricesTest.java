@@ -48,6 +48,20 @@ class LinePricesTest {
         assertEquals(1, across.getCounts().getAdjusted(), "a change that is not empty never reports no lines");
     }
     @Test
+    void aMoveCostsTheSameBetweenAUnitAndCodeOutsideTheUnits() {
+        String table = "table.ts";
+        CodeBlockEffort outside = billed(table, Operation.MODIFY).toBuilder().isOutsideUnits(true).effectiveLinesChanged(1).build();
+        LinePrices outOfTheUnit = prices(
+                FileDiffClassification.builder().file(FILE).movedDeleted(List.of(1)).build(),
+                FileDiffClassification.builder().file(table).movedAdded(List.of(9)).build());
+        LinePrices intoTheUnit = prices(
+                FileDiffClassification.builder().file(FILE).movedAdded(List.of(9)).build(),
+                FileDiffClassification.builder().file(table).movedDeleted(List.of(1)).build());
+
+        assertEquals(MOVED_LINE, outOfTheUnit.share(billed(FILE, Operation.MODIFY)) + outOfTheUnit.linesPaid(100, List.of(outside)).get(table));
+        assertEquals(MOVED_LINE, intoTheUnit.share(billed(FILE, Operation.MODIFY)) + intoTheUnit.linesPaid(100, List.of(outside)).get(table));
+    }
+    @Test
     void aRemovalKeepsOnlyWhatDidNotMoveAway() {
         LinePrices prices = prices(FileDiffClassification.builder().file(FILE).pureDelete(List.of(1)).movedDeleted(List.of(2, 3, 4)).build());
 

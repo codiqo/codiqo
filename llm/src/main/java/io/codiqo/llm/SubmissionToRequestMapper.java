@@ -553,6 +553,7 @@ public class SubmissionToRequestMapper implements Function<AnalysisSubmissionMod
                     .collect(Collectors.toSet()));
         }
 
+        builder.nestedRanges(nestedRanges);
         builder.linesAdded(effectiveLinesChanged);
         builder.totalLinesChanged(effectiveLinesChanged + effectiveLinesDeleted);
         builder.effectiveInvocationsChanged(Optional.ofNullable(codeUnit.getEffectiveInvocationsChanged()).orElse(0));

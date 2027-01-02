@@ -2,6 +2,7 @@ package io.codiqo.llm;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -692,6 +693,8 @@ class SubmissionToRequestMapperTest {
         LlmScoringRequest.CodeBlockChange nestedBlock = request.getCodeBlockChanges().stream().filter(block -> "run".equals(block.getName())).findFirst().orElseThrow();
         assertEquals(Set.of(35), outerBlock.getDeletedCallAnchors(), "the nested unit covers anchor 40, so outer is not billed it");
         assertEquals(Set.of(40), nestedBlock.getDeletedCallAnchors(), "anchor 40 is the nested unit's annotation line, inside its location");
+        assertArrayEquals(new int[] { 40, 50 }, outerBlock.getNestedRanges().iterator().next(), "outer's line counts leave out the nested unit, its annotation line included");
+        assertTrue(nestedBlock.getNestedRanges().isEmpty());
     }
     @Test
     void twoAdjacentBlocksBothRecordTheAnchorBetweenThem() {

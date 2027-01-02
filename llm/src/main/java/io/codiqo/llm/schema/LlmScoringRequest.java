@@ -209,6 +209,16 @@ public class LlmScoringRequest {
         @Builder.Default
         private Set<Integer> deletedCallAnchors = Sets.newHashSet();
 
+        /**
+         * The first and last new-file line of every unit nested in this one's body, annotations included, whose changed
+         * lines this unit's line counts leave out. The scorer shows a changed line as one only in the unit that counted it
+         * as two: told by the bodies alone, a line of a nested unit's annotation was taken from the unit around it. Not
+         * serialized, as the anchors above.
+         */
+        @JsonIgnore
+        @Builder.Default
+        private List<int[]> nestedRanges = Lists.newArrayList();
+
         private int linesAdded;
         private int linesDeleted;
         private int totalLinesChanged;
