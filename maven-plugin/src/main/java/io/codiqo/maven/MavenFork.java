@@ -71,6 +71,7 @@ import io.codiqo.api.testing.TestRecords;
 import io.codiqo.api.testing.TestRun;
 import io.codiqo.api.testing.TestRuns;
 import io.codiqo.client.model.AnalysisExcludeCategory;
+import io.codiqo.llm.SecretRedaction;
 import io.codiqo.maven.coverage.CoverageInjectorConfig;
 import io.codiqo.maven.eventspy.BuildFailureConfig;
 import io.codiqo.maven.eventspy.BuildProgressConfig;
@@ -500,8 +501,8 @@ public final class MavenFork implements AutoCloseable {
         return request;
     }
     private BuildVerdict invoke(RunArgs args, InvocationRequest request, BuildPhase phase, Duration timeout, Collection<File> reportDirectories) throws Exception {
-        CapturingOutputHandler sysout = new CapturingOutputHandler(new PrintStreamHandler(System.out, false), args.getBuildErrorCaptureLimit());
-        CapturingOutputHandler syserr = new CapturingOutputHandler(new PrintStreamHandler(System.err, false), args.getBuildErrorCaptureLimit());
+        CapturingOutputHandler sysout = new CapturingOutputHandler(new PrintStreamHandler(System.out, false));
+        CapturingOutputHandler syserr = new CapturingOutputHandler(new PrintStreamHandler(System.err, false));
         request.setOutputHandler(sysout);
         request.setErrorHandler(syserr);
 
@@ -615,7 +616,7 @@ public final class MavenFork implements AutoCloseable {
                 List<String> helpLines = Lists.newArrayList();
                 helpLines.addAll(sysout.helpUrlLines());
                 helpLines.addAll(syserr.helpUrlLines());
-                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, buildFailureDetail(args, sysout, syserr).orElse(reason));
+                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, buildFailureOutput(sysout, syserr).orElse(reason));
                 log.warn(String.format(Locale.ROOT, "fork build failed (exit code %d), skipping with category %s: %s", result.getExitCode(), category, reason));
                 return failed(args, reason, category, false, compileFailure(args, phase), sysout, syserr);
             } else {
@@ -680,26 +681,27 @@ public final class MavenFork implements AutoCloseable {
         }
         return toReturn;
     }
-    private Optional<String> buildFailureDetail(RunArgs args, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
-        return readBuildFailureReport(args)
-                .or(sysout::capturedDetail)
-                .or(syserr::capturedDetail);
+    /** as it was printed: whose failure it is depends on the URL it names, which may be one of the secrets a detail loses */
+    private Optional<String> buildFailureOutput(CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
+        return readBuildFailureReport()
+                .or(sysout::capturedOutput)
+                .or(syserr::capturedOutput);
     }
     private BuildVerdict.Failed failed(RunArgs args, String reason, AnalysisExcludeCategory category, boolean timedOut,
             CompileFailure compileFailure, CapturingOutputHandler sysout, CapturingOutputHandler syserr) {
         BuildVerdict.Failed.FailedBuilder toReturn = BuildVerdict.Failed.builder()
-                .reason(reason)
+                .reason(SecretRedaction.redactText(reason, SecretRedaction.environment()))
                 .category(category)
                 .timedOut(timedOut)
                 .compileFailure(compileFailure);
-        buildFailureDetail(args, sysout, syserr).ifPresent(toReturn::detail);
+        buildFailureOutput(sysout, syserr).map(output -> BuildFailureClassifier.detail(output, args.getBuildErrorCaptureLimit())).ifPresent(toReturn::detail);
         return toReturn.build();
     }
-    private Optional<String> readBuildFailureReport(RunArgs args) {
+    private Optional<String> readBuildFailureReport() {
         File reportFile = buildFailureReportFile;
         if (Objects.nonNull(reportFile) && reportFile.isFile() && reportFile.length() > 0L) {
             try {
-                return Optional.of(BuildFailureClassifier.detail(Files.readString(reportFile.toPath()), args.getBuildErrorCaptureLimit()));
+                return Optional.of(Files.readString(reportFile.toPath()));
             } catch (IOException err) {
                 log.debug("failed to read build-failure report " + reportFile, err);
             }
@@ -993,7 +995,6 @@ public final class MavenFork implements AutoCloseable {
         private static final int MAX_CAPTURED_ERROR_LINES = 500;
 
         private final InvocationOutputHandler delegate;
-        private final int captureLimit;
         private final List<String> helpUrlLines = Lists.newArrayList();
         private final Queue<String> capturedLines = EvictingQueue.create(MAX_CAPTURED_ERROR_LINES);
         private final List<String> errorProneWarningLines = Lists.newArrayList();
@@ -1063,8 +1064,8 @@ public final class MavenFork implements AutoCloseable {
         public List<String> errorProneWarningLines() {
             return errorProneWarningLines;
         }
-        public Optional<String> capturedDetail() {
-            return capturedLines.isEmpty() ? Optional.empty() : Optional.of(BuildFailureClassifier.detail(Joiner.on(CharUtils.LF).join(capturedLines), captureLimit));
+        public Optional<String> capturedOutput() {
+            return capturedLines.isEmpty() ? Optional.empty() : Optional.of(Joiner.on(CharUtils.LF).join(capturedLines));
         }
     }
 }

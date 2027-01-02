@@ -2,6 +2,7 @@ package io.codiqo.maven;
 
 import static io.codiqo.maven.ScriptedMaven.out;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -93,6 +94,34 @@ class BuildBackoffTimeoutTest {
                 "the commit-faithful attempt's errors are the ones compared with a later commit's");
         assertEquals(2, maven.requests.size(), "both attempts ran");
         assertNotNull(maven.requests.iterator().next().getLocalRepositoryDirectory(null), "the first attempt pinned the commit's snapshots");
+    }
+    /** the URL that shows a failed download can hold, or be, one of the secrets the detail loses */
+    @Test
+    void aFailedDownloadIsToldByTheTextBeforeItIsScrubbed(@TempDir Path home) throws Exception {
+        String registry = "https://registry.example.com/repository/maven";
+        Files.createDirectory(home.resolve(".m2"));
+        Files.writeString(home.resolve(".m2").resolve("settings.xml"), "<settings><servers><server><password>" + registry + "</password></server></servers></settings>");
+        ScriptedMaven.Run download = request -> {
+            out(request, "[ERROR] Failed to execute goal com.example:formatter:1:apply on project app: " + registry + "/rules.xml: Connection refused");
+            return 1;
+        };
+        maven = new ScriptedMaven(download, download);
+        RunArgs args = args();
+
+        String userHome = System.setProperty("user.home", home.toString());
+        try {
+            BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                    .args(args)
+                    .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
+                    .log(new SystemStreamLog())
+                    .build()
+                    .buildWithBackoff();
+
+            assertEquals(AnalysisExcludeCategory.DEPENDENCY_RESOLUTION_FAILURE, failed.getCategory());
+            assertFalse(failed.getDetail().contains(registry), failed.getDetail());
+        } finally {
+            System.setProperty("user.home", userHome);
+        }
     }
     private RunArgs args() throws Exception {
         Files.writeString(workTree.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
