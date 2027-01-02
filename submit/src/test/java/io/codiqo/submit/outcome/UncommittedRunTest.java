@@ -40,6 +40,7 @@ import io.codiqo.llm.review.LocalReviewModels;
 import io.codiqo.llm.review.LocalReviewer;
 import io.codiqo.llm.review.ReviewVerdict;
 import io.codiqo.llm.schema.LlmScoringResponse;
+import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.InMemoryCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.ScriptedLanguages;
@@ -169,8 +170,7 @@ class UncommittedRunTest {
 
         return UncommittedRun.builder()
                 .args(args)
-                .server(server)
-                .submit(submit)
+                .server(Optional.<CodiqoServer> of(server).filter(_ -> submit))
                 .scoringTimeout(Duration.ofSeconds(1))
                 .modules(() -> {
                     steps.add("modules");

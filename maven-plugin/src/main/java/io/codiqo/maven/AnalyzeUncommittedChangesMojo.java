@@ -76,7 +76,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
      * Made in {@link #doPrepare}, once the run knows whether it hides the source: it keeps that hiding for every model it
      * sends, so a server made before would send the developer's code in plain.
      */
-    private CodiqoServer server;
+    private Optional<CodiqoServer> server = Optional.empty();
 
     @Override
     protected void doPrepare(RunArgs args) throws Exception {
@@ -99,7 +99,10 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
             args.setJavaHome(null);
         }
 
-        server = access(apiUrl, apiKey, authUrl, resourceUrl).server(args, project.getGroupId() + ":" + project.getArtifactId());
+        /** a run that sends nothing must not fail over a switch or a key only the CI sets */
+        if (submit) {
+            server = Optional.of(access(apiUrl, apiKey, authUrl, resourceUrl).server(args, project.getGroupId() + ":" + project.getArtifactId()));
+        }
     }
     @Override
     protected void doExecute(RunArgs args) throws Exception {
@@ -113,7 +116,6 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
         UncommittedOutcome outcome = UncommittedRun.builder()
                 .args(args)
                 .server(server)
-                .submit(submit)
                 .scoringTimeout(Duration.ofMinutes(scoringTimeoutMinutes))
                 .modules(() -> MavenProjects.scan(getLog(), args, reactors))
                 .project(new AnalysedProject(project.getGroupId() + ":" + project.getArtifactId(), project.getName(), clientInfo()))
