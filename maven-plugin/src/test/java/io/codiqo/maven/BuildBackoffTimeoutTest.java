@@ -123,6 +123,29 @@ class BuildBackoffTimeoutTest {
             System.setProperty("user.home", userHome);
         }
     }
+    /** under -T another module can fail on a download after the author's own failure filled the detail */
+    @Test
+    void aFailedDownloadPastTheDetailDoesNotExcuseTheAuthor() throws Exception {
+        ScriptedMaven.Run build = request -> {
+            out(request,
+                    "[ERROR] Failed to execute goal on project app: Compilation failure",
+                    "[ERROR] " + StringUtils.repeat('x', new RunArgs().getBuildErrorCaptureLimit()),
+                    "[ERROR] https://registry.example.com/rules.xml: Connection refused");
+            return 1;
+        };
+        /** one for each step of the time machine's ladder, which a build the author broke goes down whole */
+        maven = new ScriptedMaven(build, build, build, build, build, build, build, build);
+        RunArgs args = args();
+
+        BuildVerdict.Failed failed = (BuildVerdict.Failed) MavenCommitBuild.builder()
+                .args(args)
+                .fork(new MavenFork(session(), extensions(), null, maven.invoker, new SystemStreamLog()))
+                .log(new SystemStreamLog())
+                .build()
+                .buildWithBackoff();
+
+        assertEquals(AnalysisExcludeCategory.BUILD_FAILURE, failed.getCategory());
+    }
     private RunArgs args() throws Exception {
         Files.writeString(workTree.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
         Files.createDirectories(workTree.resolve(SOURCE).getParent());

@@ -249,7 +249,7 @@ public class AnalysisSubmitter {
         log.info(String.format("upload %s: review trace attached (%d KB)", uploadId, trace.length() / FileUtils.ONE_KB));
     }
     /**
-     * A failed build's text is what its plugins printed, and one that cannot reach a registry or a database prints the URL
+     * A failed build's text is what its plugins printed, and one that cannot reach a registry prints the URL
      * it tried with the password in it. The compile errors stay as they are: they quote the source, which the submission
      * holds as well, and the server compares them with an earlier commit's.
      */

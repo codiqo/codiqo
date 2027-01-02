@@ -616,7 +616,9 @@ public final class MavenFork implements AutoCloseable {
                 List<String> helpLines = Lists.newArrayList();
                 helpLines.addAll(sysout.helpUrlLines());
                 helpLines.addAll(syserr.helpUrlLines());
-                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines, buildFailureOutput(sysout, syserr).orElse(reason));
+                /** read no further than a detail goes: a parallel build's second failure, a download that failed, must not excuse the author's first */
+                AnalysisExcludeCategory category = Maven.classifyForkFailure(helpLines,
+                        buildFailureOutput(sysout, syserr).map(output -> StringUtils.abbreviate(output, args.getBuildErrorCaptureLimit())).orElse(reason));
                 log.warn(String.format(Locale.ROOT, "fork build failed (exit code %d), skipping with category %s: %s", result.getExitCode(), category, reason));
                 return failed(args, reason, category, false, compileFailure(args, phase), sysout, syserr);
             } else {
