@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Test;
@@ -565,6 +566,62 @@ class FinalScoreCalculatorTest {
 
         assertEquals(limit, linesPaid(constants), 0.04);
         assertEquals(limit, linesPaid(constants, fixture), 0.04);
+    }
+    /** the few new lines are too many to compare with a table this long, and too few to hold it */
+    @Test
+    void aFewLinesWrittenInPlaceOfALongTableLeaveItARemoval() {
+        String[] table = IntStream.range(0, 2_000).mapToObj(i -> "-  { id: " + i + ", name: 'n" + i + "' },").toArray(String[]::new);
+        String[] written = IntStream.range(0, 30).mapToObj(i -> "+export const LOADER_" + i + " = load(" + i + ", { retry: true });").toArray(String[]::new);
+
+        double alone = removalEffort(outsideUnits("table.ts", 0, table.length, hunk(10, 10, table)));
+        double replaced = removalEffort(outsideUnits("table.ts", written.length, table.length, hunk(10, 10, ArrayUtils.addAll(table, written))));
+
+        assertEquals(alone, replaced, alone * 0.05);
+    }
+    /** closing braces and common members stand in every file, so the same text elsewhere is no sign of a move */
+    @Test
+    void linesThatStandEverywhereDoNotTurnARemovalIntoAMove() {
+        List<String> removed = Lists.newArrayList();
+        List<String> written = Lists.newArrayList();
+        for (int i = 0; i < 40; i++) {
+            removed.addAll(List.of("-interface Old" + i + " {", "-  id: string;", "-}"));
+            written.addAll(List.of("+function run" + i + "() {", "+  step" + i + "();", "+}", "+  id: string;", "+  other" + i + "();"));
+        }
+        FileChange types = outsideUnits("types.ts", 0, removed.size(), hunk(10, 10, removed.toArray(String[]::new)));
+        FileChange service = outsideUnits("service.ts", written.size(), 0, hunk(10, 10, written.toArray(String[]::new)));
+
+        assertEquals(removalEffort(types), removalEffort(types, service), 0.001);
+    }
+    @Test
+    void sortingATableOfShortLinesIsNoRemoval() {
+        List<String> lines = Lists.newArrayList();
+        IntStream.range(0, 50).forEach(i -> lines.addAll(List.of("-  k" + i + ",", " context" + i, "+  k" + (49 - i) + ",", " more" + i)));
+
+        assertEquals(0.0, removalEffort(outsideUnits("keys.ts", 50, 50, hunk(10, 10, lines.toArray(String[]::new)))), 0.001);
+    }
+    @Test
+    void aValueChangedInOneFileLeavesTheRemovalInAnotherAsItWas() {
+        String[] out = IntStream.range(0, 300).mapToObj(i -> "-    registry.register(handler" + i + ", priority);").toArray(String[]::new);
+        String[] in = Arrays.stream(out).map(line -> "+" + line.substring(1)).toArray(String[]::new);
+        String[] gone = IntStream.range(0, 300).mapToObj(i -> "-    legacy.stop(worker" + i + ", timeout);").toArray(String[]::new);
+        FileChange half = outsideUnits("A.java", 0, 600, Joiner.on(StringUtils.LF).join(hunk(10, 10, out), "@@ -900,302 +600,2 @@", " context", Joiner.on(StringUtils.LF).join(gone), " context2"));
+        FileChange target = outsideUnits("B.java", 300, 0, hunk(10, 10, in));
+
+        double alone = removalEffort(half, target);
+
+        assertTrue(alone > 0);
+        assertEquals(alone, removalEffort(half, target, table("limits.ts", 1, 0, 0, 0, 0)), 0.011);
+        assertEquals(alone, removalEffort(half, target, table("limits.ts", 1, 0, 0, 1, 0)), alone * 0.05);
+    }
+    /** test code is paid less, so what it takes from the ceiling must not be taken from production code */
+    @Test
+    void aRemovalBesideAChangeInATestFileTakesNothingFromProductionCode() {
+        FileChange production = table("a.ts", 0, 0, 0, 450, 0);
+
+        double before = effort(production, inTests(table("fixtures.test.ts", 1, 0, 0, 0, 0)));
+        double after = effort(production, inTests(table("fixtures.test.ts", 1, 0, 0, 450, 0)));
+
+        assertTrue(after >= before - 0.01, before + " fell to " + after);
     }
     @Test
     void codeOutsideTheUnitsIsPaidUpToTheLimit() {

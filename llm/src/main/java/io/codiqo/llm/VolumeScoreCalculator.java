@@ -13,7 +13,7 @@ import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
-import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.math3.util.Precision;
 
@@ -225,7 +225,7 @@ public class VolumeScoreCalculator {
             double scaledDriverScore = cbe.getDriverScore() * factor * movedFactor;
             double scaledEffort = cbe.getEffort() * factor * movedFactor * categoryCoeff;
             if (cbe.getOperation() == LlmScoringRequest.Operation.DELETE) {
-                scaledEffort *= removalOutsideUnits ? removalScales.getBesideOtherChanges() : removalScales.getAlone();
+                scaledEffort *= removalScales.of(cbe);
             }
             /** applyAbuseSignals recomputes these from the rescaled totals, so they are reset rather than carried over */
             rescaled.add(cbe.toBuilder()
@@ -275,24 +275,29 @@ public class VolumeScoreCalculator {
      * The deletion ceiling ({@link #deletionCeilingScale}) for a commit in which a file lost lines outside its units and
      * changed in other ways too. The first pass clipped only the files that did nothing but lose lines: how many lines
      * the others lost is known once the lines are classified, and the git count would let a formatter pass use up the
-     * ceiling. All removals are then clipped again by one scale, which for the first kind replaces the one already in its
-     * effort. Paid only from what that kind left, a removal lost its whole reward to one value changed beside it. A
-     * commit without such a file keeps the first pass's scale.
+     * ceiling. Production removals of the second kind are then clipped together with the first kind, by one scale that
+     * replaces the one already in its effort: paid only from what the first kind left, a removal lost its whole reward to
+     * one value changed beside it. The first kind takes as much of the ceiling as the first pass gave it, moved lines
+     * included, so that no change in another file raises it. Test removals of the second kind are paid from what is left,
+     * since they earn less for the same share of the ceiling.
      */
     private RemovalScales removalScales(PreComputedScores original, LinePrices prices) {
         List<CodeBlockEffort> removals = original.getCodeBlockEfforts().stream().filter(cbe -> cbe.getOperation() == LlmScoringRequest.Operation.DELETE).toList();
-        if (removals.stream().noneMatch(CodeBlockEffort::isOutsideUnits)) {
-            return new RemovalScales(1.0, 1.0);
-        }
-        double alreadyApplied = ceilingScale(original, removals.stream().filter(not(CodeBlockEffort::isOutsideUnits)).toList(), CodeBlockEffort::getDriverScore);
-        double common = ceilingScale(original, removals, cbe -> cbe.getDriverScore() * prices.share(cbe));
-        return new RemovalScales(common / alreadyApplied, common);
+        List<CodeBlockEffort> alone = removals.stream().filter(not(CodeBlockEffort::isOutsideUnits)).toList();
+        double aloneProd = alone.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(CodeBlockEffort::getDriverScore).sum();
+        double aloneTest = alone.stream().filter(CodeBlockEffort::isTest).mapToDouble(CodeBlockEffort::getDriverScore).sum();
+        ToDoubleFunction<CodeBlockEffort> removed = cbe -> cbe.getDriverScore() * prices.share(cbe);
+        List<CodeBlockEffort> beside = removals.stream().filter(CodeBlockEffort::isOutsideUnits).toList();
+        double besideProd = beside.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(removed).sum();
+        double besideTest = beside.stream().filter(CodeBlockEffort::isTest).mapToDouble(removed).sum();
+
+        double used = ceilingUsed(original, aloneProd + besideProd, aloneTest);
+        double common = clipped(used, 1.0);
+        return new RemovalScales(common / clipped(ceilingUsed(original, aloneProd, aloneTest), 1.0), common,
+                clipped(ceilingUsed(original, 0.0, besideTest), Math.max(0.0, 1.0 - used)));
     }
-    private double ceilingScale(PreComputedScores original, List<CodeBlockEffort> removals, ToDoubleFunction<CodeBlockEffort> driverScore) {
-        return ceilingScale(
-                removals.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(driverScore).sum(),
-                removals.stream().filter(CodeBlockEffort::isTest).mapToDouble(driverScore).sum(),
-                original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest(), args.getDeleteRewardMaxQuantileUnits());
+    private double ceilingUsed(PreComputedScores original, double prodDriverEffort, double testDriverEffort) {
+        return ceilingUsed(prodDriverEffort, testDriverEffort, original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest(), args.getDeleteRewardMaxQuantileUnits());
     }
     public CpdPreComputed calculateCpdPenalty(LlmScoringRequest request) {
         DuplicationInfo dup = request.getDuplication();
@@ -755,24 +760,23 @@ public class VolumeScoreCalculator {
             }
         }
 
-        return ceilingScale(prodDriverEffort, testDriverEffort, methodCapQuantileProd, methodCapQuantileTest, maxQuantileUnits);
+        return clipped(ceilingUsed(prodDriverEffort, testDriverEffort, methodCapQuantileProd, methodCapQuantileTest, maxQuantileUnits), 1.0);
     }
-    private static double ceilingScale(double prodDriverEffort, double testDriverEffort, int methodCapQuantileProd, int methodCapQuantileTest, double maxQuantileUnits) {
-        double rawDriverEffort = prodDriverEffort + testDriverEffort;
+    /** how much of the deletion ceiling removals of this size take, 1 being all of it, and 0 when there is no ceiling */
+    private static double ceilingUsed(double prodDriverEffort, double testDriverEffort, int methodCapQuantileProd, int methodCapQuantileTest, double maxQuantileUnits) {
         double quantile = deletionCeilingQuantile(prodDriverEffort, testDriverEffort, methodCapQuantileProd, methodCapQuantileTest);
         if (BooleanUtils.or(new boolean[] { maxQuantileUnits <= 0.0, quantile <= 0.0 })) {
-            return 1.0;
+            return 0.0;
         }
 
         /**
          * modifyMult and deleteRewardWeight scale the ceiling and the raw effort identically, so they
          * cancel out of the ratio and are deliberately absent from both sides
          */
-        double ceiling = maxQuantileUnits * quantile;
-        if (rawDriverEffort <= ceiling) {
-            return 1.0;
-        }
-        return ceiling / rawDriverEffort;
+        return (prodDriverEffort + testDriverEffort) / (maxQuantileUnits * quantile);
+    }
+    private static double clipped(double used, double available) {
+        return used <= available ? 1.0 : available / used;
     }
     /**
      * The ceiling is denominated in p95-sized method removals, so it has to be measured with the same
@@ -1076,18 +1080,19 @@ public class VolumeScoreCalculator {
         boolean fileFlaggedAsAbusive;
     }
 
-    /** what the effort of a removal is multiplied by: in a file that only lost lines, and in one that changed in other ways too */
-    private static final class RemovalScales extends ImmutablePair<Double, Double> {
+    /** what the effort of a removal is multiplied by: in a file that only lost lines, and in production and test files that changed in other ways too */
+    private static final class RemovalScales extends ImmutableTriple<Double, Double, Double> {
         private static final long serialVersionUID = 1L;
 
-        private RemovalScales(double alone, double besideOtherChanges) {
-            super(alone, besideOtherChanges);
+        private RemovalScales(double alone, double besideChanges, double besideChangesInTests) {
+            super(alone, besideChanges, besideChangesInTests);
         }
-        private double getAlone() {
-            return getLeft();
-        }
-        private double getBesideOtherChanges() {
-            return getRight();
+        private double of(CodeBlockEffort removal) {
+            double toReturn = getLeft();
+            if (removal.isOutsideUnits()) {
+                toReturn = removal.isTest() ? getRight() : getMiddle();
+            }
+            return toReturn;
         }
     }
 }
