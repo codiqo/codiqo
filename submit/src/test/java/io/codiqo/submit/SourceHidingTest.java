@@ -223,6 +223,27 @@ class SourceHidingTest {
         assertEquals(plain.getResponse().getScore(), scored.getResponse().getScore());
         assertEquals(numbers(plain), numbers(scored));
     }
+    /** the literals hold no word a hash could stand for, so each becomes one unreadable run */
+    @Test
+    void linesRemovedOutsideTheUnitsScoreAsThePlainOnes() throws Exception {
+        LocalAssessmentScorer.Result plain = score(removalOutsideUnits());
+        AnalysisSubmissionModel hidden = removalOutsideUnits();
+        SourceHiding.of(true, Optional.of(KEY)).hide(hidden);
+
+        assertEquals(numbers(plain), numbers(score(hidden)));
+    }
+    private static AnalysisSubmissionModel removalOutsideUnits() {
+        StringBuilder out = new StringBuilder("--- a/src/types.ts\n+++ b/src/types.ts\n@@ -1,42 +1,2 @@\n context\n");
+        StringBuilder in = new StringBuilder("--- a/src/marks.ts\n+++ b/src/marks.ts\n@@ -1,2 +1,22 @@\n context\n");
+        for (int i = 0; i < 20; i++) {
+            out.append("-  legacy").append(i).append(": string;\n-  '!',\n");
+            in.append("+  '!',\n");
+        }
+        AnalysisSubmissionModel toReturn = submission();
+        toReturn.getFiles().add(file("src/types.ts", out.append(" context\n").toString(), FileChangeModel.ChangeTypeEnum.MODIFY));
+        toReturn.getFiles().add(file("src/marks.ts", in.append(" context\n").toString(), FileChangeModel.ChangeTypeEnum.MODIFY));
+        return toReturn;
+    }
     /** a project whose typical units are tiny, so the commit runs into the size cap */
     @Test
     void aCommitOverTheSizeCapScoresAsThePlainOne() throws Exception {
