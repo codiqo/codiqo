@@ -9,15 +9,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.Range;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.ImmutablePair;
-import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.math3.util.Precision;
 
@@ -51,7 +48,6 @@ import io.codiqo.llm.schema.LlmScoringResponse.FileEffortView;
 import io.codiqo.llm.schema.LlmScoringResponse.LinePair;
 import io.codiqo.llm.schema.LlmScoringResponse.QualityMultiplier;
 import io.codiqo.llm.schema.LlmScoringResponse.VolumeScore;
-import lombok.Value;
 
 public class FinalScoreCalculator {
     private static final Range<Double> QUALITY_FACTOR = Range.of(0.0, 1.0);
@@ -79,34 +75,30 @@ public class FinalScoreCalculator {
     /**
      * Scores a response whose judgment (labels, dimensions, findings) came from the local review; everything else follows
      * from rules. A move candidate is confirmed when it is a relocation by {@link #relocations}, every changed line is
-     * classified by {@link DiffClassificationDeriver}, and the quality multiplier and the bonus inputs come from
+     * classified by {@link LinePrices}, and the quality multiplier and the bonus inputs come from
      * {@link QualityRules}, given the local review's bugs.
      */
     public void applyRules(LlmScoringResponse response, PreComputedScores preComputed, LlmScoringRequest request, LlmScoringResponse.Bugs reviewBugs) {
         List<MoveCandidate> candidates = movedLineDetector.detect(request);
         Set<String> testFiles = CollectionUtils.emptyIfNull(request.getFileChanges()).stream().filter(FileChange::isTest).map(FileChange::getPath).collect(Collectors.toSet());
         Set<String> relocations = relocations(candidates, testFiles);
-        DiffClassification classification = DiffClassificationDeriver.derive(request, candidates.stream().filter(candidate -> relocations.contains(candidate.getId())).toList());
+        LinePrices prices = new LinePrices(request, candidates.stream().filter(candidate -> relocations.contains(candidate.getId())).toList(), args.getMovedLineCoefficient());
 
         EffortBreakdown breakdown = Optional.ofNullable(response.getEffortBreakdown()).orElseGet(() -> EffortBreakdown.builder().build());
-        breakdown.setDiffClassification(classification);
+        breakdown.setDiffClassification(prices.getClassification());
         response.setEffortBreakdown(breakdown);
 
         qualityRules.apply(response, preComputed, request, reviewBugs);
 
-        DiffAdjustment adjustment = computeDiffAdjustment(response, classification, preComputed, request);
-        PreComputedScores effective = adjustment.getScores();
-        /** a path can come twice, git reports a file that changed its type as deleted and added, and its last entry counts */
-        Map<String, FileDiffClassification> classificationByFile = classification.getPerFile().stream()
-                .collect(Collectors.toMap(FileDiffClassification::getFile, Function.identity(), (_, last) -> last));
-        Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors = cosmeticDeletedAnchors(request, classificationByFile);
+        PreComputedScores effective = priceLines(response, prices, preComputed, request);
+        Map<String, Map<Integer, Integer>> cosmeticDeletedAnchors = cosmeticDeletedAnchors(request, prices.getFiles());
 
         double baseEffort = effective.getBaseEffort();
         breakdown.setBaseEffortScore(Precision.round(baseEffort, RunArgs.SCORE_PRECISION));
-        breakdown.setVolumeScore(toVolumeScore(effective, adjustment));
+        breakdown.setVolumeScore(toVolumeScore(effective, prices.getCounts()));
         breakdown.setFileEfforts(
                 effective.getFileEfforts().stream()
-                        .map(fe -> toFileEffortView(fe, classificationByFile, cosmeticDeletedAnchors))
+                        .map(fe -> toFileEffortView(fe, prices.getFiles(), cosmeticDeletedAnchors))
                         .collect(Collectors.toList()));
 
         /**
@@ -296,10 +288,10 @@ public class FinalScoreCalculator {
         }
         return toReturn;
     }
-    private DiffAdjustment computeDiffAdjustment(LlmScoringResponse response, DiffClassification classification, PreComputedScores preComputed, LlmScoringRequest request) {
-        PerFileResult perFile = computePerFileFactors(classification);
+    /** the scores once every changed line has its price, every unit its label's weight and every copied or moved part its discount */
+    private PreComputedScores priceLines(LlmScoringResponse response, LinePrices prices, PreComputedScores preComputed, LlmScoringRequest request) {
         Map<Pair<String, String>, Double> perBlockCoeff = buildPerBlockCoeff(response, preComputed);
-        Map<Pair<String, String>, Double> perBlockMovedFactor = buildPerBlockMovedFactor(classification, preComputed, request);
+        Map<Pair<String, String>, Double> perBlockMovedFactor = buildPerBlockMovedFactor(prices.getClassification(), preComputed, request);
 
         double copiedWeight = args.getCopiedUnitWeight();
         Map<Pair<String, String>, Double> perBlockCopied = Maps.newHashMap();
@@ -307,12 +299,10 @@ public class FinalScoreCalculator {
         RepeatedUnits.find(request, preComputed, perBlockCoeff).forEach(key -> perBlockCopied.merge(key, copiedWeight, Math::min));
         perBlockCopied.forEach((key, factor) -> perBlockMovedFactor.merge(key, factor, (moved, copied) -> moved * copied));
 
-        if (perFile.getFactors().isEmpty() && perBlockCoeff.isEmpty() && perBlockMovedFactor.isEmpty()) {
-            return DiffAdjustment.unchanged(preComputed);
+        if (prices.isEmpty() && perBlockCoeff.isEmpty() && perBlockMovedFactor.isEmpty()) {
+            return preComputed;
         }
-
-        PreComputedScores adjusted = volumeScoreCalculator.recompute(preComputed, perFile.getFactors(), perFile.getDeletionFactors(), perBlockCoeff, perBlockMovedFactor);
-        return DiffAdjustment.applied(adjusted, perFile.getBookkeeping());
+        return volumeScoreCalculator.recompute(preComputed, prices, perBlockCoeff, perBlockMovedFactor);
     }
     /**
      * Relocated lines still bill their invocation counts: a moved-out line's calls to every block that recorded its
@@ -510,115 +500,7 @@ public class FinalScoreCalculator {
             default -> throw new IllegalArgumentException("Unknown code block category: " + category);
         };
     }
-    private PerFileResult computePerFileFactors(DiffClassification classification) {
-        if (classification.getPerFile().isEmpty()) {
-            return PerFileResult.empty();
-        }
-
-        populatePerFileScalars(classification);
-
-        Map<String, Double> perFileFactor = Maps.newHashMap();
-        Map<String, Double> perFileDeletionFactor = Maps.newHashMap();
-        int totalCosmetic = 0;
-        int totalPairsCollapsed = 0;
-        int totalMovedLines = 0;
-        int totalRawLines = 0;
-        double totalAdjustedLines = 0.0;
-        /**
-         * Git lists a file that became a symbolic link, or stopped being one, as deleted and added under one path. The
-         * factors are kept by path, so only the path's last entry counts: adding up both would report raw lines the
-         * path's factor was not computed from.
-         */
-        Map<String, FileDiffClassification> lastEntryByPath = Maps.newLinkedHashMap();
-        classification.getPerFile().forEach(entry -> lastEntryByPath.put(entry.getFile(), entry));
-        for (FileDiffClassification entry : lastEntryByPath.values()) {
-            int cosmeticAddedSize = sizeOfInts(entry.getCosmeticAdded());
-            int cosmeticDeletedSize = sizeOfInts(entry.getCosmeticDeleted());
-            int inPlacePairs = sizeOfPairs(entry.getInPlaceModifyPairs());
-            int trueModifyPairs = sizeOfPairs(entry.getTrueModifyPairs());
-            int pureAddSize = sizeOfInts(entry.getPureAdd());
-            int pureDeleteSize = sizeOfInts(entry.getPureDelete());
-            int inPlaceCollapsedAddedSize = sizeOfInts(entry.getInPlaceCollapsedAdded());
-            int movedAddedSize = sizeOfInts(entry.getMovedAdded());
-            int movedDeletedSize = sizeOfInts(entry.getMovedDeleted());
-
-            int addedTotal = cosmeticAddedSize + inPlacePairs + trueModifyPairs + pureAddSize + inPlaceCollapsedAddedSize + movedAddedSize;
-            int deletedTotal = cosmeticDeletedSize + inPlacePairs + trueModifyPairs + pureDeleteSize + movedDeletedSize;
-
-            int rawLines = addedTotal + deletedTotal;
-            if (rawLines == 0) {
-                continue;
-            }
-
-            /**
-             * Each side of a moved pair charges movedLineCoefficient/2 to its own file. A same-file move therefore
-             * costs the full coefficient, a cross-file move splits it between the source and destination files, and
-             * the sum over files is pairs × coefficient either way. Charging the full coefficient per side would bill
-             * every move twice.
-             */
-            int pairsCount = inPlacePairs + trueModifyPairs;
-            double effectiveLines = pairsCount + pureAddSize + pureDeleteSize
-                    + (movedAddedSize + movedDeletedSize) * args.getMovedLineCoefficient() / 2.0;
-            double factor = effectiveLines / rawLines;
-            perFileFactor.put(entry.getFile(), factor);
-
-            /**
-             * Deletion-reward blocks are credited only for genuine removals. Moved-out lines are already scored on
-             * the added side by commit-wide move detection, so they contribute 0 here rather than the
-             * movedLineCoefficient/2 the general factor charges; a method relocated to another file earns nothing
-             * on the deleted side, and crediting it here would reward the move twice.
-             */
-            double deletionFactor = pureDeleteSize / (double) rawLines;
-            perFileDeletionFactor.put(entry.getFile(), deletionFactor);
-
-            totalCosmetic += cosmeticAddedSize + cosmeticDeletedSize;
-            totalPairsCollapsed += pairsCount;
-            totalMovedLines += movedAddedSize + movedDeletedSize;
-            totalRawLines += rawLines;
-            totalAdjustedLines += effectiveLines;
-        }
-
-        if (perFileFactor.isEmpty()) {
-            return PerFileResult.empty();
-        }
-
-        /**
-         * A moved-only commit can yield a fractional adjusted total below 0.5 (for example one pair at the default
-         * coefficient gives 0.25), which rounds to 0. Reporting 0 effective lines for a non-empty change would
-         * mislead API consumers, so any positive fraction is clamped to at least 1.
-         */
-        int adjustedLines = (int) Math.round(totalAdjustedLines);
-        if (totalAdjustedLines > 0) {
-            adjustedLines = Math.max(1, adjustedLines);
-        }
-
-        DiffBookkeeping bookkeeping = new DiffBookkeeping(
-                totalRawLines,
-                adjustedLines,
-                totalCosmetic,
-                totalPairsCollapsed,
-                totalMovedLines);
-        return new PerFileResult(perFileFactor, perFileDeletionFactor, bookkeeping);
-    }
-    private static void populatePerFileScalars(DiffClassification classification) {
-        for (FileDiffClassification entry : classification.getPerFile()) {
-            int cosmeticForFile = sizeOfInts(entry.getCosmeticAdded()) + sizeOfInts(entry.getCosmeticDeleted());
-            int pairsForFile = sizeOfPairs(entry.getInPlaceModifyPairs()) + sizeOfPairs(entry.getTrueModifyPairs());
-            int pureAddDeleteForFile = sizeOfInts(entry.getPureAdd()) + sizeOfInts(entry.getPureDelete());
-            int movedForFile = sizeOfInts(entry.getMovedAdded()) + sizeOfInts(entry.getMovedDeleted());
-
-            entry.setCosmeticLines(cosmeticForFile);
-            entry.setPairsCollapsed(pairsForFile);
-            entry.setPureAddDeleteLines(pureAddDeleteForFile);
-            entry.setMovedLines(movedForFile);
-        }
-
-        classification.setCosmeticLines(classification.getPerFile().stream().mapToInt(FileDiffClassification::getCosmeticLines).sum());
-        classification.setPairsCollapsed(classification.getPerFile().stream().mapToInt(FileDiffClassification::getPairsCollapsed).sum());
-        classification.setPureAddDeleteLines(classification.getPerFile().stream().mapToInt(FileDiffClassification::getPureAddDeleteLines).sum());
-        classification.setMovedLines(classification.getPerFile().stream().mapToInt(FileDiffClassification::getMovedLines).sum());
-    }
-    private static VolumeScore toVolumeScore(PreComputedScores effective, DiffAdjustment adjustment) {
+    private static VolumeScore toVolumeScore(PreComputedScores effective, LinePrices.Counts lines) {
         VolumeScore toReturn = VolumeScore.builder()
                 .linesChanged(effective.getLinesChanged())
                 .linesNew(effective.getLinesNew())
@@ -640,12 +522,11 @@ public class FinalScoreCalculator {
                 .addMultiplier(Precision.round(effective.getAddMult(), RunArgs.SCORE_PRECISION))
                 .totalVolumeScore(Precision.round(effective.getVolumeScore(), RunArgs.SCORE_PRECISION))
                 .build();
-        DiffBookkeeping bookkeeping = adjustment.getBookkeeping();
-        toReturn.setLinesChangedRaw(bookkeeping.getLinesChangedRaw());
-        toReturn.setLinesChangedAdjusted(bookkeeping.getLinesChangedAdjusted());
-        toReturn.setCosmeticLinesDropped(bookkeeping.getCosmeticLinesDropped());
-        toReturn.setInPlaceLinesCollapsed(bookkeeping.getInPlaceLinesCollapsed());
-        toReturn.setMovedLinesDiscounted(bookkeeping.getMovedLinesDiscounted());
+        toReturn.setLinesChangedRaw(lines.getRaw());
+        toReturn.setLinesChangedAdjusted(lines.getAdjusted());
+        toReturn.setCosmeticLinesDropped(lines.getCosmetic());
+        toReturn.setInPlaceLinesCollapsed(lines.getPairs());
+        toReturn.setMovedLinesDiscounted(lines.getMoved());
         return toReturn;
     }
     private static FileEffortView toFileEffortView(FileEffort fe, Map<String, FileDiffClassification> classificationByFile,
@@ -829,60 +710,5 @@ public class FinalScoreCalculator {
     }
     private static int blockBodySpan(CodeBlockEffort block) {
         return block.getBodyEndLine() - block.getBodyStartLine();
-    }
-    private static int sizeOfInts(List<Integer> list) {
-        return Objects.isNull(list) ? 0 : list.size();
-    }
-    private static int sizeOfPairs(List<LinePair> list) {
-        return Objects.isNull(list) ? 0 : list.size();
-    }
-
-    private static final class PerFileResult extends ImmutableTriple<Map<String, Double>, Map<String, Double>, DiffBookkeeping> {
-        private PerFileResult(Map<String, Double> factors, Map<String, Double> deletionFactors, DiffBookkeeping bookkeeping) {
-            super(factors, deletionFactors, bookkeeping);
-        }
-        private Map<String, Double> getFactors() {
-            return getLeft();
-        }
-        private Map<String, Double> getDeletionFactors() {
-            return getMiddle();
-        }
-        private DiffBookkeeping getBookkeeping() {
-            return getRight();
-        }
-        private static PerFileResult empty() {
-            return new PerFileResult(Maps.newHashMap(), Maps.newHashMap(), DiffBookkeeping.zero());
-        }
-    }
-
-    private static final class DiffAdjustment extends ImmutablePair<PreComputedScores, DiffBookkeeping> {
-        private DiffAdjustment(PreComputedScores scores, DiffBookkeeping bookkeeping) {
-            super(scores, bookkeeping);
-        }
-        private PreComputedScores getScores() {
-            return getLeft();
-        }
-        private DiffBookkeeping getBookkeeping() {
-            return getRight();
-        }
-        private static DiffAdjustment unchanged(PreComputedScores preComputed) {
-            return new DiffAdjustment(preComputed, DiffBookkeeping.zero());
-        }
-        private static DiffAdjustment applied(PreComputedScores adjusted, DiffBookkeeping bookkeeping) {
-            return new DiffAdjustment(adjusted, bookkeeping);
-        }
-    }
-
-    @Value
-    private static class DiffBookkeeping {
-        int linesChangedRaw;
-        int linesChangedAdjusted;
-        int cosmeticLinesDropped;
-        int inPlaceLinesCollapsed;
-        int movedLinesDiscounted;
-
-        private static DiffBookkeeping zero() {
-            return new DiffBookkeeping(0, 0, 0, 0, 0);
-        }
     }
 }

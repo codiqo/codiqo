@@ -174,16 +174,13 @@ public class VolumeScoreCalculator {
                 .fileEfforts(fileEfforts)
                 .build();
     }
-    public PreComputedScores recompute(PreComputedScores original, Map<String, Double> perFileEffectiveLineFactor, Map<String, Double> perFileDeletionFactor, Map<Pair<String, String>, Double> perBlockCoeff, Map<Pair<String, String>, Double> perBlockMovedFactor) {
+    public PreComputedScores recompute(PreComputedScores original, LinePrices prices, Map<Pair<String, String>, Double> perBlockCoeff, Map<Pair<String, String>, Double> perBlockMovedFactor) {
         double maxDeviation = args.getDriverFactorMaxDeviation();
 
         List<CodeBlockEffort> rescaled = Lists.newArrayListWithCapacity(original.getCodeBlockEfforts().size());
         for (CodeBlockEffort cbe : original.getCodeBlockEfforts()) {
             Pair<String, String> key = blockKey(cbe.getFile(), cbe.getSignature());
-            double factor = perFileEffectiveLineFactor.getOrDefault(cbe.getFile(), 1.0);
-            if (cbe.getOperation() == LlmScoringRequest.Operation.DELETE) {
-                factor = perFileDeletionFactor.getOrDefault(cbe.getFile(), 1.0);
-            }
+            double factor = prices.share(cbe);
             /**
              * the per-block difficulty category weights effort only, never the driver score: volume stays
              * a pure measure so category remains independent of the volume axis. the per-block moved
@@ -353,12 +350,12 @@ public class VolumeScoreCalculator {
                 .filter(fc -> BooleanUtils.and(new boolean[] { BooleanUtils.negate(scoredCodeFiles.contains(fc.getPath())), fc.getLinesAdded() > 0 }))
                 .filter(fc -> FileKinds.of(fc.getPath()).filter(FileKind::isCodeOutsideUnits).isPresent())
                 .toList();
-        int total = outside.stream().mapToInt(VolumeScoreCalculator::linesWritten).sum();
+        int total = outside.stream().mapToInt(LinePrices::written).sum();
         double scale = Math.min(1.0, args.getLinesOutsideUnitsMax() / (double) Math.max(1, total));
 
         List<CodeBlockEffort> toReturn = Lists.newArrayList();
         for (FileChange fc : outside) {
-            int rawLines = linesWritten(fc);
+            int rawLines = LinePrices.written(fc);
             double driverScore = rawLines * scale;
             double testWeight = fc.isTest() ? testMult : 1.0;
             toReturn.add(CodeBlockEffort.builder()
@@ -502,7 +499,7 @@ public class VolumeScoreCalculator {
              * classification factor effectiveLines/(added+deleted) collapses each delete+add pair
              * exactly once in recompute — seeding with max() would collapse the pair a second time
              */
-            int rawLines = fc.getLinesAdded() + fc.getLinesDeleted();
+            int rawLines = LinePrices.changed(fc);
             if (rawLines <= 0) {
                 continue;
             }
@@ -528,9 +525,6 @@ public class VolumeScoreCalculator {
                     .build());
         }
         return toReturn;
-    }
-    private static int linesWritten(FileChange fc) {
-        return fc.getLinesAdded() + Math.min(fc.getLinesAdded(), fc.getLinesDeleted());
     }
     /**
      * a degraded build-failure submission scores diff-only for every file the source index failed to
@@ -561,7 +555,7 @@ public class VolumeScoreCalculator {
                 continue;
             }
 
-            int rawLines = fc.getLinesAdded() + fc.getLinesDeleted();
+            int rawLines = LinePrices.changed(fc);
             boolean isNew = fc.getChangeType() == LlmScoringRequest.FileChangeType.ADDED;
             double operationMult = isNew ? addMult : modifyMult;
             double testWeight = fc.isTest() ? testMult : 1.0;

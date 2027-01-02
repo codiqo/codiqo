@@ -35,8 +35,8 @@ import lombok.experimental.UtilityClass;
  * (relocated code, {@link MovedLineDetector}'s candidates that {@code FinalScoreCalculator.relocations} confirms) leave
  * the blocks first, then the lines whose only change is their spacing, and within each {@link ChangeBlock} the rest are
  * paired {@code min(D, A)} in diff order while the longer side's excess becomes pure additions or deletions. Each line
- * therefore lands in exactly one bucket, and a file's buckets add up to its effective line counts, which the per-file
- * factor in {@code FinalScoreCalculator} depends on.
+ * therefore lands in exactly one bucket, and a file's buckets add up to its effective line counts, which the shares
+ * of {@link LinePrices} depend on.
  */
 @UtilityClass
 public class DiffClassificationDeriver {
