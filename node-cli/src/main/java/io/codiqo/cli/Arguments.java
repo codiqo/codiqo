@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import com.google.common.collect.Maps;
@@ -31,8 +30,7 @@ public final class Arguments {
     }
     /**
      * A value of the command's own. A blank one is refused, where a blank setting is no value given: it is what a CI
-     * passes for a variable it lost, and {@code codiqo.sourceHidden=} would then send the source code of a project that
-     * hides it.
+     * passes for a variable it lost, and a blank {@code codiqo.sourceHashKey=} is a secret the run was meant to have.
      */
     public Optional<String> take(String name) {
         Optional<String> toReturn = Optional.ofNullable(values.remove(name));
@@ -41,12 +39,9 @@ public final class Arguments {
         }
         return toReturn;
     }
-    /** a switch of the command's own, read as strictly as a setting: {@link Boolean#parseBoolean} takes every word but "true" for off */
-    public boolean flag(String name) {
-        return take(name)
-                .map(text -> Optional.ofNullable(BooleanUtils.toBooleanObject(text.strip()))
-                        .orElseThrow(() -> new IllegalArgumentException(name + "=" + text + " is not true or false")))
-                .orElse(false);
+    /** a value as it was written, blank included, for a name whose reader refuses what it cannot read itself */
+    public Optional<String> written(String name) {
+        return Optional.ofNullable(values.remove(name));
     }
     public String require(String name) {
         return take(name).orElseThrow(() -> new IllegalArgumentException(name + " is required"));

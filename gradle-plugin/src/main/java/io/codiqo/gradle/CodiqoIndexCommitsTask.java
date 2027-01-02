@@ -13,8 +13,7 @@ import org.gradle.api.tasks.TaskAction;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.Log;
 import io.codiqo.submit.CommitIndexRun;
-import io.codiqo.submit.HttpCodiqoServer;
-import io.codiqo.submit.SourceHiding;
+import io.codiqo.submit.CodiqoAccess;
 import io.codiqo.submit.auth.CodiqoCredential;
 import io.codiqo.submit.auth.CodiqoCredentials;
 import io.codiqo.util.JGit;
@@ -45,15 +44,24 @@ public class CodiqoIndexCommitsTask extends DefaultTask {
                     .args(args)
                     .projectCode(projectCode)
                     .projectName(root.getName())
-                    .server(resolveCredential(ext, log).map(credential -> new HttpCodiqoServer(GradleSettings.text(getProject(), "codiqo.apiUrl", ext.getApiUrl()),
-                            GradleSettings.text(getProject(), "codiqo.resourceUrl", ext.getResourceUrl()), () -> credential, args.getConnectTimeout().toSeconds(),
-                            args.getReadTimeout().toSeconds(), projectCode, sourceHiding(root, ext), log)))
+                    .server(resolveCredential(ext, log).map(credential -> access(root, ext, credential, log).server(args, projectCode)))
                     .outputFile(resolveOutputFile(root, ext).toPath())
                     .metadataFile(resolveMetadataFile(root, ext).toPath())
                     .log(log)
                     .build()
                     .run();
         }
+    }
+    /** the switch and the key as the analysis reads them ({@link GradleModelCollector}): only a hidden run needs the key */
+    private CodiqoAccess access(Project root, CodiqoExtension ext, CodiqoCredential credential, Log log) {
+        boolean hidden = GradleSettings.flag(root, "codiqo.sourceHidden", ext::isSourceHidden);
+        return new CodiqoAccess(
+                GradleSettings.text(getProject(), "codiqo.apiUrl", ext.getApiUrl()),
+                GradleSettings.text(getProject(), "codiqo.resourceUrl", ext.getResourceUrl()),
+                () -> credential,
+                Optional.of(String.valueOf(hidden)),
+                hidden ? GradleModelCollector.resolveSourceHashKey(root, ext) : Optional.empty(),
+                log);
     }
     /** a configured key, else the stored browser login; never the browser, which an index run has nobody to answer */
     private Optional<CodiqoCredential> resolveCredential(CodiqoExtension ext, Log log) throws IOException {
@@ -77,12 +85,5 @@ public class CodiqoIndexCommitsTask extends DefaultTask {
             return new File(override);
         }
         return new File(root.getLayout().getBuildDirectory().getAsFile().get(), INDEX_OUTPUT_RELATIVE_PATH);
-    }
-    /** read as the analysis reads it ({@link GradleModelCollector}): only a hidden run needs the key */
-    private static SourceHiding sourceHiding(Project root, CodiqoExtension ext) {
-        if (GradleSettings.flag(root, "codiqo.sourceHidden", ext.isSourceHidden())) {
-            return SourceHiding.of(true, GradleModelCollector.resolveSourceHashKey(root, ext));
-        }
-        return SourceHiding.NONE;
     }
 }

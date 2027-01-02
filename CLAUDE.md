@@ -1575,9 +1575,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
 - **A repository of Node packages has commands instead of a plugin** (`NodeCli` in `node-cli`): no build tool it has can
   run a Java plugin, so `index-commits`, `submit-commit-analysis` and `halt-project` are a plain `java` program started
   in the repository's root, named as the Maven goals are and given the same settings as `codiqo.name=value` arguments.
-  `Arguments` hands a command the names of its own, refusing a blank value and a `codiqo.sourceHidden` that is neither
-  true nor false, as Gradle does, since either would send a hidden project's source in plain; it binds the rest through
-  `Settings`, so a misspelt name is refused. `submit-commit-analysis` runs the same `CommitRun`, with `NodeCommitBuild`
+  `Arguments` hands a command the names of its own, refusing a blank value, and leaves `codiqo.sourceHidden` as it was
+  written for `CodiqoAccess` to read; it binds the rest through `Settings`, so a misspelt name is refused. `submit-commit-analysis` runs the same `CommitRun`, with `NodeCommitBuild`
   behind it: the commit's own Node and package manager, a frozen install, then the linter and the tests of the packages
   the commit changed. `codiqo.prepareScript` names a script each of those packages runs first, for a workspace whose
   tests import what a script of its own generates; it is no `RunArgs` setting, since neither plugin has a use for it. A
@@ -2071,9 +2070,15 @@ local review has read and labelled the plain code. Every one of those methods ta
 and the per-commit runs (`submit-commit-analysis`, `analyze-uncommitted-changes`, the Gradle worker) and the commit
 index (`CommitIndexRun`, which stores excluded authors' exclusions) reach them only through `HttpCodiqoServer` (the
 `CodiqoServer` port), which holds the run's `SourceHiding` and its one credential, so no send path of theirs can forget
-it. `submit-analysis-file` and `halt-project` pass their own. Maven resolves the key in `AbstractAnalyzeMojo.doPrepare`, before any exclusion,
-review or submission; Gradle in `GradleModelCollector`. A halt only needs the flag (`ProjectHalts.halt(..., sourceHidden)`),
-so a halt is recorded even when the key cannot be read.
+it. `CodiqoAccess` makes that server for every Maven goal, Gradle task and Node command, `submit-analysis-file` included,
+and is the one reader of the switch: a text that is neither true nor false, a blank one included, is refused before
+anything is sent or paid for. Hand it the text as it was written and never declare the switch as a `Boolean` parameter:
+Maven reads `yes`, a misspelt word and a blank as false, and such a run sent plain source. Maven also injects null for an
+expression that names nothing (`${env.HIDE_SOURCE}` unset) and for an element left empty, which
+`MojoSettings.sourceHidden` tells apart from a switch nobody gave, and Groovy casts null and a blank to false for a
+`boolean` property, so `CodiqoExtension` keeps what the block wrote and refuses it once a Codiqo task asks. Maven makes the server in the goals' `doPrepare`; Gradle resolves the key in `GradleModelCollector`.
+`CodiqoAccess.halt`, for a run that died without halting its project, needs only the switch and takes one it cannot read
+for a hidden project's, so the halt is always recorded and at worst lacks its log.
 
 - **Dropped:** file contents, unit bodies and diffs, clone slices, annotation arguments, diagnostic and finding
   messages, build, exclusion and halt detail, the review trace (never uploaded), and every text the

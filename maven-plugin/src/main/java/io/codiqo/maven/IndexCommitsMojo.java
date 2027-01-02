@@ -8,7 +8,6 @@ import java.util.Optional;
 
 import javax.inject.Inject;
 
-import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Scm;
@@ -30,10 +29,9 @@ import io.codiqo.api.logging.Log;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.maven.timemachine.TimeMachineConfig;
+import io.codiqo.submit.CodiqoAccess;
+import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitIndexRun;
-import io.codiqo.submit.HttpCodiqoServer;
-import io.codiqo.submit.SourceHiding;
-import io.codiqo.submit.auth.CodiqoCredential;
 import io.codiqo.util.Env;
 import io.codiqo.util.JGit;
 
@@ -92,7 +90,7 @@ public class IndexCommitsMojo extends AbstractMojo {
 
     /** the index step stores the exclusion of an excluded author's commit, and hidden-source mode hides it as it is sent */
     @Parameter(property = "codiqo.sourceHidden")
-    private Boolean sourceHidden;
+    private String sourceHidden;
 
     @Parameter(property = "codiqo.sourceHashKey")
     private String sourceHashKey;
@@ -136,10 +134,17 @@ public class IndexCommitsMojo extends AbstractMojo {
                     mojoExecution.getMojoDescriptor().getPluginDescriptor().getVersion(), getLog());
         }
         try (Repository repo = JGit.openRepository(project.getBasedir())) {
-            CodiqoCredential credential = MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog());
             RunArgs args = MojoSettings.runArgs(this, mojoExecution);
             Log log = new MavenMessageReporter(getLog());
             String projectCode = project.getGroupId() + ":" + project.getArtifactId();
+            CodiqoServer server = new CodiqoAccess(
+                    apiUrl,
+                    resourceUrl,
+                    () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
+                    Optional.ofNullable(sourceHashKey).flatMap(Env::resolve),
+                    log).server(args, projectCode);
+            server.login();
 
             CommitIndexRun.builder()
                     .repository(repo)
@@ -147,9 +152,7 @@ public class IndexCommitsMojo extends AbstractMojo {
                     .projectCode(projectCode)
                     .projectName(Optional.ofNullable(project.getName()).filter(StringUtils::isNotBlank).orElse(project.getArtifactId()))
                     .fallbackRepositoryUrls(scmUrls())
-                    .server(Optional.of(new HttpCodiqoServer(apiUrl, resourceUrl, () -> credential, args.getConnectTimeout().toSeconds(),
-                            args.getReadTimeout().toSeconds(), projectCode,
-                            SourceHiding.of(BooleanUtils.isTrue(sourceHidden), Env.resolve(sourceHashKey)), log)))
+                    .server(Optional.of(server))
                     .outputFile(missingAnalysesOutputFile.toPath())
                     .metadataFile(indexMetadataFile.toPath())
                     .log(log)

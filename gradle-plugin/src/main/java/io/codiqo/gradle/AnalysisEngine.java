@@ -19,15 +19,14 @@ import io.codiqo.client.model.ClientInfoModel;
 import io.codiqo.client.model.ClientInfoModel.BuildToolEnum;
 import io.codiqo.core.DefaultLanguageProcessors;
 import io.codiqo.gradle.model.AnalysisRequest;
+import io.codiqo.submit.CodiqoAccess;
 import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitExclusions;
 import io.codiqo.submit.CommitExclusions.Exclusion;
-import io.codiqo.submit.HttpCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.auth.CodiqoCredential;
 import io.codiqo.submit.auth.CodiqoCredentials;
 import io.codiqo.util.JGit;
-import io.codiqo.submit.SourceHiding;
 import io.codiqo.submit.outcome.LanguageStarter;
 import io.codiqo.submit.outcome.ReviewStarter;
 import io.codiqo.submit.outcome.CommitRun;
@@ -144,11 +143,13 @@ public class AnalysisEngine {
     /** Codiqo for the run's project, as the configured key or the browser login stored on this machine ({@link #credential}) */
     @VisibleForTesting
     public static CodiqoServer server(AnalysisRequest request, RunArgs args, Log log) {
-        return new HttpCodiqoServer(request.getApiUrl(), request.getResourceUrl(), () -> credential(request, log), args.getConnectTimeout().toSeconds(),
-                args.getReadTimeout().toSeconds(), request.getRootCode(), hiding(request), log);
-    }
-    private static SourceHiding hiding(AnalysisRequest request) {
-        return SourceHiding.of(request.isSourceHidden(), Optional.ofNullable(request.getSourceHashKey()));
+        return new CodiqoAccess(
+                request.getApiUrl(),
+                request.getResourceUrl(),
+                () -> credential(request, log),
+                Optional.of(String.valueOf(request.isSourceHidden())),
+                Optional.ofNullable(request.getSourceHashKey()),
+                log).server(args, request.getRootCode());
     }
     /**
      * A configured key, or the browser login stored on this machine. Never the browser itself: the worker has nobody

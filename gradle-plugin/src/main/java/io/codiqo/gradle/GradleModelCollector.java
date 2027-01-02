@@ -81,7 +81,7 @@ public class GradleModelCollector {
         request.setAuthUrl(GradleSettings.text(root, "codiqo.authUrl", ext.getAuthUrl()));
         request.setResourceUrl(GradleSettings.text(root, "codiqo.resourceUrl", ext.getResourceUrl()));
 
-        request.setSourceHidden(GradleSettings.flag(root, "codiqo.sourceHidden", ext.isSourceHidden()));
+        request.setSourceHidden(GradleSettings.flag(root, "codiqo.sourceHidden", ext::isSourceHidden));
         /** only a hidden run reads the key: a plain run must not fail on a key it never uses */
         if (request.isSourceHidden()) {
             resolveSourceHashKey(root, ext).ifPresent(request::setSourceHashKey);

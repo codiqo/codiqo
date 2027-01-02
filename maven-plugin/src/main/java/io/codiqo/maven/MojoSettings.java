@@ -4,14 +4,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.maven.execution.MavenSession;
+import org.apache.maven.model.Plugin;
+import org.apache.maven.model.PluginContainer;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
 import org.apache.maven.plugin.descriptor.Parameter;
+import org.apache.maven.project.MavenProject;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Maps;
@@ -19,6 +26,7 @@ import com.google.common.collect.Maps;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.Setting;
 import io.codiqo.api.Settings;
+import io.codiqo.submit.CodiqoAccess;
 import lombok.experimental.UtilityClass;
 
 /**
@@ -32,6 +40,8 @@ import lombok.experimental.UtilityClass;
 public class MojoSettings {
     private static final String EXPRESSION_START = "${";
     private static final String EXPRESSION_END = "}";
+    private static final String SOURCE_HIDDEN = "codiqo.sourceHidden";
+    private static final String SOURCE_HIDDEN_EXPRESSION = EXPRESSION_START + SOURCE_HIDDEN + EXPRESSION_END;
 
     public RunArgs runArgs(Object mojo, MojoExecution execution) throws MojoExecutionException {
         return runArgs(mojo, execution, _ -> {
@@ -52,6 +62,46 @@ public class MojoSettings {
             throw new MojoExecutionException(err.getMessage(), err);
         }
         return toReturn;
+    }
+    /**
+     * {@code codiqo.sourceHidden} as it was written, for {@link CodiqoAccess} to read. Maven injects null both for a switch
+     * nobody gave and for one whose text names nothing, and taken for not given, the second would send the source of a
+     * project that means to hide it: a {@code ${env.HIDE_SOURCE}} the CI did not set, in the plugin's
+     * {@code <configuration>}, in {@code .mvn/maven.config} or in the POM's own property, and an element left empty, as a
+     * POM property the CI passes blank leaves it. Maven replaces an empty element with the parameter's own expression
+     * before the goal sees it, so that one is read from the POM's plugin. What is returned for them is neither true nor false.
+     * An element that names {@code ${codiqo.sourceHidden}} itself is the same as none.
+     *
+     * @param project the goal's own: under {@code -T} a session that was injected names another as its current one
+     */
+    public Optional<String> sourceHidden(String injected, MojoExecution execution, MavenSession session, MavenProject project) {
+        if (Objects.nonNull(injected)) {
+            return Optional.of(injected);
+        }
+        return switchOf(execution.getConfiguration())
+                .filter(written -> BooleanUtils.negate(SOURCE_HIDDEN_EXPRESSION.equals(written)))
+                .or(() -> Stream.of(session.getUserProperties(), session.getSystemProperties(), project.getProperties())
+                        .map(properties -> properties.getProperty(SOURCE_HIDDEN))
+                        .filter(Objects::nonNull)
+                        .findFirst())
+                .or(() -> writtenInPom(execution, project).filter(StringUtils::isBlank));
+    }
+    /** the switch of the execution that runs, else of the plugin, as the effective POM has it */
+    private Optional<String> writtenInPom(MojoExecution execution, MavenProject project) {
+        PluginContainer managed = Optional.<PluginContainer> ofNullable(project.getPluginManagement()).orElseGet(PluginContainer::new);
+        return Stream.concat(project.getBuildPlugins().stream(), managed.getPlugins().stream())
+                .filter(plugin -> plugin.getKey().equals(Plugin.constructKey(execution.getGroupId(), execution.getArtifactId())))
+                .findFirst()
+                .flatMap(plugin -> plugin.getExecutions().stream()
+                        .filter(configured -> configured.getId().equals(execution.getExecutionId()))
+                        .findFirst()
+                        .flatMap(configured -> switchOf(configured.getConfiguration()))
+                        .or(() -> switchOf(plugin.getConfiguration())));
+    }
+    private Optional<String> switchOf(Object configuration) {
+        return Optional.ofNullable((Xpp3Dom) configuration)
+                .map(written -> written.getChild("sourceHidden"))
+                .map(written -> StringUtils.defaultString(written.getValue()));
     }
     /** each setting a parameter of the goal was given, as text under the setting's name */
     @VisibleForTesting

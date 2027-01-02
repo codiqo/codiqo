@@ -3,9 +3,10 @@ package io.codiqo.maven;
 import java.io.File;
 import java.io.IOException;
 import java.util.Objects;
+import java.util.Optional;
 
-import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -15,11 +16,10 @@ import org.apache.maven.project.MavenProject;
 import org.eclipse.jgit.lib.Repository;
 
 import io.codiqo.api.RunArgs;
-import io.codiqo.client.api.CommitIndexApi;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
+import io.codiqo.submit.CodiqoAccess;
 import io.codiqo.submit.ProjectHalts;
-import io.codiqo.submit.auth.CodiqoApiClients;
 import io.codiqo.util.JGit;
 
 /**
@@ -33,6 +33,9 @@ import io.codiqo.util.JGit;
         aggregator = true,
         requiresProject = true)
 public class HaltProjectMojo extends AbstractMojo {
+    @Parameter(defaultValue = "${session}", readonly = true, required = true)
+    private MavenSession mavenSession;
+
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
@@ -70,30 +73,31 @@ public class HaltProjectMojo extends AbstractMojo {
 
     /** hidden-source mode drops the log tail, a build log quoting the code it compiled, and needs no key to do it */
     @Parameter(property = "codiqo.sourceHidden")
-    private Boolean sourceHidden;
+    private String sourceHidden;
 
     @Override
     public void execute() throws MojoExecutionException {
         RunArgs args = MojoSettings.runArgs(this, mojoExecution);
 
         try (Repository repo = JGit.openRepository(project.getBasedir())) {
-            boolean halted = ProjectHalts.halt(
-                    new MavenMessageReporter(getLog()),
-                    new CommitIndexApi(CodiqoApiClients.newApiClient(
-                            apiUrl,
-                            MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                            args.getConnectTimeout().toSeconds(),
-                            args.getReadTimeout().toSeconds())),
+            boolean halted = new CodiqoAccess(
                     apiUrl,
-                    project.getGroupId() + ":" + project.getArtifactId(),
-                    JGit.resolveCommit(repo, commitId),
-                    reason,
-                    detail(),
-                    BooleanUtils.isTrue(sourceHidden));
+                    resourceUrl,
+                    () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
+                    Optional.empty(),
+                    new MavenMessageReporter(getLog())).halt(
+                            args,
+                            project.getGroupId() + ":" + project.getArtifactId(),
+                            JGit.resolveCommit(repo, commitId),
+                            reason,
+                            detail());
             if (halted) {
                 return;
             }
-        } catch (IOException err) {
+        } catch (MojoExecutionException err) {
+            throw err;
+        } catch (Exception err) {
             throw new MojoExecutionException("cannot halt the project: " + err.getMessage(), err);
         }
         throw new MojoExecutionException("cannot halt the project: the server did not record the halt, see the error above");

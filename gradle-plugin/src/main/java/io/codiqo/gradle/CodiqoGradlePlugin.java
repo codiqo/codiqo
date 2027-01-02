@@ -155,7 +155,7 @@ public abstract class CodiqoGradlePlugin implements Plugin<Project> {
              */
             if (CollectionUtils.isNotEmpty(tests)) {
                 RunArgs timeouts = GradleSettings.runArgs(Maps.filterKeys(GradleSettings.of(project, ext), TEST_TIMEOUTS::contains));
-                boolean ignoreTestFailures = GradleSettings.flag(project, "codiqo.ignoreTestFailures", ext.isIgnoreTestFailures());
+                boolean ignoreTestFailures = GradleSettings.flag(project, "codiqo.ignoreTestFailures", ext::isIgnoreTestFailures);
                 for (Test test : tests) {
                     ownJacoco(test);
                     ownTestExecution(test, timeouts, ignoreTestFailures);

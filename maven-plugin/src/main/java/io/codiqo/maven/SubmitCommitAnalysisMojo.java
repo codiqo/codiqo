@@ -16,12 +16,9 @@ import org.eclipse.jgit.transport.TagOpt;
 
 import io.codiqo.api.RunArgs;
 import io.codiqo.core.DefaultLanguageProcessors;
-import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenLogFactory;
-import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitExclusions;
-import io.codiqo.submit.HttpCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.outcome.AnalysedProject;
 import io.codiqo.submit.outcome.CommitOutcome;
@@ -106,15 +103,7 @@ public class SubmitCommitAnalysisMojo extends AbstractAnalyzeMojo {
         args.setHotspotsCommitId(JGit.resolveCommit(args.getGit(), StringUtils.defaultIfBlank(args.getHotspotsCommitId(), Constants.HEAD)));
 
         /** the project is the root POM's {@code groupId:artifactId}, the code its submissions name it by */
-        server = new HttpCodiqoServer(
-                apiUrl,
-                resourceUrl,
-                () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                args.getConnectTimeout().toSeconds(),
-                args.getReadTimeout().toSeconds(),
-                project.getGroupId() + ":" + project.getArtifactId(),
-                sourceHiding(),
-                new MavenMessageReporter(getLog()));
+        server = access(apiUrl, apiKey, authUrl, resourceUrl).server(args, project.getGroupId() + ":" + project.getArtifactId());
     }
     /**
      * The commit is admitted from the developer's repository, before anything is cloned, built or paid for; the halt

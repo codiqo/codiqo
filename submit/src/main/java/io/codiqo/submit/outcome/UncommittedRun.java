@@ -56,9 +56,8 @@ public final class UncommittedRun {
             FullAnalysis.Step.CAPTURED, "after collect capture");
 
     private final RunArgs args;
-    private final CodiqoServer server;
-    /** off keeps the run local: no login, no review, and the analysis is only written out */
-    private final boolean submit;
+    /** empty keeps the run local: no login, no review, and the analysis is only written out */
+    private final Optional<CodiqoServer> server;
     private final Duration scoringTimeout;
     /** the modules the build tool built, read only once there is something to analyse, and closed by the run */
     private final FailableSupplier<ModuleSet, Exception> modules;
@@ -84,12 +83,12 @@ public final class UncommittedRun {
             return new UncommittedOutcome.NothingToSubmit(nothingToAnalyse.get());
         }
         try (ModuleSet built = modules.get()) {
-            if (submit) {
+            if (server.isPresent()) {
                 /**
                  * While the developer is at the terminal: a browser login opened by the first call that needs one, on
                  * the review's thread or at the submission, would wait unnoticed.
                  */
-                server.login();
+                server.get().login();
             }
             return analyse(built);
         }
@@ -140,14 +139,14 @@ public final class UncommittedRun {
         };
     }
     private UncommittedOutcome judged(SubmissionContext ctx, Optional<LocalReviewRun> review) throws Exception {
-        if (submit) {
+        if (server.isPresent()) {
             if (review.isPresent() && review.get().attachTo(ctx, Optional.empty()) instanceof ReviewVerdict.Failed failed) {
                 return new UncommittedOutcome.ReviewFailed(failed);
             }
-            AnalysisAcceptedModel accepted = server.submitUncommitted(ctx.getSubmissionModel());
+            AnalysisAcceptedModel accepted = server.get().submitUncommitted(ctx.getSubmissionModel());
             logFactory.getLogger(UncommittedRun.class).info("accepted uncommitted analysis id: %s status: %s", accepted.getAnalysisId(), accepted.getStatus());
 
-            AnalysisResultModel result = server.awaitCompletion(accepted.getAnalysisId(), scoringTimeout, POLL_INTERVAL);
+            AnalysisResultModel result = server.get().awaitCompletion(accepted.getAnalysisId(), scoringTimeout, POLL_INTERVAL);
             return switch (result.getStatus()) {
                 case COMPLETED -> new UncommittedOutcome.Scored(result);
                 case FAILED -> new UncommittedOutcome.ScoringFailed(accepted);
@@ -161,8 +160,8 @@ public final class UncommittedRun {
      * run has no reason to.
      */
     private Optional<LocalReviewRun> startReview() throws Exception {
-        if (BooleanUtils.and(new boolean[] { submit, args.isReviewEnabled() })) {
-            LocalReviewRun toReturn = reviews.start(args, server, Optional.empty(), logFactory);
+        if (BooleanUtils.and(new boolean[] { server.isPresent(), args.isReviewEnabled() })) {
+            LocalReviewRun toReturn = reviews.start(args, server.get(), Optional.empty(), logFactory);
             logFactory.getLogger(UncommittedRun.class).info("local review of the uncommitted changes started next to the analysis");
             return Optional.of(toReturn);
         }
@@ -185,7 +184,7 @@ public final class UncommittedRun {
      * for; an address git has that the organization never mapped is still refused by the server, after the review.
      */
     private void requireIdentity() throws Exception {
-        if (BooleanUtils.and(new boolean[] { submit, BooleanUtils.negate(WorkingTreeCommit.hasIdentity(args.getGit())) })) {
+        if (BooleanUtils.and(new boolean[] { server.isPresent(), BooleanUtils.negate(WorkingTreeCommit.hasIdentity(args.getGit())) })) {
             throw new IllegalStateException("git has no identity to attribute the uncommitted changes to: set user.email to the address "
                     + "Codiqo knows you by (git config user.email), or run with -Dcodiqo.submit=false to keep the analysis local");
         }
