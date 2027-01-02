@@ -277,27 +277,30 @@ public class VolumeScoreCalculator {
      * the others lost is known once the lines are classified, and the git count would let a formatter pass use up the
      * ceiling. Production removals of the second kind are then clipped together with the first kind, by one scale that
      * replaces the one already in its effort: paid only from what the first kind left, a removal lost its whole reward to
-     * one value changed beside it. The first kind takes as much of the ceiling as the first pass gave it, moved lines
-     * included, so that no change in another file raises it. Test removals of the second kind are paid from what is left,
+     * one value changed beside it. For the first kind's own scale its moved lines count as they did in the first pass, so
+     * that no change in another file raises it; they take nothing from the second kind. Test removals of the second kind are paid from what is left,
      * since they earn less for the same share of the ceiling.
      */
     private RemovalScales removalScales(PreComputedScores original, LinePrices prices) {
         List<CodeBlockEffort> removals = original.getCodeBlockEfforts().stream().filter(cbe -> cbe.getOperation() == LlmScoringRequest.Operation.DELETE).toList();
         List<CodeBlockEffort> alone = removals.stream().filter(not(CodeBlockEffort::isOutsideUnits)).toList();
-        double aloneProd = alone.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(CodeBlockEffort::getDriverScore).sum();
-        double aloneTest = alone.stream().filter(CodeBlockEffort::isTest).mapToDouble(CodeBlockEffort::getDriverScore).sum();
-        ToDoubleFunction<CodeBlockEffort> removed = cbe -> cbe.getDriverScore() * prices.share(cbe);
-        List<CodeBlockEffort> beside = removals.stream().filter(CodeBlockEffort::isOutsideUnits).toList();
-        double besideProd = beside.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(removed).sum();
-        double besideTest = beside.stream().filter(CodeBlockEffort::isTest).mapToDouble(removed).sum();
+        List<CodeBlockEffort> besideChanges = removals.stream().filter(CodeBlockEffort::isOutsideUnits).filter(not(CodeBlockEffort::isTest)).toList();
+        List<CodeBlockEffort> besideChangesInTests = removals.stream().filter(CodeBlockEffort::isOutsideUnits).filter(CodeBlockEffort::isTest).toList();
 
-        double used = ceilingUsed(original, aloneProd + besideProd, aloneTest);
-        double common = clipped(used, 1.0);
-        return new RemovalScales(common / clipped(ceilingUsed(original, aloneProd, aloneTest), 1.0), common,
-                clipped(ceilingUsed(original, 0.0, besideTest), Math.max(0.0, 1.0 - used)));
+        ToDoubleFunction<CodeBlockEffort> removed = cbe -> cbe.getDriverScore() * prices.share(cbe);
+        double besideChangesSize = besideChanges.stream().mapToDouble(removed).sum();
+        double firstPass = clipped(ceilingUsed(original, alone, CodeBlockEffort::getDriverScore, 0.0), 1.0);
+        double used = ceilingUsed(original, alone, removed, besideChangesSize);
+        return new RemovalScales(
+                clipped(ceilingUsed(original, alone, CodeBlockEffort::getDriverScore, besideChangesSize), 1.0) / firstPass,
+                clipped(used, 1.0),
+                clipped(ceilingUsed(original, besideChangesInTests, removed, 0.0), Math.max(0.0, 1.0 - used)));
     }
-    private double ceilingUsed(PreComputedScores original, double prodDriverEffort, double testDriverEffort) {
-        return ceilingUsed(prodDriverEffort, testDriverEffort, original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest(), args.getDeleteRewardMaxQuantileUnits());
+    private double ceilingUsed(PreComputedScores original, List<CodeBlockEffort> removals, ToDoubleFunction<CodeBlockEffort> size, double otherProductionSize) {
+        return ceilingUsed(
+                otherProductionSize + removals.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(size).sum(),
+                removals.stream().filter(CodeBlockEffort::isTest).mapToDouble(size).sum(),
+                original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest(), args.getDeleteRewardMaxQuantileUnits());
     }
     public CpdPreComputed calculateCpdPenalty(LlmScoringRequest request) {
         DuplicationInfo dup = request.getDuplication();

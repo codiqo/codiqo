@@ -56,6 +56,7 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
     private static final String OPERATOR = "[=!]==?|=>|[<>]=";
     private static final String WORD = "[\\w$[^\\p{ASCII}\\p{javaWhitespace}]]+";
     private static final String OTHER_CHARACTER = "\\P{javaWhitespace}";
+    private static final Pattern WORDS = Pattern.compile(WORD);
     private static final Pattern TOKEN = Pattern.compile(Joiner.on('|').join(LITERAL, OPERATOR, WORD, OTHER_CHARACTER));
 
     private ReflowedLines(List<Integer> deleted, List<Integer> added) {
@@ -97,6 +98,10 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
     /** whether a block is left uncompared, so that {@link #of} reports none of its lines as a new layout */
     public static boolean isTooLong(List<String> deletedLines, List<String> addedLines) {
         return isTooLong(oneToALine(tokens(deletedLines)), oneToALine(tokens(addedLines)));
+    }
+    /** how many words of any script a line holds; a closing bracket holds none */
+    public static long words(String line) {
+        return WORDS.matcher(line).results().count();
     }
     /** what both versions start and end with takes no time, so a long block in which one word changed is compared */
     private static boolean isTooLong(RawText before, RawText after) {

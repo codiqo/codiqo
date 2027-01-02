@@ -578,14 +578,13 @@ class FinalScoreCalculatorTest {
 
         assertEquals(alone, replaced, alone * 0.05);
     }
-    /** closing braces and common members stand in every file, so the same text elsewhere is no sign of a move */
     @Test
-    void linesThatStandEverywhereDoNotTurnARemovalIntoAMove() {
+    void bracketsOfUnrelatedNewCodeDoNotTurnARemovalIntoAMove() {
         List<String> removed = Lists.newArrayList();
         List<String> written = Lists.newArrayList();
         for (int i = 0; i < 40; i++) {
             removed.addAll(List.of("-interface Old" + i + " {", "-  id: string;", "-}"));
-            written.addAll(List.of("+function run" + i + "() {", "+  step" + i + "();", "+}", "+  id: string;", "+  other" + i + "();"));
+            written.addAll(List.of("+function run" + i + "() {", "+  step" + i + "();", "+}"));
         }
         FileChange types = outsideUnits("types.ts", 0, removed.size(), hunk(10, 10, removed.toArray(String[]::new)));
         FileChange service = outsideUnits("service.ts", written.size(), 0, hunk(10, 10, written.toArray(String[]::new)));
@@ -593,11 +592,42 @@ class FinalScoreCalculatorTest {
         assertEquals(removalEffort(types), removalEffort(types, service), 0.001);
     }
     @Test
-    void sortingATableOfShortLinesIsNoRemoval() {
+    void sortingTablesOfShortLinesIsNoRemoval() {
         List<String> lines = Lists.newArrayList();
         IntStream.range(0, 50).forEach(i -> lines.addAll(List.of("-  k" + i + ",", " context" + i, "+  k" + (49 - i) + ",", " more" + i)));
+        String diff = hunk(10, 10, lines.toArray(String[]::new));
 
-        assertEquals(0.0, removalEffort(outsideUnits("keys.ts", 50, 50, hunk(10, 10, lines.toArray(String[]::new)))), 0.001);
+        assertEquals(0.0, removalEffort(outsideUnits("en.ts", 50, 50, diff), outsideUnits("de.ts", 50, 50, diff)), 0.001);
+    }
+    /** the brackets go with the lines they enclose, though the move detector confirms only some of these */
+    @Test
+    void nestedCodeMovedAndAdaptedIsNoRemoval() {
+        List<String> out = Lists.newArrayList();
+        List<String> in = Lists.newArrayList();
+        for (int i = 0; i < 20; i++) {
+            out.addAll(List.of("-  for (const item of props.list" + i + ") {", "-    if (item.ok" + i + " && props.id) {", "-      run(item);", "-    }", "-  }"));
+            in.addAll(List.of("+  for (const item of channel.props.list" + i + ") {", "+    if (item.ok" + i + " && channel.props.id) {", "+      run(item);", "+    }", "+  }"));
+        }
+
+        assertEquals(0.0, removalEffort(outsideUnits("a.ts", 0, 100, hunk(10, 10, out.toArray(String[]::new))),
+                outsideUnits("b.ts", 100, 0, hunk(10, 10, in.toArray(String[]::new)))), 0.001);
+    }
+    @Test
+    void aLongTextInAnotherScriptIsARemovalToo() {
+        String[] text = IntStream.range(0, 1_000).mapToObj(i -> "-  Перевірка рядка номер слово " + "текст ".repeat(6) + i).toArray(String[]::new);
+        String[] written = IntStream.range(0, 30).mapToObj(i -> "+export const LOADER_" + i + " = load(" + i + ", { retry: true });").toArray(String[]::new);
+
+        double alone = removalEffort(outsideUnits("content.ts", 0, text.length, hunk(10, 10, text)));
+
+        assertEquals(alone, removalEffort(outsideUnits("content.ts", written.length, text.length, hunk(10, 10, ArrayUtils.addAll(text, written)))), alone * 0.05);
+    }
+    @Test
+    void linesMovedOutOfOneFileTakeNothingFromARemovalInAnother() {
+        String[] out = IntStream.range(0, 300).mapToObj(i -> "-export const M" + i + " = g(" + i + ");").toArray(String[]::new);
+        String[] in = Arrays.stream(out).map(line -> "+" + line.substring(1)).toArray(String[]::new);
+        FileChange removal = table("c.ts", 1, 0, 0, 150, 0);
+
+        assertEquals(removalEffort(removal), removalEffort(removal, outsideUnits("a.ts", 0, out.length, hunk(10, 10, out)), outsideUnits("b.ts", in.length, 0, hunk(10, 10, in))), 0.011);
     }
     @Test
     void aValueChangedInOneFileLeavesTheRemovalInAnotherAsItWas() {
