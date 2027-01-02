@@ -8,10 +8,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.ToDoubleFunction;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.math3.util.Precision;
 
@@ -188,7 +190,7 @@ public class VolumeScoreCalculator {
                 .filter(CodeBlockEffort::isOutsideUnits)
                 .filter(cbe -> cbe.getOperation() == LlmScoringRequest.Operation.MODIFY)
                 .toList());
-        double removalScale = removalScale(original, prices);
+        RemovalScales removalScales = removalScales(original, prices);
         List<CodeBlockEffort> rescaled = Lists.newArrayListWithCapacity(original.getCodeBlockEfforts().size());
         for (CodeBlockEffort cbe : original.getCodeBlockEfforts()) {
             Pair<String, String> key = blockKey(cbe.getFile(), cbe.getSignature());
@@ -202,7 +204,6 @@ public class VolumeScoreCalculator {
                 if (effectiveLinesChanged == 0) {
                     continue;
                 }
-                factor *= removalScale;
             } else if (cbe.isOutsideUnits()) {
                 scaledLines = linesPaid.get(cbe.getFile());
                 cappedStatements = (int) Math.round(scaledLines);
@@ -223,6 +224,9 @@ public class VolumeScoreCalculator {
             double movedFactor = perBlockMovedFactor.getOrDefault(key, 1.0);
             double scaledDriverScore = cbe.getDriverScore() * factor * movedFactor;
             double scaledEffort = cbe.getEffort() * factor * movedFactor * categoryCoeff;
+            if (cbe.getOperation() == LlmScoringRequest.Operation.DELETE) {
+                scaledEffort *= removalOutsideUnits ? removalScales.getBesideOtherChanges() : removalScales.getAlone();
+            }
             /** applyAbuseSignals recomputes these from the rescaled totals, so they are reset rather than carried over */
             rescaled.add(cbe.toBuilder()
                     .effectiveLinesChanged(effectiveLinesChanged)
@@ -268,35 +272,27 @@ public class VolumeScoreCalculator {
                 .build();
     }
     /**
-     * What is left of the deletion ceiling ({@link #deletionCeilingScale}) for the removals in files that changed outside
-     * their units in other ways too. The first pass clipped the files that only lost lines, which stay as they are; it
-     * could not clip these, since it knows only how many lines git deleted: counted there, a formatter pass or a thousand
-     * changed values would use up the ceiling with lines nobody removed.
+     * The deletion ceiling ({@link #deletionCeilingScale}) for a commit in which a file lost lines outside its units and
+     * changed in other ways too. The first pass clipped only the files that did nothing but lose lines: how many lines
+     * the others lost is known once the lines are classified, and the git count would let a formatter pass use up the
+     * ceiling. All removals are then clipped again by one scale, which for the first kind replaces the one already in its
+     * effort. Paid only from what that kind left, a removal lost its whole reward to one value changed beside it. A
+     * commit without such a file keeps the first pass's scale.
      */
-    private double removalScale(PreComputedScores original, LinePrices prices) {
-        double prod = 0.0;
-        double test = 0.0;
-        double outside = 0.0;
-        for (CodeBlockEffort cbe : original.getCodeBlockEfforts()) {
-            if (cbe.getOperation() == LlmScoringRequest.Operation.DELETE) {
-                double removed = cbe.getDriverScore() * prices.share(cbe);
-                if (cbe.isTest()) {
-                    test += removed;
-                } else {
-                    prod += removed;
-                }
-                if (cbe.isOutsideUnits()) {
-                    outside += removed;
-                }
-            }
+    private RemovalScales removalScales(PreComputedScores original, LinePrices prices) {
+        List<CodeBlockEffort> removals = original.getCodeBlockEfforts().stream().filter(cbe -> cbe.getOperation() == LlmScoringRequest.Operation.DELETE).toList();
+        if (removals.stream().noneMatch(CodeBlockEffort::isOutsideUnits)) {
+            return new RemovalScales(1.0, 1.0);
         }
-
-        double ceiling = args.getDeleteRewardMaxQuantileUnits() * deletionCeilingQuantile(prod, test, original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest());
-        double left = Math.max(0.0, ceiling - (prod + test - outside));
-        if (BooleanUtils.and(new boolean[] { ceiling > 0.0, outside > left })) {
-            return left / outside;
-        }
-        return 1.0;
+        double alreadyApplied = ceilingScale(original, removals.stream().filter(not(CodeBlockEffort::isOutsideUnits)).toList(), CodeBlockEffort::getDriverScore);
+        double common = ceilingScale(original, removals, cbe -> cbe.getDriverScore() * prices.share(cbe));
+        return new RemovalScales(common / alreadyApplied, common);
+    }
+    private double ceilingScale(PreComputedScores original, List<CodeBlockEffort> removals, ToDoubleFunction<CodeBlockEffort> driverScore) {
+        return ceilingScale(
+                removals.stream().filter(not(CodeBlockEffort::isTest)).mapToDouble(driverScore).sum(),
+                removals.stream().filter(CodeBlockEffort::isTest).mapToDouble(driverScore).sum(),
+                original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest(), args.getDeleteRewardMaxQuantileUnits());
     }
     public CpdPreComputed calculateCpdPenalty(LlmScoringRequest request) {
         DuplicationInfo dup = request.getDuplication();
@@ -759,6 +755,9 @@ public class VolumeScoreCalculator {
             }
         }
 
+        return ceilingScale(prodDriverEffort, testDriverEffort, methodCapQuantileProd, methodCapQuantileTest, maxQuantileUnits);
+    }
+    private static double ceilingScale(double prodDriverEffort, double testDriverEffort, int methodCapQuantileProd, int methodCapQuantileTest, double maxQuantileUnits) {
         double rawDriverEffort = prodDriverEffort + testDriverEffort;
         double quantile = deletionCeilingQuantile(prodDriverEffort, testDriverEffort, methodCapQuantileProd, methodCapQuantileTest);
         if (BooleanUtils.or(new boolean[] { maxQuantileUnits <= 0.0, quantile <= 0.0 })) {
@@ -801,8 +800,11 @@ public class VolumeScoreCalculator {
         return BooleanUtils.and(new boolean[] { fc.getLinesAdded() == 0, isRemovalRewarded(fc, scoredCodeFiles) });
     }
     private static boolean isRemovalRewarded(FileChange fc, Set<String> scoredCodeFiles) {
+        boolean renamed = BooleanUtils.and(new boolean[] {
+                fc.getChangeType() == LlmScoringRequest.FileChangeType.RENAMED,
+                FileKinds.of(fc.getPath()).filter(FileKind::isCodeOutsideUnits).isPresent() });
         return BooleanUtils.and(new boolean[] {
-                fc.getChangeType() == LlmScoringRequest.FileChangeType.MODIFIED,
+                BooleanUtils.or(new boolean[] { renamed, fc.getChangeType() == LlmScoringRequest.FileChangeType.MODIFIED }),
                 fc.isLinesJustificationRequired(),
                 BooleanUtils.negate(fc.isConfig()),
                 BooleanUtils.negate(scoredCodeFiles.contains(fc.getPath())),
@@ -1072,5 +1074,20 @@ public class VolumeScoreCalculator {
         double maxBlockRatioDeviationNcss;
         double maxBlockRatioDeviationInvocations;
         boolean fileFlaggedAsAbusive;
+    }
+
+    /** what the effort of a removal is multiplied by: in a file that only lost lines, and in one that changed in other ways too */
+    private static final class RemovalScales extends ImmutablePair<Double, Double> {
+        private static final long serialVersionUID = 1L;
+
+        private RemovalScales(double alone, double besideOtherChanges) {
+            super(alone, besideOtherChanges);
+        }
+        private double getAlone() {
+            return getLeft();
+        }
+        private double getBesideOtherChanges() {
+            return getRight();
+        }
     }
 }

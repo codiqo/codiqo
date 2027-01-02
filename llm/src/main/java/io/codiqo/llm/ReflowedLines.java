@@ -94,6 +94,10 @@ public final class ReflowedLines extends ImmutablePair<List<Integer>, List<Integ
         }
         return new ReflowedLines(unchanged(deletedLines, changedDeleted), unchanged(addedLines, changedAdded));
     }
+    /** whether a block is left uncompared, so that {@link #of} reports none of its lines as a new layout */
+    public static boolean isTooLong(List<String> deletedLines, List<String> addedLines) {
+        return isTooLong(oneToALine(tokens(deletedLines)), oneToALine(tokens(addedLines)));
+    }
     /** what both versions start and end with takes no time, so a long block in which one word changed is compared */
     private static boolean isTooLong(RawText before, RawText after) {
         Edit differing = RawTextComparator.DEFAULT.reduceCommonStartEnd(before, after, new Edit(0, before.size(), 0, after.size()));

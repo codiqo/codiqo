@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -462,6 +463,57 @@ class FinalScoreCalculatorTest {
         assertEquals(ceiling, removalEffort(table("a.ts", 1, 0, 0, 1000, 0), table("b.ts", 1, 0, 0, 1000, 0)), 0.011);
     }
     @Test
+    void aRemovalBesideAChangedValueIsPaidFromTheSameCeilingAsOneThatStandsAlone() {
+        double apart = effort(table("a.ts", 0, 0, 0, 300, 0), table("b.ts", 0, 0, 0, 300, 0));
+        double beside = effort(table("a.ts", 0, 0, 0, 300, 0), table("b.ts", 1, 0, 0, 300, 0));
+        double testApart = effort(inTests(table("a.test.ts", 0, 0, 0, 300, 0)), table("b.ts", 0, 0, 0, 300, 0));
+        double testBeside = effort(inTests(table("a.test.ts", 0, 0, 0, 300, 0)), table("b.ts", 1, 0, 0, 300, 0));
+
+        assertTrue(beside >= apart, apart + " fell to " + beside);
+        assertTrue(testBeside >= testApart, testApart + " fell to " + testBeside);
+        assertEquals(removalEffort(table("b.ts", 0, 0, 0, 300, 0)) / removalEffort(table("b.ts", 0, 0, 0, 300, 0), table("c.ts", 0, 0, 0, 300, 0)),
+                removalEffort(table("b.ts", 1, 0, 0, 300, 0)) / removalEffort(table("b.ts", 1, 0, 0, 300, 0), table("c.ts", 0, 0, 0, 300, 0)), 0.01);
+    }
+    @Test
+    void linesMovedOutOfAFileLeaveTheCeilingToTheOthers() {
+        String[] out = IntStream.range(0, 300).mapToObj(i -> "-export const M" + i + " = g(" + i + ");").toArray(String[]::new);
+        String[] in = Arrays.stream(out).map(line -> "+" + line.substring(1)).toArray(String[]::new);
+        FileChange half = outsideUnits("a.ts", 0, 600, Joiner.on(StringUtils.LF).join(hunk(10, 10, out), table("a.ts", 0, 0, 0, 300, 0).getDiff().replace("--- a/File\n+++ b/File\n", "")));
+        FileChange target = outsideUnits("moved.ts", 300, 0, hunk(10, 10, in));
+
+        double alone = removalEffort(half, target, table("c.ts", 0, 0, 0, 150, 0));
+        double beside = removalEffort(half, target, table("c.ts", 1, 0, 0, 150, 0));
+
+        assertTrue(beside >= alone, alone + " fell to " + beside);
+    }
+    /** an interface's members have too few words for the move detector, which leaves them as removed here and written there */
+    @Test
+    void shortLinesMovedToAnotherFileAreNoRemoval() {
+        String[] out = IntStream.range(0, 150).mapToObj(i -> "-  field" + i + ": string;").toArray(String[]::new);
+        String[] in = Arrays.stream(out).map(line -> "+" + line.substring(1)).toArray(String[]::new);
+        FileChange target = outsideUnits("user.ts", 150, 0, hunk(10, 10, in));
+
+        assertEquals(0.0, removalEffort(outsideUnits("types.ts", 0, 150, hunk(10, 10, out)), target), 0.001);
+        assertEquals(0.0, removalEffort(outsideUnits("types.ts", 1, 150, Joiner.on(StringUtils.LF).join(hunk(10, 10, out), "@@ -900 +900 @@", " context", "+export type { User } from './user';", " context2")), target), 0.001);
+        assertTrue(removalEffort(outsideUnits("types.ts", 0, 150, hunk(10, 10, out))) > 0, "gone for good");
+    }
+    /** each entry joined from four lines into one, in a block too long to compare word by word */
+    @Test
+    void aFormatterPassTooLongToCompareIsNoRemoval() {
+        List<String> lines = Lists.newArrayList();
+        IntStream.range(0, 1000).forEach(i -> lines.addAll(List.of("-  {", "-    id: " + i + ",", "-    name: 'n" + i + "',", "-  },")));
+        IntStream.range(0, 1000).forEach(i -> lines.add("+  { id: " + i + ", name: 'n" + i + "' },"));
+
+        assertEquals(0.0, removalEffort(outsideUnits("table.ts", 1000, 4000, hunk(10, 10, lines.toArray(String[]::new)))), 0.001);
+    }
+    @Test
+    void aRemovalIsPaidInARenamedFileToo() {
+        double alone = removalEffort(table("model.ts", 0, 0, 0, 100, 0));
+
+        assertEquals(alone, removalEffort(renamed(table("model.ts", 0, 0, 1, 100, 0))), 0.011);
+        assertEquals(alone, removalEffort(renamed(table("model.ts", 0, 0, 0, 100, 0))), 0.011);
+    }
+    @Test
     void moreWorkBesideARemovalNeverEarnsLess() {
         Random random = new Random(11);
         for (int i = 0; i < 300; i++) {
@@ -599,6 +651,14 @@ class FinalScoreCalculatorTest {
     /** how many lines the files' scored effort pays for, removals aside, the discount and the modify multiplier taken out */
     private static double linesPaid(FileChange... files) {
         return effort(Operation.MODIFY, files) / new RunArgs().getConfigFileScoreMultiplier();
+    }
+    private static FileChange inTests(FileChange file) {
+        file.setTest(true);
+        return file;
+    }
+    private static FileChange renamed(FileChange file) {
+        file.setChangeType(LlmScoringRequest.FileChangeType.RENAMED);
+        return file;
     }
     private static DriverScaler evenScaler() {
         return DriverScaler.of(IntStream.rangeClosed(1, 100).mapToObj(i -> new DriverScaler.Sample(i, i, i)).toList());
