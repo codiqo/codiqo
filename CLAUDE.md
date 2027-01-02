@@ -1572,6 +1572,26 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   name alone (`Could not find :vendored:.`) has no group a platform could manage and stays the author's.
   `submit-commit-analysis` runs the
   same `CommitRun`, with Maven's two-phase fork and time-machine ladder behind `MavenCommitBuild`.
+- **A repository of Node packages has commands instead of a plugin** (`NodeCli` in `node-cli`): no build tool it has can
+  run a Java plugin, so `index-commits`, `submit-commit-analysis` and `halt-project` are a plain `java` program started
+  in the repository's root, named as the Maven goals are and given the same settings as `codiqo.name=value` arguments.
+  `Arguments` hands a command the names of its own, refusing a blank value and a `codiqo.sourceHidden` that is neither
+  true nor false, as Gradle does, since either would send a hidden project's source in plain; it binds the rest through
+  `Settings`, so a misspelt name is refused. `submit-commit-analysis` runs the same `CommitRun`, with `NodeCommitBuild`
+  behind it: the commit's own Node and package manager, a frozen install, then the linter and the tests of the packages
+  the commit changed. `codiqo.prepareScript` names a script each of those packages runs first, for a workspace whose
+  tests import what a script of its own generates; it is no `RunArgs` setting, since neither plugin has a use for it. A
+  commit whose install or tests fail is never a broken build, since its sources are analysed either way; a Node that does
+  not start on this machine, and a registry that refuses the install or does not answer, say nothing of the commit and
+  end the run. With both `codiqo.ignoreCoverage` and `codiqo.ignoreDiagnostics` on, nothing of it is installed at all.
+  Its install, tests and linter run scripts of every package it depends on, so `Command` starts them without any
+  variable named `CODIQO_…`, where a CI keeps Codiqo's own secrets; a hash key given as `env:VAR` belongs in one of that
+  name. `NODE_OPTIONS`, which a CI sets for the project's tools, reaches these tools alone: a Node process of codiqo's
+  own starts through `NodeDistributions.process`, since an option its Node does not know would end every run. Hotspots
+  stay off whatever the CI set: they rank the types a module declares, which the analysis of TypeScript does not
+  collect. The project is named by the path of its `origin` (`owner:name`, `group:team:name`), or by its folder without
+  a remote, never by the root manifest, whose name is optional and may be another repository's too. `AnalyzeCommit` is
+  the same run on a developer's machine: it sends nothing and writes the submission and its score into a directory.
 - **Uncommitted changes are a commit too** (`analyze-uncommitted-changes`): `WorkingTreeCommit` makes a commit object
   of the working tree through a throwaway copy of the developer's index (a staged new file included, untracked files as
   the run includes them, `.gitignore` respected; the developer's index, files, branches and stash untouched), authored
@@ -1820,14 +1840,18 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   trace fails the submission; a single-request submission carries none. Its tool outputs are what the agents' commands
   printed, files that hold secrets included, and the Action redacts its logs only after the submission, so
   `SecretRedaction` scrubs every string of the trace first (the variables the Action names, variables named like
-  secrets and the credentials of `~/.m2/settings.xml` (`MavenSettingsSecrets`), plain and as a URL, JSON, XML or Base64
+  secrets, the credentials of `~/.m2/settings.xml` (`MavenSettingsSecrets`) and those of npm's user configuration
+  (`NpmrcSecrets`), both `~/.npmrc` and the file `NPM_CONFIG_USERCONFIG` names, plain and as a URL, JSON, XML or Base64
   writes them). The server keeps it 90 days and shows it only to those who may act on the commit.
 - **The build's secrets reach neither the agents' environment nor the model**, by the same rules (`SecretRedaction`):
   `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold or contain one, and `LlmRelay`
-  takes their values out of every chat completion, since reviewers print `~/.m2/settings.xml` with its registry
-  passwords. A word in one case (`postgres`) or a path of this machine stays in a chat completion, where masking it
-  would falsify the code under review. Not covered: a secret in any other file, a proxy variable's credentials that no
-  other variable holds, a password under eight characters that does not mix both cases and digits, and what an agent's command does with a file it reads.
+  takes their values out of every chat completion, and those of the same files, since reviewers print
+  `~/.m2/settings.xml` with its registry passwords. A word in one case (`postgres`) or a path of this machine stays in a
+  chat completion, where masking it would falsify the code under review. Not covered: a secret in any other file, a proxy
+  variable's credentials that no other variable holds, a variable only the repository's own `.npmrc` names and whose own
+  name does not say that it holds a secret (the Action takes its name in `redact-env-names`), a token that stands in a URL
+  as the user without a password, a client key that an `.npmrc` holds itself (`key`), a password under eight characters
+  that does not mix both cases and digits, and what an agent's command does with a file it reads.
 - **The review reads no OpenCode record.** `LocalReviewer` drives its review sessions through `ReviewSessions`, which
   `ReviewAgents` starts from the relay, the review's answers (`ReviewAnswers`) and the naming rules: OpenCode's adapter,
   `OpenCodeSessions`, reads how a turn ended (`TurnEnd`), which turn errors the commit causes (`COMMIT_TURN_ERRORS`),
@@ -2075,8 +2099,9 @@ so a halt is recorded even when the key cannot be read.
   reads by name stay (each `FileKinds` row's words: `import` and Java's control-flow keywords). Non-ASCII runs become private-use
   characters, whitespace of any script stays, and a `$` followed by a digit stays digit-led (no new call shape). Line counts, comment and import filtering, moved lines and invocation counts are then unchanged, and the
   server can score it again.
-- **Kept:** the commit's metadata and message (skip detection reads it), project and module coordinates, dependencies,
-  metrics, coverage, locations and the review's scores, gates, labels and tags.
+- **Kept:** the commit's metadata and message (skip detection reads it), project and module coordinates (for Gradle the
+  project's path, for an npm package its directory), dependencies, metrics, coverage, locations and the review's scores,
+  gates, labels and tags.
 - `SourceHidingTest.theHiddenSubmissionScoresAsThePlainOne` pins the equivalence; point
   `-Dcodiqo.hiddenSource.submissions` at a directory of `-Dcodiqo.dumpAnalysis=true` dumps to check real commits.
 - **Not hidden from the model:** the local review still sends the code to the model provider, by default through

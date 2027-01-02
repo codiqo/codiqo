@@ -143,7 +143,11 @@ public class Fetch implements Closeable {
                 return cached;
             }
 
-            throw new DownloadFailedException("failed to download from: " + url + " status: " + response.code());
+            /**
+             * The status in the words of Maven's resolver, which the GitHub Action searches a failed commit's log for: it waits
+             * out a 429 and tries the commit once more, where it fails at once on any other wording.
+             */
+            throw new DownloadFailedException("failed to download from: " + url + ", status code: " + response.code());
         } finally {
             Files.deleteIfExists(temp);
         }

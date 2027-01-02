@@ -29,8 +29,13 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     private static final Pattern CDATA = Pattern.compile("<!\\[CDATA\\[(.*?)]]>", Pattern.DOTALL);
     /** an element that holds text alone; possessive, since a long text would otherwise overflow the matcher's stack */
     private static final Pattern LEAF = Pattern.compile("<([\\w.:-]+)(?:\\s[^>]*)?>((?:<!\\[CDATA\\[.*?]]>|[^<]++)*+)</\\1\\s*>", Pattern.DOTALL);
-    /** the user and the password a URL carries, both percent-encoded there */
-    private static final Pattern URL_CREDENTIALS = Pattern.compile("://([^\\s/:@<]*):([^\\s/@<]+)@");
+    /**
+     * The user and the password a URL carries, percent-encoded there or not. A user can be an e-mail address, and a password
+     * that holds an {@code @} is often pasted as it is.
+     */
+    private static final Pattern URL_CREDENTIALS = Pattern.compile("://([^\\s/:<]*):([^\\s/<]+)@");
+    /** a host holds no {@code &}, which in XML begins a character reference, whose {@code #} begins no query */
+    private static final Pattern HOST_AND_QUERY = Pattern.compile("@[^@&]*[?#].*");
     private static final Pattern PROPERTY = Pattern.compile("<property>(.*?)</property>", Pattern.DOTALL);
     /** headers whose names do not say secret or token: {@code Authorization}, {@code X-Auth}, {@code X-JFrog-Art-Api} */
     private static final Pattern CREDENTIAL_HEADER = Pattern.compile("(?i).*(?:auth|cookie|api).*");
@@ -83,10 +88,27 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
         });
         URL_CREDENTIALS.matcher(text).results().forEach(found -> {
             toReturn.getUsernames().add(resolved(percentDecoded(decoded(found.group(1))), environment));
-            toReturn.add(found.group(2));
-            toReturn.add(percentDecoded(decoded(found.group(2))));
+            for (String password : passwords(found.group(2))) {
+                toReturn.add(password);
+                toReturn.add(percentDecoded(decoded(password)));
+            }
         });
         return toReturn;
+    }
+    /**
+     * What may be the password in front of the last {@code @} before a URL's path: all of it, and the part in front of a host
+     * that a query follows, which can name another address.
+     */
+    public static Set<String> passwords(String written) {
+        return Sets.newHashSet(written, HOST_AND_QUERY.matcher(written).replaceFirst(StringUtils.EMPTY));
+    }
+    /** a percent sign that encodes nothing leaves the text as it is: a password is often pasted into a URL unencoded */
+    public static String percentDecoded(String written) {
+        try {
+            return QueryStringDecoder.decodeComponent(Strings.CS.replace(written, "+", "%2B"));
+        } catch (IllegalArgumentException err) {
+            return written;
+        }
     }
     private static String resolved(String username, Map<String, String> environment) {
         return VARIABLE.matcher(username).replaceAll(found -> Matcher.quoteReplacement(environment.getOrDefault(found.group(1), found.group())));
@@ -99,14 +121,6 @@ public final class MavenSettingsSecrets extends ImmutableTriple<Set<String>, Set
     }
     private static List<Pair<String, String>> leaves(String text) {
         return LEAF.matcher(text).results().map(found -> Pair.of(found.group(1), found.group(2).strip())).toList();
-    }
-    /** a percent sign that encodes nothing leaves the text as it is: a password is often pasted into a URL unencoded */
-    private static String percentDecoded(String written) {
-        try {
-            return QueryStringDecoder.decodeComponent(Strings.CS.replace(written, "+", "%2B"));
-        } catch (IllegalArgumentException err) {
-            return written;
-        }
     }
     /**
      * A reference to a character that does not exist leaves the text as the file spells it: Maven refuses such settings, so

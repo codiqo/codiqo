@@ -54,11 +54,17 @@ public class NodeDistributions {
      */
     private final Path directory;
 
-    /** the release's directory, holding {@code bin/node} and the npm it ships with */
+    /**
+     * The release's directory, holding {@code bin/node} and the npm it ships with. It is started once to see that it runs
+     * here: every release needs glibc, and from 26 on libatomic as well, which slim images lack. An install on a Node that
+     * does not start only fails, as one the commit broke does, so each commit of such a machine would be scored without
+     * its tests and its linter.
+     */
     public Path install(String version) throws IOException {
         Path toReturn = directory.resolve("node-" + version);
         if (Files.notExists(toReturn)) {
             unpack(download(version, logFactory, fetch), toReturn);
+            run(List.of(toReturn.resolve("bin/node").toString(), "--version"));
         }
         return toReturn;
     }
@@ -124,13 +130,7 @@ public class NodeDistributions {
     /** the archive's content, without the one directory that a release or a package is packed in */
     public static void unpack(Path archive, Path target) throws IOException {
         FileUtils.forceMkdir(target.toFile());
-        List<String> command = List.of("tar", "-xzf", archive.toString(), "-C", target.toString(), "--strip-components=1");
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        int exit = exitCode(process);
-        if (exit != 0) {
-            throw new IOException(command + " exited with " + exit + ": " + output);
-        }
+        run(List.of("tar", "-xzf", archive.toString(), "-C", target.toString(), "--strip-components=1"));
     }
     /**
      * The exit code of a process that ends by itself, waited for on the calling thread. {@link Process#onExit} completes
@@ -148,6 +148,24 @@ public class NodeDistributions {
     }
     public static URL url(String address) throws IOException {
         return URI.create(address).toURL();
+    }
+    /**
+     * A process of codiqo's own, without the {@code NODE_OPTIONS} a CI sets for the project's tools. An option this Node
+     * does not know, or a module to be loaded first by a path that leads nowhere from here, would end it as it starts, and
+     * the run with it, whatever the commit.
+     */
+    public static ProcessBuilder process(List<String> command) {
+        ProcessBuilder toReturn = new ProcessBuilder(command);
+        toReturn.environment().remove("NODE_OPTIONS");
+        return toReturn;
+    }
+    private static void run(List<String> command) throws IOException {
+        Process process = process(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exit = exitCode(process);
+        if (exit != 0) {
+            throw new IOException(command + " exited with " + exit + ": " + output);
+        }
     }
     /** a query no host reads: the download cache names a file by the end of its URL, and every list of a kind has the same name */
     private static URL url(String address, String parameter, String value) throws IOException {

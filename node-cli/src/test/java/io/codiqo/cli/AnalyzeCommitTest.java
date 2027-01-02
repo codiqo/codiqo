@@ -34,7 +34,7 @@ class AnalyzeCommitTest {
         Files.createSymbolicLink(directory.toPath().resolve("shop"), repository.toPath());
         String relative = Path.of("").toAbsolutePath().relativize(directory.toPath()) + "/" + written;
 
-        AnalyzeCommit.main(new String[] { relative, "HEAD", output.getPath(), "tools=false" });
+        analyze(relative, output);
 
         JsonNode submission = JsonMapper.shared().readTree(new File(output, "submitted-" + commit + ".json"));
         assertEquals(name, submission.at("/project/name").asString());
@@ -52,7 +52,7 @@ class AnalyzeCommitTest {
         }
         File output = new File(directory, "output");
 
-        AnalyzeCommit.main(new String[] { repository.getPath(), "HEAD", output.getPath(), "tools=false" });
+        analyze(repository.getPath(), output);
 
         JsonNode duplication = JsonMapper.shared().readTree(new File(output, "submitted-" + commit + ".json")).at("/duplication");
         assertEquals("[{\"affectedSignature\":\"duty\",\"sourceSignatures\":[\"tax\"]}]", duplication.at("/clonesFromExisting").toString());
@@ -77,10 +77,14 @@ class AnalyzeCommitTest {
         }
         File output = new File(directory, "output");
 
-        AnalyzeCommit.main(new String[] { repository.getPath(), "HEAD", output.getPath(), "tools=false" });
+        analyze(repository.getPath(), output);
 
         JsonNode duplication = JsonMapper.shared().readTree(new File(output, "submitted-" + commit + ".json")).at("/duplication");
         assertEquals(copies, duplication.at("/clones").size(), duplication.toString());
+    }
+    /** wanting neither tests nor lint, the analysis installs nothing */
+    private static void analyze(String repository, File output) throws Exception {
+        AnalyzeCommit.main(new String[] { repository, "HEAD", output.getPath(), "codiqo.ignoreCoverage=true", "codiqo.ignoreDiagnostics=true" });
     }
     private static String commit(Git git, Map<String, String> files) throws Exception {
         for (Map.Entry<String, String> file : files.entrySet()) {

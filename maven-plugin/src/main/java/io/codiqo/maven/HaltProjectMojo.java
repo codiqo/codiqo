@@ -2,8 +2,6 @@ package io.codiqo.maven;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.RandomAccessFile;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 import org.apache.commons.lang3.BooleanUtils;
@@ -35,9 +33,6 @@ import io.codiqo.util.JGit;
         aggregator = true,
         requiresProject = true)
 public class HaltProjectMojo extends AbstractMojo {
-    /** the request model's limit on the detail; the tail of a log is where a killed run's last words are */
-    private static final int DETAIL_TAIL = 64 * 1024;
-
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
@@ -103,18 +98,10 @@ public class HaltProjectMojo extends AbstractMojo {
         }
         throw new MojoExecutionException("cannot halt the project: the server did not record the halt, see the error above");
     }
-    /** only the tail is read: a build log runs to hundreds of megabytes */
     private String detail() throws IOException {
-        String toReturn = StringUtils.EMPTY;
         if (Objects.nonNull(logFile) && logFile.isFile()) {
-            try (RandomAccessFile log = new RandomAccessFile(logFile, "r")) {
-                long start = Math.max(0L, log.length() - DETAIL_TAIL);
-                byte[] tail = new byte[Math.toIntExact(log.length() - start)];
-                log.seek(start);
-                log.readFully(tail);
-                toReturn = new String(tail, StandardCharsets.UTF_8);
-            }
+            return ProjectHalts.tailOf(logFile);
         }
-        return toReturn;
+        return StringUtils.EMPTY;
     }
 }

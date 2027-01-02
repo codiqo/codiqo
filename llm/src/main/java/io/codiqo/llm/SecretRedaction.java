@@ -25,7 +25,9 @@ import org.apache.commons.lang3.exception.ExceptionUtils;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
+import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.escape.Escaper;
@@ -44,8 +46,9 @@ import tools.jackson.databind.node.ObjectNode;
  * every request a review's agents make of the model. The agents may run any command and read any file, so a tool output
  * can hold a secret of the build, most often a registry password from {@code ~/.m2/settings.xml}. The secrets are the
  * variables the GitHub Action's own log redaction names, which runs only after the submission, every variable whose name
- * says it holds a secret, and the credentials of the Maven settings ({@link MavenSettingsSecrets}), each as it is and as a
- * log, a URL, a JSON or an XML document writes it. A secret in another file is not recognised.
+ * says it holds a secret, and the credentials of the Maven settings ({@link MavenSettingsSecrets}) and of the npm
+ * configuration ({@link NpmrcSecrets}), each as it is and as a log, a URL, a JSON or an XML document writes it. A secret
+ * in another file is not recognised.
  */
 @UtilityClass
 public class SecretRedaction {
@@ -64,7 +67,15 @@ public class SecretRedaction {
     private static final String SETTINGS_VARIABLE = "CODIQO_SETTINGS_XML";
     /** the GitLab template hands the settings to the job's script, and so to everything it starts, under the second name */
     private static final Set<String> SETTINGS_VARIABLES = Set.of(SETTINGS_VARIABLE, "CODIQO_IN_SETTINGS_XML");
-    private static final Set<String> ALWAYS = Sets.union(SETTINGS_VARIABLES, Set.of("CODIQO_API_KEY"));
+    /** no variable of a run: what npm's user configuration holds is kept under this name beside the environment's own */
+    private static final String NPMRC_VARIABLE = "CODIQO_NPMRC";
+    /**
+     * npm reads the file this variable names instead of {@code ~/.npmrc}: GitHub's setup-node sets it for a registry, and
+     * npm's own documentation writes it in small letters, which it takes as well
+     */
+    private static final List<String> NPMRC_LOCATION_VARIABLES = List.of("NPM_CONFIG_USERCONFIG", "npm_config_userconfig");
+    private static final String IN_HOME = "~/";
+    private static final Set<String> ALWAYS = Sets.union(SETTINGS_VARIABLES, Set.of("CODIQO_API_KEY", NPMRC_VARIABLE));
     /** a line of a multi-line secret this long is part of a key; a shorter one can be any document's */
     private static final int KEY_LINE_LENGTH = 40;
     /** a name that ends in what it points to a secret by, such as {@code SECRETS_DIR} or {@code AWS_SECRET_NAME}, holds none itself */
@@ -75,27 +86,48 @@ public class SecretRedaction {
     private static final Escaper URI_COMPONENT = new PercentEscaper("-_.!~*'()", false);
 
     /**
-     * The process's environment with the user's Maven settings in it, as the GitHub Action hands them to its own
-     * redaction: the Action writes them to {@code ~/.m2/settings.xml} and passes them to no variable of the run, while a
-     * developer's have no variable at all, and that file is where agents were seen to print registry passwords from.
+     * The process's environment with the user's Maven settings and npm configuration in it, as the GitHub Action hands the
+     * settings to its own redaction: the Action writes them to {@code ~/.m2/settings.xml} and passes them to no variable
+     * of the run, while a developer's have no variable at all, and that file is where agents were seen to print registry
+     * passwords from. A login to an npm registry leaves its token in npm's user configuration the same way.
      */
     public Map<String, String> environment() {
-        return withMavenSettings(System.getenv());
+        return withCredentialFiles(System.getenv());
     }
-    public Map<String, String> withMavenSettings(Map<String, String> process) {
-        return withMavenSettings(process, FileUtils.getUserDirectory().toPath().resolve(".m2").resolve("settings.xml"));
+    public Map<String, String> withCredentialFiles(Map<String, String> process) {
+        return withCredentialFiles(process, FileUtils.getUserDirectory().toPath());
     }
     @VisibleForTesting
-    public Map<String, String> withMavenSettings(Map<String, String> process, Path settings) {
+    public Map<String, String> withCredentialFiles(Map<String, String> process, Path home) {
+        Map<String, List<Path>> files = Map.of(
+                SETTINGS_VARIABLE, List.of(home.resolve(".m2").resolve("settings.xml")),
+                NPMRC_VARIABLE, npmConfigurations(process, home));
         try {
             Map<String, String> toReturn = Maps.newHashMap(process);
-            if (BooleanUtils.and(new boolean[] { Files.isRegularFile(settings), Files.isReadable(settings) })) {
-                toReturn.putIfAbsent(SETTINGS_VARIABLE, new String(Files.readAllBytes(settings), StandardCharsets.UTF_8));
+            for (Map.Entry<String, List<Path>> credentials : files.entrySet()) {
+                List<String> texts = Lists.newArrayList();
+                for (Path file : credentials.getValue()) {
+                    if (BooleanUtils.and(new boolean[] { Files.isRegularFile(file), Files.isReadable(file) })) {
+                        texts.add(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+                    }
+                }
+                if (CollectionUtils.isNotEmpty(texts)) {
+                    toReturn.putIfAbsent(credentials.getKey(), Joiner.on(StringUtils.LF).join(texts));
+                }
             }
             return toReturn;
         } catch (IOException err) {
             return ExceptionUtils.wrapAndThrow(err);
         }
+    }
+    /** the home directory's own beside the one a variable names, though npm reads only the latter: a login writes to whichever its tool knows */
+    private List<Path> npmConfigurations(Map<String, String> process, Path home) {
+        Stream<Path> named = NPMRC_LOCATION_VARIABLES.stream()
+                .map(process::get)
+                .filter(StringUtils::isNotEmpty)
+                .map(file -> NpmrcSecrets.resolved(file, process))
+                .map(file -> Strings.CS.startsWith(file, IN_HOME) ? home.resolve(Strings.CS.removeStart(file, IN_HOME)) : Path.of(file));
+        return Stream.concat(Stream.of(home.resolve(".npmrc")), named).distinct().toList();
     }
     public void redact(JsonNode document, Map<String, String> environment) {
         List<String> secrets = secrets(environment);
@@ -151,12 +183,13 @@ public class SecretRedaction {
     }
     /**
      * The variables of the environment that hold a secret: those the Action or the caller names, those the Maven settings
-     * take a credential from, and those named like one.
+     * or the npm configuration take a credential from, and those named like one.
      */
     public Set<String> secretNames(Map<String, String> environment) {
         Set<String> named = Sets.newHashSet(ALWAYS);
         named.addAll(Splitter.on(CharMatcher.anyOf(NAME_SEPARATORS)).trimResults().omitEmptyStrings().splitToList(environment.getOrDefault(REDACT_NAMES_VARIABLE, StringUtils.EMPTY)));
         SETTINGS_VARIABLES.stream().filter(environment::containsKey).forEach(name -> named.addAll(MavenSettingsSecrets.read(environment.get(name), environment).getVariables()));
+        named.addAll(NpmrcSecrets.read(environment.getOrDefault(NPMRC_VARIABLE, StringUtils.EMPTY), environment).getVariables());
         /** settings that name a file under {@code ${env.HOME}} do not make the home directory a secret */
         named.removeAll(SHELL_VARIABLES);
 
@@ -195,12 +228,18 @@ public class SecretRedaction {
         Set<String> users = Sets.newHashSet();
         for (String name : secretNames(environment)) {
             String value = environment.get(name);
-            values.add(value.strip());
-            if (SETTINGS_VARIABLES.contains(name)) {
+            if (NPMRC_VARIABLE.equals(name)) {
+                /** never the file as a whole: it can be the one line {@code save-exact=true}, which repositories have as well */
+                NpmrcSecrets npmrc = NpmrcSecrets.read(value, environment);
+                values.addAll(npmrc.getValues());
+                users.addAll(npmrc.getUsernames());
+            } else if (SETTINGS_VARIABLES.contains(name)) {
+                values.add(value.strip());
                 MavenSettingsSecrets settings = MavenSettingsSecrets.read(value, environment);
                 values.addAll(settings.getValues());
                 users.addAll(settings.getUsernames());
             } else {
+                values.add(value.strip());
                 /** a key inside a JSON credential is one line there, its line breaks escaped, and many once it is read */
                 Strings.CS.replace(value, "\\n", StringUtils.LF).lines().map(String::strip).filter(line -> line.length() >= KEY_LINE_LENGTH).forEach(values::add);
             }

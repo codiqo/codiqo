@@ -49,6 +49,7 @@ import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
 import io.codiqo.util.Fetch;
 import io.codiqo.util.JGit;
+import io.codiqo.util.ProgressStage;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -68,13 +69,17 @@ public final class NodeCommitBuild implements CommitBuild {
             "pnpm", List.of("install", "--frozen-lockfile"),
             "yarn", List.of("install", "--frozen-lockfile"),
             "npm", List.of("ci"));
+    /**
+     * Git never asks for a password, which nobody would type, and a file kept in Git LFS stays the pointer its commit
+     * holds. With git-lfs installed, as on GitHub's runners, a checkout fetches such a file's content from the clone's
+     * origin, the directory it was cloned from, which serves none: every commit of such a repository would fail.
+     */
+    private static final Map<String, String> GIT_ENVIRONMENT = Map.of("GIT_TERMINAL_PROMPT", "0", "GIT_LFS_SKIP_SMUDGE", "1");
 
     private final RunArgs args;
     private final LogFactory logFactory;
     private final Log log;
     private final Fetch fetch;
-    /** off, the project's own tools are left alone and only its sources are read */
-    private final boolean tools;
     /** the script a package's tests need run before them, such as one generating the configuration they import */
     private final Optional<String> prepare;
     private final List<WorkspacePackage> packages = Lists.newArrayList();
@@ -84,9 +89,8 @@ public final class NodeCommitBuild implements CommitBuild {
     private boolean installCut;
     private File temp;
 
-    public NodeCommitBuild(RunArgs args, boolean tools, Optional<String> prepare, Fetch fetch, LogFactory logFactory) {
+    public NodeCommitBuild(RunArgs args, Optional<String> prepare, Fetch fetch, LogFactory logFactory) {
         this.args = Objects.requireNonNull(args);
-        this.tools = tools;
         this.prepare = Objects.requireNonNull(prepare);
         this.fetch = Objects.requireNonNull(fetch);
         this.logFactory = Objects.requireNonNull(logFactory);
@@ -124,23 +128,34 @@ public final class NodeCommitBuild implements CommitBuild {
         StopWatch stopWatch = StopWatch.createStarted();
         /** what an earlier run of the commit left there would be read as this run's when a tool does not start */
         FileUtils.deleteDirectory(reports());
-        if (tools) {
-            try {
-                ToolPins pins = ToolPins.read(args.getGit().getWorkTree());
-                log.info("the commit pins %s and %s", pins.getNode().map(ToolPins.Pin::toString).orElse("no Node"), pins.getPackageManager());
-                Toolchain toolchain = Toolchain.install(pins, commitDate(), new File(temp, "tools"), logFactory, fetch);
-                log.info("using Node %s and %s %s", toolchain.getNodeVersion(), toolchain.getPackageManager(), toolchain.getPackageManagerVersion());
-                installed = install(toolchain, args.getBuildTimeout().minus(stopWatch.getDuration()));
-            } catch (IllegalArgumentException err) {
-                /**
-                 * Only what the commit itself asks for in vain. An outage or a full disk is an IOException and ends the
-                 * run: scored now, the commit would stay without tests and lint for good, and a later run can do better.
-                 */
-                log.warn("the commit's toolchain could not be set up, so it is analysed without tests and lint: %s", err);
+        /** only the tests and the linter are the project's own tools; without either, its sources are all that is read */
+        if (BooleanUtils.or(new boolean[] { BooleanUtils.negate(args.isIgnoreCoverage()), BooleanUtils.negate(args.isIgnoreDiagnostics()) })) {
+            try (ProgressStage stage = ProgressStage.start(args, "install")) {
+                installed = setUp(stopWatch);
+                if (installed.isPresent()) {
+                    stage.succeeded();
+                }
             }
         }
         compileTook = stopWatch.getDuration();
         return BuildVerdict.passed(Optional.of(compileTook));
+    }
+    private Optional<Toolchain> setUp(StopWatch stopWatch) throws IOException {
+        try {
+            ToolPins pins = ToolPins.read(args.getGit().getWorkTree());
+            log.info("the commit pins %s and %s", pins.getNode().map(ToolPins.Pin::toString).orElse("no Node"), pins.getPackageManager());
+            Toolchain toolchain = Toolchain.install(pins, commitDate(), new File(temp, "tools"), logFactory, fetch);
+            log.info("using Node %s and %s %s", toolchain.getNodeVersion(), toolchain.getPackageManager(), toolchain.getPackageManagerVersion());
+            return install(toolchain, args.getBuildTimeout().minus(stopWatch.getDuration()));
+        } catch (IllegalArgumentException err) {
+            /**
+             * Only what the commit itself asks for in vain. An outage, a full disk or a Node that does not start here is an
+             * IOException and ends the run: scored now, the commit would stay without tests and lint for good, and a later
+             * run can do better.
+             */
+            log.warn("the commit's toolchain could not be set up, so it is analysed without tests and lint: %s", err);
+            return Optional.empty();
+        }
     }
     @Override
     public BuildVerdict modules() throws Exception {
@@ -169,16 +184,24 @@ public final class NodeCommitBuild implements CommitBuild {
     }
     @Override
     public BuildVerdict test() throws Exception {
+        try (ProgressStage stage = ProgressStage.start(args, "tests")) {
+            BuildVerdict toReturn = check();
+            stage.succeeded();
+            return toReturn;
+        }
+    }
+    private BuildVerdict check() throws Exception {
         StopWatch stopWatch = StopWatch.createStarted();
         Map<WorkspacePackage, Set<Path>> changed = changedSources(_ -> true);
         /** the package around it can hold a file's tests: a manifest may only set an option for one directory, and some workspaces run all tests from their root */
-        Map<WorkspacePackage, Set<Path>> tested = changedSources(pkg -> pkg.testRunner().isPresent());
+        Map<WorkspacePackage, Set<Path>> tested = args.isIgnoreCoverage() ? Map.of() : changedSources(pkg -> pkg.testRunner().isPresent());
         log.info("the commit changed %d packages, and the tests of %d cover them", changed.size(), tested.size());
         int unfinished = installCut ? tested.size() : 0;
         if (installed.isPresent()) {
             PackageChecks checks = new PackageChecks(args.getGit().getWorkTree(), installed.get(), args.getBuildTimeout().minus(compileTook), log);
             Set<WorkspacePackage> needed = Sets.union(changed.keySet(), tested.keySet());
-            if (CollectionUtils.isNotEmpty(needed)) {
+            /** the only package of a repository depends on no other one in it */
+            if (BooleanUtils.and(new boolean[] { packages.size() > 1, CollectionUtils.isNotEmpty(needed) })) {
                 checks.buildDependencies(needed, new File(args.getOutputDirectory(), "build-" + args.getCommitId() + ".log"));
             }
             if (prepare.isPresent()) {
@@ -186,7 +209,9 @@ public final class NodeCommitBuild implements CommitBuild {
                     checks.prepare(pkg, prepare.get());
                 }
             }
-            checks.lint(changed);
+            if (BooleanUtils.negate(args.isIgnoreDiagnostics())) {
+                checks.lint(changed);
+            }
             for (Map.Entry<WorkspacePackage, Set<Path>> entry : tested.entrySet()) {
                 if (BooleanUtils.negate(checks.test(entry.getKey(), entry.getValue()))) {
                     unfinished++;
@@ -195,6 +220,11 @@ public final class NodeCommitBuild implements CommitBuild {
         }
         /** a package's build may rewrite tracked files, its manifest's exports among them, and the analysis reads the commit's own */
         git(args.getGit().getWorkTree(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--force", "HEAD", "--", ".");
+        /** without an install no test could run, and a run of no tests would read as if the commit had none */
+        boolean testable = BooleanUtils.or(new boolean[] { installed.isPresent(), installCut });
+        if (BooleanUtils.or(new boolean[] { args.isIgnoreCoverage(), BooleanUtils.negate(testable) })) {
+            return BuildVerdict.passed(Optional.of(stopWatch.getDuration()));
+        }
 
         TestRun run = JestResults.read(args.getGit().getWorkTree(), tested.keySet().stream().map(WorkspacePackage::testResults).filter(File::isFile).toList());
         if (unfinished > 0) {
@@ -296,7 +326,7 @@ public final class NodeCommitBuild implements CommitBuild {
     private void git(File directory, String... arguments) throws IOException {
         List<String> command = Lists.asList("git", arguments);
         File output = new File(temp, "git.log");
-        int exit = Command.run(directory, Map.of("GIT_TERMINAL_PROMPT", "0"), args.getBuildTimeout(), output, command);
+        int exit = Command.run(directory, GIT_ENVIRONMENT, args.getBuildTimeout(), output, command);
         if (exit != 0) {
             throw new IOException(command + " exited with " + exit + ": " + FileUtils.readFileToString(output, StandardCharsets.UTF_8));
         }

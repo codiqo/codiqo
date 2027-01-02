@@ -3,6 +3,7 @@ package io.codiqo.cli;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -17,6 +18,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.text.StringEscapeUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import io.codiqo.util.DownloadFailedException;
 
@@ -57,6 +60,7 @@ class RegistryFailureTest {
                 error An unexpected error occurred: "https://registry.example.com/a.tgz: connect ECONNREFUSED 127.0.0.1:9".
                 error An unexpected error occurred: "https://registry.example.com/a.tgz: Request failed \\"503 Service Unavailable\\"".
                 error An unexpected error occurred: "https://registry.example.com/a.tgz: tunneling socket could not be established, cause=connect ECONNREFUSED 127.0.0.1:9".
+                error Received malformed response from registry for undefined. The registry may be down.
                 """);
         eachIsAnOutage("npm", """
                 npm error code E407
@@ -73,6 +77,19 @@ class RegistryFailureTest {
                 npm ERR! code ESOCKETTIMEDOUT
                 npm ERR! code EHOSTUNREACH
                 """);
+    }
+    /** the GitHub Action looks for the status in these words, waits and tries the commit once more */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "pnpm | [ERR_PNPM_FETCH_429] GET https://registry.example.com/a.tgz: Too Many Requests - 429",
+            "yarn | error Error: https://registry.example.com/a.tgz: Request failed \"429 Too Many Requests\"",
+            "yarn | error Error: https://registry.example.com/a: Request \"https://registry.example.com/a\" returned a 429",
+            "npm  | npm error code E429" })
+    void aRegistryThatWasAskedTooOftenIsNamedAsSuch(String packageManager, String output) {
+        IOException failure = RegistryFailure.find(packageManager, output).orElseThrow();
+
+        assertInstanceOf(DownloadFailedException.class, failure);
+        assertTrue(failure.getMessage().contains("status code: 429"), failure.getMessage());
     }
     /** Node 20 and newer try every address and then fail with an error that has no message of its own */
     @Test
@@ -232,6 +249,8 @@ class RegistryFailureTest {
         eachIsARefusedLogin("yarn", """
                 error Error: https://registry.example.com/a.tgz: Request failed "401 Unauthorized"
                 error An unexpected error occurred: "https://registry.example.com/a.tgz: Request failed \\"401 Unauthorized\\"".
+                error Error: https://registry.example.com/a: Request "https://registry.example.com/a" returned a 403
+                error An unexpected error occurred: "https://registry.example.com/a: Request \\"https://registry.example.com/a\\" returned a 403".
                 """);
         eachIsARefusedLogin("npm", """
                 npm error code E401

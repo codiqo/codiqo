@@ -34,13 +34,13 @@ final class LocalRegistry extends Fetch {
     private final Map<String, Path> archives = Maps.newHashMap();
     private final Map<String, ObjectNode> packages = Maps.newHashMap();
 
-    /** @param node the shell script that is run in Node's place */
+    /** @param node the shell script that is run in Node's place, but for the start that only asks for its version */
     LocalRegistry(Path root, String node) throws IOException {
         super(new RunArgs());
         this.root = Files.createDirectories(root);
 
         String name = "node-v" + NODE + "-" + NodeDistributions.platform(NODE) + ".tar.gz";
-        Path archive = archive(name, Map.of("bin/node", "#!/bin/sh\n" + node, "lib/node_modules/npm/package.json", "{\"version\": \"10.7.0\"}"));
+        Path archive = archive(name, Map.of("bin/node", "#!/bin/sh\n[ \"$1\" = --version ] && exit\n" + node, "lib/node_modules/npm/package.json", "{\"version\": \"10.7.0\"}"));
         archives.put("https://nodejs.org/dist/v" + NODE + "/" + name, archive);
         lists.put("https://nodejs.org/dist/index.json", "[{\"version\": \"v" + NODE + "\", \"date\": \"2024-05-15\", \"lts\": false}]");
         lists.put("https://nodejs.org/dist/v" + NODE + "/SHASUMS256.txt", MoreFiles.asByteSource(archive).hash(Hashing.sha256()) + "  " + name + "\n");

@@ -104,6 +104,27 @@ class NodeDistributionsTest {
 
         assertEquals("a program", Files.readString(root.resolve("unpacked/node")));
     }
+    @Test
+    void aReleaseThatDoesNotStartOnThisMachineIsRefused() throws Exception {
+        publish("echo libatomic.so.1: cannot open shared object file\nexit 127");
+
+        try (Served served = new Served(DIGESTS)) {
+            NodeDistributions distributions = new NodeDistributions(UNUSED, served, root);
+
+            IOException refused = assertThrows(IOException.class, () -> distributions.install(VERSION));
+            assertEquals("[" + root.resolve("node-" + VERSION + "/bin/node") + ", --version] exited with 127: libatomic.so.1: cannot open shared object file\n", refused.getMessage());
+        }
+    }
+    /** the build's surefire configuration sets an option no Node knows, as a CI's option can be unknown to the Node of an older commit */
+    @Test
+    void anOptionACiSetForTheProjectsToolsDoesNotKeepAReleaseFromStarting() throws Exception {
+        assertEquals("--no-such-option", System.getenv("NODE_OPTIONS"));
+        publish("echo \"$NODE_OPTIONS is not allowed in NODE_OPTIONS\"\ntest -z \"$NODE_OPTIONS\"");
+
+        try (Served served = new Served(DIGESTS)) {
+            assertEquals(root.resolve("node-" + VERSION), new NodeDistributions(UNUSED, served, root).install(VERSION));
+        }
+    }
     /** what waits here can be closing after a failure, which its own exception would only be suppressed by */
     @Test
     void anInterruptIsStillSeenOnceTheWaitForAProcessEnded() throws IOException {
@@ -126,6 +147,13 @@ class NodeDistributionsTest {
             assertTrue(distributions.isReleased(VERSION));
             assertEquals(0, FileUtils.sizeOfDirectory(root.toFile()), "and no copy is kept");
         }
+    }
+    /** the release's archive, with a shell script in Node's place */
+    private void publish(String script) throws Exception {
+        Path node = Files.createDirectories(root.resolve("packed/release/bin")).resolve("node");
+        Files.writeString(node, "#!/bin/sh\n" + script + "\n");
+        assertTrue(node.toFile().setExecutable(true));
+        assertEquals(0, new ProcessBuilder("tar", "-czf", root.resolve(ARCHIVE).toString(), "-C", root.resolve("packed").toString(), "release").start().waitFor());
     }
 
     /** nodejs.org, which answers with the next list each time it is asked for one that is not in the cache */

@@ -59,12 +59,12 @@ public class Sidecar implements Closeable {
         }
 
         errors = directory.resolve("errors.log").toFile();
-        process = new ProcessBuilder(
+        process = NodeDistributions.process(List.of(
                 node.toString(),
                 "--max-old-space-size=" + RunArgs.TYPESCRIPT_HEAP_MB,
                 "--stack-size=" + RunArgs.TYPESCRIPT_STACK_KB,
                 directory.resolve("main.cjs").toString(),
-                typescript.toString())
+                typescript.toString()))
                 .directory(directory.toFile())
                 .redirectError(errors)
                 .start();
