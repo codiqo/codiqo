@@ -70,18 +70,21 @@ public class MojoSettings {
      * {@code <configuration>}, in {@code .mvn/maven.config} or in the POM's own property, and an element left empty, as a
      * POM property the CI passes blank leaves it. Maven replaces an empty element with the parameter's own expression
      * before the goal sees it, so that one is read from the POM's plugin. What is returned for them is neither true nor false.
+     * An element that names {@code ${codiqo.sourceHidden}} itself is the same as none.
+     *
+     * @param project the goal's own: under {@code -T} a session that was injected names another as its current one
      */
-    public Optional<String> sourceHidden(String injected, MojoExecution execution, MavenSession session) {
+    public Optional<String> sourceHidden(String injected, MojoExecution execution, MavenSession session, MavenProject project) {
         if (Objects.nonNull(injected)) {
             return Optional.of(injected);
         }
         return switchOf(execution.getConfiguration())
                 .filter(written -> BooleanUtils.negate(SOURCE_HIDDEN_EXPRESSION.equals(written)))
-                .or(() -> Stream.of(session.getUserProperties(), session.getSystemProperties(), session.getCurrentProject().getProperties())
+                .or(() -> Stream.of(session.getUserProperties(), session.getSystemProperties(), project.getProperties())
                         .map(properties -> properties.getProperty(SOURCE_HIDDEN))
                         .filter(Objects::nonNull)
                         .findFirst())
-                .or(() -> writtenInPom(execution, session.getCurrentProject()).filter(StringUtils::isBlank));
+                .or(() -> writtenInPom(execution, project).filter(StringUtils::isBlank));
     }
     /** the switch of the execution that runs, else of the plugin, as the effective POM has it */
     private Optional<String> writtenInPom(MojoExecution execution, MavenProject project) {

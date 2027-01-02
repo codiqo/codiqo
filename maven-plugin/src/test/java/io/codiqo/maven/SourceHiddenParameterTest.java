@@ -67,7 +67,7 @@ class SourceHiddenParameterTest {
         new BasicComponentConfigurator().configureComponent(mojo, injected, new PluginParameterExpressionEvaluator(session, execution), null);
 
         String value = (String) FieldUtils.readField(mojo, "sourceHidden", true);
-        assertEquals(Optional.ofNullable(expected), MojoSettings.sourceHidden(value, execution, session));
+        assertEquals(Optional.ofNullable(expected), MojoSettings.sourceHidden(value, execution, session, project));
     }
     /** Maven hands the goal the parameter's own expression for an element left empty, so only the POM still tells */
     @Test
@@ -81,11 +81,12 @@ class SourceHiddenParameterTest {
         MojoExecution execution = new MojoExecution(plugin, "halt-project", "default-cli");
         execution.setConfiguration(configuration(EXPRESSION));
         MavenSession session = new MavenSession(null, (RepositorySystemSession) null, new DefaultMavenExecutionRequest(), null);
-        session.setCurrentProject(project);
+        /** as an injected session has it in a parallel build: the first project in build order, not the goal's */
+        session.setCurrentProject(new MavenProject());
 
-        assertEquals(Optional.of(StringUtils.EMPTY), MojoSettings.sourceHidden(null, execution, session));
+        assertEquals(Optional.of(StringUtils.EMPTY), MojoSettings.sourceHidden(null, execution, session, project));
         plugin.setConfiguration(null);
-        assertEquals(Optional.empty(), MojoSettings.sourceHidden(null, execution, session));
+        assertEquals(Optional.empty(), MojoSettings.sourceHidden(null, execution, session, project));
     }
     /** every goal that sends something takes the switch as text, or Maven would decide what a misspelt one means */
     @Test

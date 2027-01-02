@@ -84,7 +84,7 @@ public class HaltProjectMojo extends AbstractMojo {
                     apiUrl,
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
                     Optional.empty(),
                     new MavenMessageReporter(getLog())).halt(
                             args,

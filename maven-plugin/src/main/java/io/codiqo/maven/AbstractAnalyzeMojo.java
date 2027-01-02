@@ -354,7 +354,7 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
                 apiUrl,
                 resourceUrl,
                 () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession),
+                MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
                 Optional.ofNullable(sourceHashKey),
                 new MavenMessageReporter(getLog()));
     }

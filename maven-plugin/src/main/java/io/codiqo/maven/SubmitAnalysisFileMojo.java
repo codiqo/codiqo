@@ -12,6 +12,7 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
+import org.apache.maven.project.MavenProject;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
@@ -39,6 +40,9 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
      * fail an upload the server is still storing.
      */
     private static final Duration UPLOAD_READ_TIMEOUT = Duration.ofMinutes(5);
+
+    @Parameter(defaultValue = "${project}", readonly = true, required = true)
+    private MavenProject project;
 
     @Parameter(defaultValue = "${session}", readonly = true, required = true)
     private MavenSession mavenSession;
@@ -94,7 +98,7 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
                     apiUrl,
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession, project),
                     Optional.ofNullable(sourceHashKey),
                     new MavenMessageReporter(getLog())).server(args, submission.getProject().getCode())
                             .submit(submission, Optional.empty());
