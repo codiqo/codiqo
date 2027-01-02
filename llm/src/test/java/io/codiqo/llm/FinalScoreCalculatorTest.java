@@ -21,6 +21,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
 import io.codiqo.api.RunArgs;
+import io.codiqo.api.metrics.DriverScaler;
 import io.codiqo.api.diff.CommentSyntax;
 import io.codiqo.api.diff.IneffectiveLineFilter;
 import io.codiqo.api.metrics.DriverScore;
@@ -345,18 +346,6 @@ class FinalScoreCalculatorTest {
         assertEquals(3, blocksOf(response).getFirst().getEffectiveLinesChanged(), "only the pair on line 6 was counted twice");
     }
     @Test
-    void aValueChangedBesideARemovalAndARespacedLineNeverLowersWhatTheFileEarns() {
-        String removal = Joiner.on(StringUtils.LF).join("--- a/File", "+++ b/File",
-                "@@ -1,3 +1,3 @@", " context", "-export const A = f( 1);", "+export const A = f(1);", " context2",
-                "@@ -40,6 +40,2 @@", " context", "-interface Unused {", "-  name: string;", "-  size: number;", "-}", " context2");
-        String oneValue = Joiner.on(StringUtils.LF).join(removal, "@@ -60,3 +56,3 @@", " context", "-export const B = 1;", "+export const B = 2;", " context2");
-        String twoValues = Joiner.on(StringUtils.LF).join(oneValue, "@@ -80,3 +76,3 @@", " context", "-export const C = 1;", "+export const C = 2;", " context2");
-
-        assertEquals(1.0, linesPaid(outsideUnits("types.ts", 1, 5, removal)), 0.001);
-        assertEquals(1.0, linesPaid(outsideUnits("types.ts", 2, 6, oneValue)), 0.001);
-        assertEquals(2.0, linesPaid(outsideUnits("types.ts", 3, 7, twoValues)), 0.001);
-    }
-    @Test
     void aValueChangedOutsideTheUnitsPaysTheSameBesideAUnitRemovedFromItsFile() {
         String value = hunk(10, 10, "-export const LIMIT = 1;", "+export const LIMIT = 2;");
         String beside = Joiner.on(StringUtils.LF).join(value,
@@ -402,8 +391,8 @@ class FinalScoreCalculatorTest {
     void moreWorkOutsideTheUnitsNeverEarnsLess() {
         Random random = new Random(7);
         double limit = new RunArgs().getLinesOutsideUnitsMax();
-        /** the effort is rounded to a hundredth before linesPaid takes the discount out of it again */
-        double rounding = 0.011 / new RunArgs().getConfigFileScoreMultiplier();
+        /** each of the up to five files' effort is rounded to a hundredth before linesPaid takes the discount out again */
+        double rounding = 5 * 0.01 / new RunArgs().getConfigFileScoreMultiplier();
         for (int i = 0; i < 300; i++) {
             List<FileChange> files = Lists.newArrayList();
             for (int file = 0; file <= random.nextInt(3); file++) {
@@ -453,6 +442,42 @@ class FinalScoreCalculatorTest {
         IntStream.range(0, respacedRun).forEach(i -> lines.add("-export const R" + i + " = f( " + i + ");"));
         IntStream.range(0, respacedRun).forEach(i -> lines.add("+export const R" + i + " = f(" + i + ");"));
         return outsideUnits(file, changed + added + respaced + respacedRun, changed + respaced + removed + respacedRun, Joiner.on(StringUtils.LF).join(lines));
+    }
+    @Test
+    void aRemovalOutsideTheUnitsEarnsTheSameWhateverElseChangedInItsFile() {
+        double alone = removalEffort(table("types.ts", 0, 0, 0, 100, 0));
+
+        assertTrue(alone > 0);
+        assertEquals(alone, removalEffort(table("types.ts", 0, 0, 10, 100, 0)), 0.011, "beside re-spaced lines");
+        assertEquals(alone, removalEffort(table("types.ts", 10, 0, 0, 100, 0)), 0.011, "beside changed values");
+        assertEquals(alone, removalEffort(table("types.ts", 0, 150, 0, 100, 0)), 0.011, "beside more new lines than were removed");
+        assertEquals(alone, removalEffort(table("types.ts", 0, 0, 0, 100, 0), table("formatted.ts", 0, 0, 1000, 0, 0)), 0.011, "a formatter pass uses up nothing of the ceiling");
+    }
+    @Test
+    void removalsOutsideTheUnitsShareOneCeiling() {
+        double ceiling = removalEffort(table("a.ts", 0, 0, 0, 1000, 0));
+
+        assertEquals(ceiling, removalEffort(table("a.ts", 1, 0, 0, 1000, 0)), 0.011);
+        assertEquals(ceiling, removalEffort(table("a.ts", 0, 0, 0, 1000, 0), table("b.ts", 1, 0, 0, 1000, 0)), 0.011);
+        assertEquals(ceiling, removalEffort(table("a.ts", 1, 0, 0, 1000, 0), table("b.ts", 1, 0, 0, 1000, 0)), 0.011);
+    }
+    @Test
+    void moreWorkBesideARemovalNeverEarnsLess() {
+        Random random = new Random(11);
+        for (int i = 0; i < 300; i++) {
+            int removed = 1 + random.nextInt(800);
+            FileChange other = table("other.ts", random.nextInt(2), random.nextInt(60), random.nextInt(60), random.nextInt(800), 0);
+            double alone = effort(table("types.ts", 0, 0, 0, removed, 0), other);
+            double respaced = effort(table("types.ts", 0, 0, 1 + random.nextInt(200), removed, random.nextInt(2) * random.nextInt(200)), other);
+            double changed = effort(table("types.ts", 1 + random.nextInt(60), random.nextInt(60), 0, removed, 0), other);
+
+            assertTrue(respaced >= alone - 0.05, "re-spaced lines lowered " + alone + " to " + respaced);
+            assertTrue(changed >= alone - 0.05, "changed values lowered " + alone + " to " + changed);
+        }
+    }
+    @Test
+    void aFileThatLostNoLineShowsNoRemoval() {
+        assertEquals(1, blocksOf(scored(table("limits.ts", 3, 2, 4, 0, 0))).size());
     }
     /** a thousand re-spaced lines, ten apart so none reads as moved, beside one changed value */
     @Test
@@ -566,13 +591,30 @@ class FinalScoreCalculatorTest {
     }
     private static FileChange outsideUnits(String file, int linesAdded, int linesDeleted, String diff) {
         FileChange toReturn = fileChange(file, linesAdded, linesDeleted, true);
+        toReturn.setChangeType(LlmScoringRequest.FileChangeType.MODIFIED);
         toReturn.setLineFilter(FileKinds.of(file).orElseThrow().getLineFilter());
         toReturn.setDiff(diff);
         return toReturn;
     }
-    /** how many lines the files' scored effort pays for, the discount and the modify multiplier taken out */
+    /** how many lines the files' scored effort pays for, removals aside, the discount and the modify multiplier taken out */
     private static double linesPaid(FileChange... files) {
-        return scored(files).getEffortBreakdown().getVolumeScore().getBlockEffortSum() / new RunArgs().getConfigFileScoreMultiplier();
+        return effort(Operation.MODIFY, files) / new RunArgs().getConfigFileScoreMultiplier();
+    }
+    private static DriverScaler evenScaler() {
+        return DriverScaler.of(IntStream.rangeClosed(1, 100).mapToObj(i -> new DriverScaler.Sample(i, i, i)).toList());
+    }
+    private static double removalEffort(FileChange... files) {
+        return effort(Operation.DELETE, files);
+    }
+    private static double effort(FileChange... files) {
+        return effort(Operation.MODIFY, files) + effort(Operation.DELETE, files);
+    }
+    private static double effort(Operation operation, FileChange... files) {
+        return scored(files).getEffortBreakdown().getFileEfforts().stream()
+                .flatMap(file -> file.getCodeBlockEfforts().stream())
+                .filter(block -> operation.name().equalsIgnoreCase(block.getOperation()))
+                .mapToDouble(LlmScoringResponse.CodeBlockEffortView::getEffort)
+                .sum();
     }
     private static LlmScoringResponse scored(FileChange... files) {
         RunArgs args = new RunArgs();
@@ -584,6 +626,10 @@ class FinalScoreCalculatorTest {
                 .fileChanges(List.of(files))
                 .projectTotalStatements(1000)
                 .projectTotalMethods(100)
+                .methodScalerProd(evenScaler())
+                .methodScalerTest(evenScaler())
+                .methodCapQuantileProd(20)
+                .methodCapQuantileTest(20)
                 .build();
         LlmScoringResponse response = new LlmScoringResponse();
         new FinalScoreCalculator(args, NoopLog.INSTANCE).applyRules(response, new VolumeScoreCalculator(args).calculate(request), request, noBugs());

@@ -77,6 +77,7 @@ public class VolumeScoreCalculator {
         /** a degraded submission prices every file without a unit by its lines already */
         if (BooleanUtils.negate(degraded)) {
             initialEfforts.addAll(calculateOutsideUnitsEfforts(request.getFileChanges(), scoredCodeFiles, modifyMult, testMult));
+            initialEfforts.addAll(calculateRemovalsOutsideUnits(request, scoredCodeFiles, modifyMult, testMult));
         }
         /**
          * a degraded (build-failure) submission scores diff-only for every file the source index failed to
@@ -183,14 +184,26 @@ public class VolumeScoreCalculator {
          * changed in another file earned a fraction of its line. The lines paid for replace that bill, scale included, and
          * the figures shown beside it, or a file paid for no line would show up to a hundred.
          */
-        Map<String, Double> linesPaid = prices.linesPaid(args.getLinesOutsideUnitsMax(), original.getCodeBlockEfforts().stream().filter(CodeBlockEffort::isOutsideUnits).toList());
+        Map<String, Double> linesPaid = prices.linesPaid(args.getLinesOutsideUnitsMax(), original.getCodeBlockEfforts().stream()
+                .filter(CodeBlockEffort::isOutsideUnits)
+                .filter(cbe -> cbe.getOperation() == LlmScoringRequest.Operation.MODIFY)
+                .toList());
+        double removalScale = removalScale(original, prices);
         List<CodeBlockEffort> rescaled = Lists.newArrayListWithCapacity(original.getCodeBlockEfforts().size());
         for (CodeBlockEffort cbe : original.getCodeBlockEfforts()) {
             Pair<String, String> key = blockKey(cbe.getFile(), cbe.getSignature());
             double factor = prices.share(cbe);
             double scaledLines = cbe.getScaledLines();
             int cappedStatements = cbe.getCappedStatements();
-            if (cbe.isOutsideUnits()) {
+            int effectiveLinesChanged = cbe.getEffectiveLinesChanged();
+            boolean removalOutsideUnits = BooleanUtils.and(new boolean[] { cbe.isOutsideUnits(), cbe.getOperation() == LlmScoringRequest.Operation.DELETE });
+            if (removalOutsideUnits) {
+                effectiveLinesChanged = prices.linesRemoved(cbe.getFile());
+                if (effectiveLinesChanged == 0) {
+                    continue;
+                }
+                factor *= removalScale;
+            } else if (cbe.isOutsideUnits()) {
                 scaledLines = linesPaid.get(cbe.getFile());
                 cappedStatements = (int) Math.round(scaledLines);
                 factor = scaledLines / cbe.getScaledLines();
@@ -203,11 +216,16 @@ public class VolumeScoreCalculator {
              * driver score as well
              */
             double categoryCoeff = perBlockCoeff.getOrDefault(key, 1.0);
+            /** the lines written outside the units share their key with the removal in the same file, whose discount is not theirs */
+            if (BooleanUtils.and(new boolean[] { cbe.isOutsideUnits(), BooleanUtils.negate(removalOutsideUnits) })) {
+                categoryCoeff = 1.0;
+            }
             double movedFactor = perBlockMovedFactor.getOrDefault(key, 1.0);
             double scaledDriverScore = cbe.getDriverScore() * factor * movedFactor;
             double scaledEffort = cbe.getEffort() * factor * movedFactor * categoryCoeff;
             /** applyAbuseSignals recomputes these from the rescaled totals, so they are reset rather than carried over */
             rescaled.add(cbe.toBuilder()
+                    .effectiveLinesChanged(effectiveLinesChanged)
                     .scaledLines(scaledLines)
                     .cappedStatements(cappedStatements)
                     .driverScore(scaledDriverScore)
@@ -248,6 +266,37 @@ public class VolumeScoreCalculator {
                 .codeBlockEfforts(codeBlockEfforts)
                 .fileEfforts(fileEfforts)
                 .build();
+    }
+    /**
+     * What is left of the deletion ceiling ({@link #deletionCeilingScale}) for the removals in files that changed outside
+     * their units in other ways too. The first pass clipped the files that only lost lines, which stay as they are; it
+     * could not clip these, since it knows only how many lines git deleted: counted there, a formatter pass or a thousand
+     * changed values would use up the ceiling with lines nobody removed.
+     */
+    private double removalScale(PreComputedScores original, LinePrices prices) {
+        double prod = 0.0;
+        double test = 0.0;
+        double outside = 0.0;
+        for (CodeBlockEffort cbe : original.getCodeBlockEfforts()) {
+            if (cbe.getOperation() == LlmScoringRequest.Operation.DELETE) {
+                double removed = cbe.getDriverScore() * prices.share(cbe);
+                if (cbe.isTest()) {
+                    test += removed;
+                } else {
+                    prod += removed;
+                }
+                if (cbe.isOutsideUnits()) {
+                    outside += removed;
+                }
+            }
+        }
+
+        double ceiling = args.getDeleteRewardMaxQuantileUnits() * deletionCeilingQuantile(prod, test, original.getMethodCapQuantileProd(), original.getMethodCapQuantileTest());
+        double left = Math.max(0.0, ceiling - (prod + test - outside));
+        if (BooleanUtils.and(new boolean[] { ceiling > 0.0, outside > left })) {
+            return left / outside;
+        }
+        return 1.0;
     }
     public CpdPreComputed calculateCpdPenalty(LlmScoringRequest request) {
         DuplicationInfo dup = request.getDuplication();
@@ -358,8 +407,8 @@ public class VolumeScoreCalculator {
      * discount, seeded from its added lines and as many deleted ones, since a changed value is one of each. The deleted
      * lines past those are a removal, of a whole unit as a rule, and no value anyone wrote. All of them together are
      * paid for at most {@code linesOutsideUnitsMax} lines, every file scaled alike; once the lines have their prices,
-     * {@link LinePrices#linesPaid} applies the limit again to what they cost. A file that only lost lines is
-     * priced by calculateDeletionOnlyFileEfforts instead.
+     * {@link LinePrices#linesPaid} applies the limit again to what they cost. The removed lines are billed by
+     * calculateRemovalsOutsideUnits, and a file that only lost lines by calculateDeletionOnlyFileEfforts.
      */
     private List<CodeBlockEffort> calculateOutsideUnitsEfforts(List<FileChange> fileChanges, Set<String> scoredCodeFiles, double modifyMult, double testMult) {
         List<FileChange> outside = CollectionUtils.emptyIfNull(fileChanges).stream()
@@ -388,6 +437,34 @@ public class VolumeScoreCalculator {
                     .isConfig(true)
                     .isOutsideUnits(true)
                     .build());
+        }
+        return toReturn;
+    }
+    /**
+     * The removal in each file calculateOutsideUnitsEfforts prices, at the rate calculateDeletionOnlyFileEfforts pays a
+     * file that only lost lines: without it, one value changed or line re-spaced beside a large removal took the whole
+     * deletion reward away. Every deleted line is billed here, since only the classification tells the removed ones from
+     * the old side of changed and moved lines; recompute keeps those, and drops the block of a file that lost none.
+     */
+    private List<CodeBlockEffort> calculateRemovalsOutsideUnits(LlmScoringRequest request, Set<String> scoredCodeFiles, double modifyMult, double testMult) {
+        List<CodeBlockEffort> toReturn = Lists.newArrayList();
+        for (FileChange fc : CollectionUtils.emptyIfNull(request.getFileChanges())) {
+            if (BooleanUtils.and(new boolean[] { args.getDeleteRewardWeight() > 0.0, fc.getLinesAdded() > 0,
+                    isRemovalRewarded(fc, scoredCodeFiles), FileKinds.of(fc.getPath()).filter(FileKind::isCodeOutsideUnits).isPresent() })) {
+                double driverScore = deletionDriverScore(fc, request.getMethodScalerProd(), request.getMethodScalerTest(), false);
+                double testWeight = fc.isTest() ? testMult : 1.0;
+                toReturn.add(CodeBlockEffort.builder()
+                        .file(fc.getPath())
+                        .name(fc.getPath())
+                        .operation(LlmScoringRequest.Operation.DELETE)
+                        .effectiveLinesChanged(fc.getLinesDeleted())
+                        .driverScore(driverScore)
+                        .cappedStatements((int) Math.round(driverScore))
+                        .effort(driverScore * modifyMult * testWeight * args.getDeleteRewardWeight())
+                        .isTest(fc.isTest())
+                        .isOutsideUnits(true)
+                        .build());
+            }
         }
         return toReturn;
     }
@@ -721,12 +798,14 @@ public class VolumeScoreCalculator {
         return (prodDriverEffort * methodCapQuantileProd + testDriverEffort * methodCapQuantileTest) / total;
     }
     private static boolean isDeletionOnly(FileChange fc, Set<String> scoredCodeFiles) {
+        return BooleanUtils.and(new boolean[] { fc.getLinesAdded() == 0, isRemovalRewarded(fc, scoredCodeFiles) });
+    }
+    private static boolean isRemovalRewarded(FileChange fc, Set<String> scoredCodeFiles) {
         return BooleanUtils.and(new boolean[] {
                 fc.getChangeType() == LlmScoringRequest.FileChangeType.MODIFIED,
                 fc.isLinesJustificationRequired(),
                 BooleanUtils.negate(fc.isConfig()),
                 BooleanUtils.negate(scoredCodeFiles.contains(fc.getPath())),
-                fc.getLinesAdded() == 0,
                 fc.getLinesDeleted() > 0 });
     }
     /**

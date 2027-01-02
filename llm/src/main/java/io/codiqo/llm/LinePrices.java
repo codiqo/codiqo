@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.Optional;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.tuple.ImmutablePair;
@@ -67,7 +68,7 @@ public final class LinePrices {
                  * every move twice.
                  */
                 double effectiveLines = entry.getPairsCollapsed() + entry.getPureAddDeleteLines() + entry.getMovedLines() * movedLineCoefficient / 2.0;
-                shares.put(file.getKey(), new Shares(effectiveLines / rawLines, pureDelete / (double) rawLines));
+                shares.put(file.getKey(), new Shares(effectiveLines / rawLines, pureDelete / (double) Math.max(1, deletedLines(entry))));
 
                 cosmetic += entry.getCosmeticLines();
                 pairs += entry.getPairsCollapsed();
@@ -130,6 +131,10 @@ public final class LinePrices {
 
         return Maps.transformEntries(written, (file, lines) -> lines * writtenScale + moved.get(file) * movedScale);
     }
+    /** the lines removed from the file for good, neither changed nor moved elsewhere */
+    public int linesRemoved(String file) {
+        return Optional.ofNullable(files.get(file)).map(entry -> CollectionUtils.size(entry.getPureDelete())).orElse(0);
+    }
     /** whether no file of the commit has a classified line, so every bill stays whole */
     public boolean isEmpty() {
         return shares.isEmpty();
@@ -152,13 +157,12 @@ public final class LinePrices {
     public static int written(FileChange file) {
         return file.getLinesAdded() + Math.min(file.getLinesAdded(), file.getLinesDeleted());
     }
-    /**
-     * The changed and the new lines. Removed ones are not counted: priced with the rest, a unit removed from the file
-     * raised what a value changed beside it earned. They make the file worth one line at least, so a removal beside a
-     * re-spaced line earns something, and a value changed beside both never lowers it.
-     */
+    /** the changed and the new lines; a removal is billed on its own, or it would raise what a value changed beside it earns */
     private static int writtenLines(FileDiffClassification entry) {
-        return Math.max(CollectionUtils.isEmpty(entry.getPureDelete()) ? 0 : 1, entry.getPairsCollapsed() + CollectionUtils.size(entry.getPureAdd()));
+        return entry.getPairsCollapsed() + CollectionUtils.size(entry.getPureAdd());
+    }
+    private static int deletedLines(FileDiffClassification entry) {
+        return CollectionUtils.size(entry.getCosmeticDeleted()) + entry.getPairsCollapsed() + CollectionUtils.size(entry.getPureDelete()) + CollectionUtils.size(entry.getMovedDeleted());
     }
     /** writes the number of lines of each kind into the classification, where the stored analysis reports them */
     private static void countLines(DiffClassification classification) {
