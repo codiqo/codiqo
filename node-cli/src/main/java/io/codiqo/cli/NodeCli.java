@@ -25,10 +25,12 @@ import io.codiqo.api.logging.LogFactory;
 import io.codiqo.client.model.ClientInfoModel;
 import io.codiqo.core.DefaultLanguageProcessors;
 import io.codiqo.core.logging.SlfLogFactory;
+import io.codiqo.submit.CodiqoAccess;
 import io.codiqo.submit.CodiqoServer;
 import io.codiqo.submit.CommitIndexRun;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.ProjectHalts;
+import io.codiqo.submit.auth.CodiqoCredentials;
 import io.codiqo.submit.outcome.AnalysedProject;
 import io.codiqo.submit.outcome.CommitOutcome;
 import io.codiqo.submit.outcome.CommitRun;
@@ -49,6 +51,8 @@ import lombok.experimental.UtilityClass;
 public class NodeCli {
     /** names a script of a package that its tests need run before them, such as one generating the configuration they import */
     public static final String PREPARE_SCRIPT = "codiqo.prepareScript";
+    private static final String ERR_NO_CREDENTIAL = "no codiqo.apiKey given and no browser login stored; "
+            + "pass codiqo.apiKey=env:CODIQO_API_KEY, or run the Codiqo Maven plugin's login goal once on this machine";
 
     public void main(String[] arguments) throws Exception {
         run(new File(StringUtils.EMPTY).getAbsoluteFile(), Arrays.asList(arguments), new SlfLogFactory());
@@ -71,7 +75,7 @@ public class NodeCli {
     private void indexCommits(Repository git, Arguments arguments, Log log) throws Exception {
         Path listed = Path.of(arguments.require("codiqo.missingAnalysesOutputFile"));
         Path metadata = Path.of(arguments.require("codiqo.indexMetadataFile"));
-        CodiqoAccess access = new CodiqoAccess(arguments);
+        CodiqoAccess access = access(arguments, log);
         RunArgs args = arguments.runArgs();
         AnalysedProject project = project(git);
 
@@ -80,7 +84,7 @@ public class NodeCli {
                 .args(args)
                 .projectCode(project.getCode())
                 .projectName(project.getName())
-                .server(Optional.of(access.server(args, project.getCode(), log)))
+                .server(Optional.of(access.server(args, project.getCode())))
                 .outputFile(listed)
                 .metadataFile(metadata)
                 .log(log)
@@ -90,11 +94,11 @@ public class NodeCli {
     private void submitCommitAnalysis(Repository git, Arguments arguments, Optional<String> prepare, LogFactory logFactory) throws Exception {
         String commit = arguments.require("codiqo.commitId");
         File output = new File(arguments.require("codiqo.outputDirectory")).getAbsoluteFile();
-        CodiqoAccess access = new CodiqoAccess(arguments);
+        CodiqoAccess access = access(arguments, logFactory.getLogger(CodiqoServer.class));
         RunArgs args = arguments.runArgs();
         args.setOutputDirectory(output);
         args.setReviewTraceDirectory(Optional.ofNullable(args.getReviewTraceDirectory()).orElse(output));
-        CodiqoServer server = access.server(args, project(git).getCode(), logFactory.getLogger(CodiqoServer.class));
+        CodiqoServer server = access.server(args, project(git).getCode());
 
         try (Fetch fetch = new Fetch(args)) {
             CommitRun run = commitRun(args, git, commit, server, new NodeCommitBuild(args, prepare, fetch, logFactory), logFactory);
@@ -110,10 +114,12 @@ public class NodeCli {
         String commit = JGit.resolveCommit(git, arguments.require("codiqo.commitId"));
         String reason = arguments.require("codiqo.haltReason");
         Optional<File> logFile = arguments.take("codiqo.haltLogFile").map(File::new).filter(File::isFile);
-        CodiqoAccess access = new CodiqoAccess(arguments);
+        /** a halt needs no key, so a run that lost its secret is halted too: read by access, a blank one would be refused */
+        arguments.written("codiqo.sourceHashKey");
+        CodiqoAccess access = access(arguments, log);
 
         String detail = logFile.isPresent() ? ProjectHalts.tailOf(logFile.get()) : StringUtils.EMPTY;
-        if (BooleanUtils.negate(access.halt(arguments.runArgs(), project(git).getCode(), commit, reason, detail, log))) {
+        if (BooleanUtils.negate(access.halt(arguments.runArgs(), project(git).getCode(), commit, reason, detail))) {
             throw new IOException("the server did not record the halt, see the error above");
         }
     }
@@ -133,6 +139,22 @@ public class NodeCli {
                 ReviewStarter.LOCAL,
                 LanguageStarter.LOCAL,
                 logFactory);
+    }
+    @VisibleForTesting
+    public CodiqoAccess access(Arguments arguments, Log log) {
+        String apiUrl = arguments.take("codiqo.apiUrl").orElse(RunArgs.DEFAULT_API_URL);
+        String authUrl = arguments.take("codiqo.authUrl").orElse(RunArgs.DEFAULT_AUTH_URL);
+        String resourceUrl = arguments.take("codiqo.resourceUrl").orElse(RunArgs.DEFAULT_RESOURCE_URL);
+        String apiKey = arguments.take("codiqo.apiKey").orElse(StringUtils.EMPTY);
+
+        return new CodiqoAccess(
+                apiUrl,
+                resourceUrl,
+                /** never the browser itself: a CI has nobody at its terminal */
+                () -> CodiqoCredentials.resolve(apiKey, authUrl, resourceUrl, false, log).orElseThrow(() -> new IOException(ERR_NO_CREDENTIAL)),
+                arguments.written("codiqo.sourceHidden"),
+                arguments.take("codiqo.sourceHashKey"),
+                log);
     }
     /**
      * The project a repository of Node packages is: the path of its remote, as {@code owner:name} or with every group of a

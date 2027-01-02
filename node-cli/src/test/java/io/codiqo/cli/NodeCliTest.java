@@ -111,7 +111,7 @@ class NodeCliTest {
     @ParameterizedTest
     @ValueSource(strings = { "codiqo.sourceHidden=ture", "codiqo.sourceHidden=", "codiqo.sourceHidden", "codiqo.sourceHashKey= ", "codiqo.apiUrl=", "codiqo.apiKey=" })
     void whatNobodyCanReadIsRefused(String argument) {
-        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> new CodiqoAccess(new Arguments(List.of(argument))));
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class, () -> NodeCli.access(new Arguments(List.of(argument)), new SlfLogFactory().getLogger(NodeCli.class)).server(new RunArgs(), "acme:shop"));
 
         assertTrue(err.getMessage().startsWith(StringUtils.substringBefore(argument, "=")), err.getMessage());
     }
@@ -133,6 +133,9 @@ class NodeCliTest {
             Files.writeString(log, StringUtils.repeat('x', 100_000) + " jest price.test.ts\n");
             run(repository, codiqo, "halt-project", halt.toArray(String[]::new));
             assertEquals("jest price.test.ts\n", codiqo.sent("POST /api/v1/projects/acme:shop/halt").get("detail").asString(), "one long line, such as a command with hundreds of files, still tells what ran last");
+
+            run(repository, codiqo, "halt-project", Stream.concat(halt.stream(), Stream.of("codiqo.sourceHidden=", "codiqo.sourceHashKey=")).toArray(String[]::new));
+            assertTrue(codiqo.sent("POST /api/v1/projects/acme:shop/halt").path("detail").asString(StringUtils.EMPTY).isEmpty(), "a CI that lost both variables may belong to a project that hides its source");
 
             codiqo.refuses("/halt");
             assertThrows(IOException.class, () -> run(repository, codiqo, "halt-project", halt.toArray(String[]::new)), "a halt nobody recorded lets the next run pay for the review again");

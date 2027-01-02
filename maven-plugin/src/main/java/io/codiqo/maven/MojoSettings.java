@@ -5,6 +5,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -12,6 +13,8 @@ import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
 import org.apache.maven.plugin.descriptor.Parameter;
+import org.apache.maven.project.MavenProject;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Maps;
@@ -19,6 +22,7 @@ import com.google.common.collect.Maps;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.Setting;
 import io.codiqo.api.Settings;
+import io.codiqo.submit.CodiqoAccess;
 import lombok.experimental.UtilityClass;
 
 /**
@@ -32,6 +36,8 @@ import lombok.experimental.UtilityClass;
 public class MojoSettings {
     private static final String EXPRESSION_START = "${";
     private static final String EXPRESSION_END = "}";
+    private static final String SOURCE_HIDDEN = "codiqo.sourceHidden";
+    private static final String SOURCE_HIDDEN_EXPRESSION = EXPRESSION_START + SOURCE_HIDDEN + EXPRESSION_END;
 
     public RunArgs runArgs(Object mojo, MojoExecution execution) throws MojoExecutionException {
         return runArgs(mojo, execution, _ -> {
@@ -52,6 +58,23 @@ public class MojoSettings {
             throw new MojoExecutionException(err.getMessage(), err);
         }
         return toReturn;
+    }
+    /**
+     * {@code codiqo.sourceHidden} as it was written, for {@link CodiqoAccess} to read. Maven injects null both for a switch
+     * nobody gave and for one whose expression names nothing, such as a {@code ${env.HIDE_SOURCE}} the CI did not set, in
+     * the plugin's {@code <configuration>} or behind the POM's own {@code codiqo.sourceHidden} property. Taken for not given,
+     * the second would send the source of a project that means to hide it, so its expression is returned, which says neither
+     * true nor false. An empty element cannot be told apart: Maven replaces it with the parameter's own expression.
+     */
+    public Optional<String> sourceHidden(String injected, MojoExecution execution, MavenProject project) {
+        if (Objects.nonNull(injected)) {
+            return Optional.of(injected);
+        }
+        return Optional.ofNullable(execution.getConfiguration())
+                .map(configuration -> configuration.getChild("sourceHidden"))
+                .map(Xpp3Dom::getValue)
+                .filter(written -> BooleanUtils.negate(SOURCE_HIDDEN_EXPRESSION.equals(written)))
+                .or(() -> Optional.ofNullable(project.getProperties().getProperty(SOURCE_HIDDEN)));
     }
     /** each setting a parameter of the goal was given, as text under the setting's name */
     @VisibleForTesting

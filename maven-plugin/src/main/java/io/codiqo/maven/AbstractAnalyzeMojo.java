@@ -7,12 +7,12 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 
 import javax.inject.Inject;
 
 import org.apache.commons.collections4.ListUtils;
-import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.maven.execution.MavenSession;
@@ -40,8 +40,9 @@ import com.google.common.collect.Maps;
 import io.codiqo.api.BuildTool;
 import io.codiqo.api.RunArgs;
 import io.codiqo.client.model.ClientInfoModel;
-import io.codiqo.submit.SourceHiding;
-import io.codiqo.util.Env;
+import io.codiqo.maven.auth.MavenCredentials;
+import io.codiqo.maven.logging.MavenMessageReporter;
+import io.codiqo.submit.CodiqoAccess;
 import io.codiqo.util.JGit;
 
 public abstract class AbstractAnalyzeMojo extends AbstractMojo {
@@ -175,14 +176,11 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
      * the dashboard shows the numbers without the files, methods and texts behind them.
      */
     @Parameter(property = "codiqo.sourceHidden")
-    private Boolean sourceHidden;
+    private String sourceHidden;
 
     /** the hidden-source mode's HMAC key, the same for every run of the project; pass it from a CI secret */
     @Parameter(property = "codiqo.sourceHashKey")
     private String sourceHashKey;
-
-    /** resolved first in {@link #doPrepare}, before an exclusion, a review or a submission could be sent */
-    private SourceHiding hiding = SourceHiding.NONE;
 
     /**
      * Local mode, the one review switch: agents review and assess the commit next to the analysis, judge its static
@@ -334,7 +332,6 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
         }
     }
     protected void doPrepare(RunArgs args) throws Exception {
-        hiding = SourceHiding.of(BooleanUtils.isTrue(sourceHidden), Env.resolve(sourceHashKey));
         if (StringUtils.isEmpty(args.getDefaultBranch())) {
             JGit.detectDefaultBranch(args.getGit()).ifPresent(args::setDefaultBranch);
         }
@@ -351,8 +348,15 @@ public abstract class AbstractAnalyzeMojo extends AbstractMojo {
         toReturn.setName("codiqo-maven-plugin");
         return toReturn;
     }
-    protected SourceHiding sourceHiding() {
-        return hiding;
+    /** each goal declares where Codiqo is and its login itself, and the switch and the key that hide its source are here */
+    protected CodiqoAccess access(String apiUrl, String apiKey, String authUrl, String resourceUrl) {
+        return new CodiqoAccess(
+                apiUrl,
+                resourceUrl,
+                () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
+                MojoSettings.sourceHidden(sourceHidden, mojoExecution, project),
+                Optional.ofNullable(sourceHashKey),
+                new MavenMessageReporter(getLog()));
     }
     /** Aether normalises a null version to the empty string, so a missing entry resolves to nothing with no signal why */
     public static String requiredVersion(Properties versions, String key) {

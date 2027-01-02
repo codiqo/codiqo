@@ -2,8 +2,8 @@ package io.codiqo.maven;
 
 import java.io.File;
 import java.time.Duration;
+import java.util.Optional;
 
-import org.apache.commons.lang3.BooleanUtils;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -11,6 +11,7 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
+import org.apache.maven.project.MavenProject;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
@@ -20,15 +21,11 @@ import tools.jackson.dataformat.yaml.YAMLFactory;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import io.codiqo.api.RunArgs;
-import io.codiqo.client.ApiException;
 import io.codiqo.client.model.AnalysisAcceptedModel;
 import io.codiqo.client.model.AnalysisSubmissionModel;
 import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenMessageReporter;
-import io.codiqo.submit.AnalysisSubmitter;
-import io.codiqo.submit.SourceHiding;
-import io.codiqo.util.Env;
-import io.codiqo.submit.auth.CodiqoCredential;
+import io.codiqo.submit.CodiqoAccess;
 
 @Mojo(name = "submit-analysis-file",
         requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME,
@@ -42,6 +39,10 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
      * fail an upload the server is still storing.
      */
     private static final Duration UPLOAD_READ_TIMEOUT = Duration.ofMinutes(5);
+
+    /** Maven's own stand-in when the goal runs outside a project */
+    @Parameter(defaultValue = "${project}", readonly = true, required = true)
+    private MavenProject project;
 
     @Parameter(property = "codiqo.apiUrl", defaultValue = RunArgs.DEFAULT_API_URL)
     private String apiUrl;
@@ -71,7 +72,7 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
 
     /** a file written by submit-commit-analysis holds the plain submission; hidden-source mode hides it as it is sent */
     @Parameter(property = "codiqo.sourceHidden")
-    private Boolean sourceHidden;
+    private String sourceHidden;
 
     @Parameter(property = "codiqo.sourceHashKey")
     private String sourceHashKey;
@@ -80,8 +81,7 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
     public void execute() throws MojoExecutionException, MojoFailureException {
         RunArgs args = MojoSettings.runArgs(this, mojoExecution, defaults -> defaults.setReadTimeout(UPLOAD_READ_TIMEOUT));
 
-        CodiqoCredential credential = MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog());
-
+        /** read before the login, which may open a browser, so a goal that cannot send the file asks nobody to approve one */
         AnalysisSubmissionModel submission;
         try {
             submission = yamlMapper().readValue(inputFile, AnalysisSubmissionModel.class);
@@ -91,17 +91,19 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
         getLog().info("read submission from " + inputFile.getAbsolutePath());
 
         try {
-            AnalysisAcceptedModel response = AnalysisSubmitter.submit(
+            AnalysisAcceptedModel response = new CodiqoAccess(
                     apiUrl,
-                    credential,
-                    args.getConnectTimeout().toSeconds(),
-                    args.getReadTimeout().toSeconds(),
-                    submission,
-                    SourceHiding.of(BooleanUtils.isTrue(sourceHidden), Env.resolve(sourceHashKey)),
-                    new MavenMessageReporter(getLog()));
+                    resourceUrl,
+                    () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, project),
+                    Optional.ofNullable(sourceHashKey),
+                    new MavenMessageReporter(getLog())).server(args, submission.getProject().getCode())
+                            .submit(submission, Optional.empty());
             getLog().info(String.format("accepted analysis id: %s status: %s", response.getAnalysisId(), response.getStatus()));
-        } catch (ApiException err) {
-            throw new MojoExecutionException(err);
+        } catch (MojoExecutionException err) {
+            throw err;
+        } catch (Exception err) {
+            throw new MojoExecutionException(err.getMessage(), err);
         }
     }
     /** reads a submission {@code submit-commit-analysis} wrote, whose size is often several times the YAML parser's default 3 MB limit */

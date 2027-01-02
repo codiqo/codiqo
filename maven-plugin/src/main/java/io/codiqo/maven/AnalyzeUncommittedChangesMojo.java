@@ -18,13 +18,10 @@ import io.codiqo.api.LanguageProcessors;
 import io.codiqo.api.RunArgs;
 import io.codiqo.api.logging.LogFactory;
 import io.codiqo.core.DefaultLanguageProcessors;
-import io.codiqo.maven.auth.MavenCredentials;
 import io.codiqo.maven.logging.MavenLogFactory;
-import io.codiqo.maven.logging.MavenMessageReporter;
 import io.codiqo.maven.populator.MavenModuleDependencies;
 import io.codiqo.maven.populator.SubmissionSummaryPrinter;
 import io.codiqo.submit.CodiqoServer;
-import io.codiqo.submit.HttpCodiqoServer;
 import io.codiqo.submit.OutputSerializer;
 import io.codiqo.submit.outcome.AnalysedProject;
 import io.codiqo.submit.outcome.LanguageStarter;
@@ -102,15 +99,7 @@ public class AnalyzeUncommittedChangesMojo extends AbstractAnalyzeMojo {
             args.setJavaHome(null);
         }
 
-        server = new HttpCodiqoServer(
-                apiUrl,
-                resourceUrl,
-                () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                args.getConnectTimeout().toSeconds(),
-                args.getReadTimeout().toSeconds(),
-                project.getGroupId() + ":" + project.getArtifactId(),
-                sourceHiding(),
-                new MavenMessageReporter(getLog()));
+        server = access(apiUrl, apiKey, authUrl, resourceUrl).server(args, project.getGroupId() + ":" + project.getArtifactId());
     }
     @Override
     protected void doExecute(RunArgs args) throws Exception {
