@@ -10,9 +10,11 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.maven.execution.DefaultMavenExecutionRequest;
 import org.apache.maven.execution.MavenSession;
+import org.apache.maven.model.Plugin;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
@@ -41,6 +43,7 @@ class SourceHiddenParameterTest {
             EXPRESSION + ", yes, none, yes",
             EXPRESSION + ", ture, none, ture",
             EXPRESSION + ", '', none, ''",
+            EXPRESSION + ", ${env.CODIQO_NOBODY_SETS}, none, ${env.CODIQO_NOBODY_SETS}",
             EXPRESSION + ", none, true, true",
             EXPRESSION + ", none, ${env.CODIQO_NOBODY_SETS}, ${env.CODIQO_NOBODY_SETS}",
             "true, none, none, true",
@@ -54,11 +57,7 @@ class SourceHiddenParameterTest {
         MojoDescriptor goal = new MojoDescriptor();
         goal.setPluginDescriptor(new PluginDescriptor());
         MojoExecution execution = new MojoExecution(goal);
-        Xpp3Dom written = new Xpp3Dom("configuration");
-        Xpp3Dom parameter = new Xpp3Dom("sourceHidden");
-        parameter.setValue(configuration);
-        written.addChild(parameter);
-        execution.setConfiguration(written);
+        execution.setConfiguration(configuration(configuration));
 
         MavenSession session = new MavenSession(null, (RepositorySystemSession) null, request, null);
         session.setCurrentProject(project);
@@ -68,7 +67,25 @@ class SourceHiddenParameterTest {
         new BasicComponentConfigurator().configureComponent(mojo, injected, new PluginParameterExpressionEvaluator(session, execution), null);
 
         String value = (String) FieldUtils.readField(mojo, "sourceHidden", true);
-        assertEquals(Optional.ofNullable(expected), MojoSettings.sourceHidden(value, execution, project));
+        assertEquals(Optional.ofNullable(expected), MojoSettings.sourceHidden(value, execution, session));
+    }
+    /** Maven hands the goal the parameter's own expression for an element left empty, so only the POM still tells */
+    @Test
+    void anElementLeftEmptyIsNoSwitchNobodyGave() {
+        Plugin plugin = new Plugin();
+        plugin.setGroupId("io.codiqo");
+        plugin.setArtifactId("codiqo-maven-plugin");
+        plugin.setConfiguration(configuration(StringUtils.EMPTY));
+        MavenProject project = new MavenProject();
+        project.getBuild().addPlugin(plugin);
+        MojoExecution execution = new MojoExecution(plugin, "halt-project", "default-cli");
+        execution.setConfiguration(configuration(EXPRESSION));
+        MavenSession session = new MavenSession(null, (RepositorySystemSession) null, new DefaultMavenExecutionRequest(), null);
+        session.setCurrentProject(project);
+
+        assertEquals(Optional.of(StringUtils.EMPTY), MojoSettings.sourceHidden(null, execution, session));
+        plugin.setConfiguration(null);
+        assertEquals(Optional.empty(), MojoSettings.sourceHidden(null, execution, session));
     }
     /** every goal that sends something takes the switch as text, or Maven would decide what a misspelt one means */
     @Test
@@ -82,5 +99,12 @@ class SourceHiddenParameterTest {
             assertFalse(switches.isEmpty());
             switches.forEach(parameter -> assertEquals(String.class.getName(), parameter.getType()));
         }
+    }
+    private static Xpp3Dom configuration(String sourceHidden) {
+        Xpp3Dom toReturn = new Xpp3Dom("configuration");
+        Xpp3Dom parameter = new Xpp3Dom("sourceHidden");
+        parameter.setValue(sourceHidden);
+        toReturn.addChild(parameter);
+        return toReturn;
     }
 }

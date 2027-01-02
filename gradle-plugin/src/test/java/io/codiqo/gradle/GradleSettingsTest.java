@@ -11,6 +11,7 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -107,15 +108,31 @@ class GradleSettingsTest {
 
         assertTrue(Strings.CS.contains(err.getMessage(), "codiqo.review=ture"), err.getMessage());
     }
+    /** Groovy assigns what System.getenv answers as it is, and a boolean property alone would take null and a blank for false */
+    @Test
+    void aSwitchTheBlockReadsFromALostVariableIsRefusedOnceItIsAsked() {
+        CodiqoExtension ext = new CodiqoExtension();
+        assertFalse(ext.isSourceHidden());
+        for (Object written : Arrays.asList(null, StringUtils.EMPTY, "ture")) {
+            ext.setSourceHidden(written);
+
+            assertThrows(GradleException.class, ext::isSourceHidden);
+            assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", "true")::get, "codiqo.sourceHidden", ext::isSourceHidden), "a -P property wins");
+        }
+        ext.setSourceHidden("yes");
+        assertTrue(ext.isSourceHidden());
+        ext.setSourceHidden(true);
+        assertTrue(ext.isSourceHidden());
+    }
     /** read as Boolean.parseBoolean reads it, -Pcodiqo.sourceHidden=ture would send the run's source code */
     @Test
     void aSwitchOfThePluginsOwnIsReadAsStrictlyAsASetting() {
-        GradleException err = assertThrows(GradleException.class, () -> GradleSettings.flag(Map.of("codiqo.sourceHidden", "ture")::get, "codiqo.sourceHidden", false));
+        GradleException err = assertThrows(GradleException.class, () -> GradleSettings.flag(Map.of("codiqo.sourceHidden", "ture")::get, "codiqo.sourceHidden", () -> false));
 
         assertTrue(Strings.CS.contains(err.getMessage(), "codiqo.sourceHidden=ture"), err.getMessage());
-        assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", "yes ")::get, "codiqo.sourceHidden", false));
-        assertTrue(GradleSettings.flag(_ -> null, "codiqo.sourceHidden", true), "an unset switch keeps the extension's value");
-        assertTrue(GradleSettings.flag(Map.of("codiqo.ignoreTestFailures", StringUtils.EMPTY)::get, "codiqo.ignoreTestFailures", true), "and so does a blank one");
+        assertTrue(GradleSettings.flag(Map.of("codiqo.sourceHidden", "yes ")::get, "codiqo.sourceHidden", () -> false));
+        assertTrue(GradleSettings.flag(_ -> null, "codiqo.sourceHidden", () -> true), "an unset switch keeps the extension's value");
+        assertTrue(GradleSettings.flag(Map.of("codiqo.ignoreTestFailures", StringUtils.EMPTY)::get, "codiqo.ignoreTestFailures", () -> true), "and so does a blank one");
     }
     /** an unset CI variable passes a blank property, which must neither hide the block's value nor clear the default */
     @Test
@@ -146,7 +163,7 @@ class GradleSettingsTest {
                 GradleException err = assertThrows(GradleException.class, () -> GradleSettings.text(Map.of(name, blank)::get, name, "fallback"));
                 assertTrue(Strings.CS.startsWith(err.getMessage(), name + " is blank"), err.getMessage());
             }
-            assertThrows(GradleException.class, () -> GradleSettings.flag(Map.of("codiqo.sourceHidden", blank)::get, "codiqo.sourceHidden", true));
+            assertThrows(GradleException.class, () -> GradleSettings.flag(Map.of("codiqo.sourceHidden", blank)::get, "codiqo.sourceHidden", () -> true));
         }
         assertNull(GradleSettings.text(_ -> null, "codiqo.commitId", null), "a run that names no commit analyses HEAD");
     }

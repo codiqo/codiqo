@@ -54,7 +54,7 @@ public class CodiqoIndexCommitsTask extends DefaultTask {
     }
     /** the switch and the key as the analysis reads them ({@link GradleModelCollector}): only a hidden run needs the key */
     private CodiqoAccess access(Project root, CodiqoExtension ext, CodiqoCredential credential, Log log) {
-        boolean hidden = GradleSettings.flag(root, "codiqo.sourceHidden", ext.isSourceHidden());
+        boolean hidden = GradleSettings.flag(root, "codiqo.sourceHidden", ext::isSourceHidden);
         return new CodiqoAccess(
                 GradleSettings.text(getProject(), "codiqo.apiUrl", ext.getApiUrl()),
                 GradleSettings.text(getProject(), "codiqo.resourceUrl", ext.getResourceUrl()),

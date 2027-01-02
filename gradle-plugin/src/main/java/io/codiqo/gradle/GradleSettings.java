@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -87,16 +88,16 @@ public class GradleSettings {
      * A switch of the plugin's own, read as strictly as a setting: read as {@link Boolean#parseBoolean} reads it,
      * {@code -Pcodiqo.sourceHidden=yes} would be false and the run would send its source code.
      */
-    public boolean flag(Project project, String name, boolean fallback) {
+    public boolean flag(Project project, String name, BooleanSupplier fallback) {
         return flag(project::findProperty, name, fallback);
     }
     @VisibleForTesting
-    public boolean flag(Function<String, Object> properties, String name, boolean fallback) {
+    public boolean flag(Function<String, Object> properties, String name, BooleanSupplier fallback) {
         return given(properties, name)
                 .map(StringUtils::trim)
                 .map(text -> Optional.ofNullable(BooleanUtils.toBooleanObject(text))
                         .orElseThrow(() -> new GradleException(String.format("%s=%s is not true or false", name, text))))
-                .orElse(fallback);
+                .orElseGet(fallback::getAsBoolean);
     }
     /**
      * A text property of the plugin's own (the login, the hash key, the index's files), else the extension's value. A blank

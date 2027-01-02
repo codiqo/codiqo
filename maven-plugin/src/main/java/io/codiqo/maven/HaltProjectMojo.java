@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -32,6 +33,9 @@ import io.codiqo.util.JGit;
         aggregator = true,
         requiresProject = true)
 public class HaltProjectMojo extends AbstractMojo {
+    @Parameter(defaultValue = "${session}", readonly = true, required = true)
+    private MavenSession mavenSession;
+
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
@@ -80,7 +84,7 @@ public class HaltProjectMojo extends AbstractMojo {
                     apiUrl,
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, project),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession),
                     Optional.empty(),
                     new MavenMessageReporter(getLog())).halt(
                             args,

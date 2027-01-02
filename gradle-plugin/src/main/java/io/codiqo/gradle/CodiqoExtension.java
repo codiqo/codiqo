@@ -1,6 +1,13 @@
 package io.codiqo.gradle;
 
+import java.util.Optional;
+
+import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.gradle.api.GradleException;
+
 import io.codiqo.api.RunArgs;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -43,7 +50,9 @@ public class CodiqoExtension {
      * Hidden-source mode, as on Maven: nothing sent to Codiqo carries source code, and identifiers are hashed with
      * {@code sourceHashKey} ({@code env:VAR} reads it from the environment), the same key for every run of the project.
      */
-    private boolean sourceHidden;
+    @Getter(AccessLevel.NONE)
+    private Object sourceHidden = false;
+
     private String sourceHashKey;
 
     /**
@@ -93,4 +102,24 @@ public class CodiqoExtension {
     /** 1 or more turns the check off for a project whose tests need what CI lacks */
     private String testFailureHoldShare;
     private String testFailureHoldMinTests;
+
+    /**
+     * Refused only once a Codiqo task asks: a developer's build without the variable the block reads the switch from sends
+     * nothing and must not fail over it.
+     */
+    public boolean isSourceHidden() {
+        return Optional.ofNullable(sourceHidden)
+                .map(written -> BooleanUtils.toBooleanObject(StringUtils.strip(String.valueOf(written))))
+                .orElseThrow(() -> new GradleException(String.format("codiqo { sourceHidden } is '%s', not true or false", sourceHidden)));
+    }
+    public void setSourceHidden(boolean hidden) {
+        sourceHidden = hidden;
+    }
+    /**
+     * What a Groovy script assigns that is no boolean, such as {@code System.getenv('HIDE_SOURCE')}. With the setter above
+     * alone, Groovy casts a missing or blank variable to false, and the run sends the source of a project that hides it.
+     */
+    public void setSourceHidden(Object written) {
+        sourceHidden = written;
+    }
 }

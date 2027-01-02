@@ -4,6 +4,7 @@ import java.io.File;
 import java.time.Duration;
 import java.util.Optional;
 
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -11,7 +12,6 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
-import org.apache.maven.project.MavenProject;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
@@ -40,9 +40,8 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
      */
     private static final Duration UPLOAD_READ_TIMEOUT = Duration.ofMinutes(5);
 
-    /** Maven's own stand-in when the goal runs outside a project */
-    @Parameter(defaultValue = "${project}", readonly = true, required = true)
-    private MavenProject project;
+    @Parameter(defaultValue = "${session}", readonly = true, required = true)
+    private MavenSession mavenSession;
 
     @Parameter(property = "codiqo.apiUrl", defaultValue = RunArgs.DEFAULT_API_URL)
     private String apiUrl;
@@ -95,7 +94,7 @@ public class SubmitAnalysisFileMojo extends AbstractMojo {
                     apiUrl,
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, project),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession),
                     Optional.ofNullable(sourceHashKey),
                     new MavenMessageReporter(getLog())).server(args, submission.getProject().getCode())
                             .submit(submission, Optional.empty());

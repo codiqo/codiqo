@@ -2074,8 +2074,9 @@ it. `CodiqoAccess` makes that server for every Maven goal, Gradle task and Node 
 and is the one reader of the switch: a text that is neither true nor false, a blank one included, is refused before
 anything is sent or paid for. Hand it the text as it was written and never declare the switch as a `Boolean` parameter:
 Maven reads `yes`, a misspelt word and a blank as false, and such a run sent plain source. Maven also injects null for an
-expression that names nothing (`${env.HIDE_SOURCE}` unset), which `MojoSettings.sourceHidden` tells apart from a switch
-nobody gave. Maven makes the server in the goals' `doPrepare`; Gradle resolves the key in `GradleModelCollector`.
+expression that names nothing (`${env.HIDE_SOURCE}` unset) and for an element left empty, which
+`MojoSettings.sourceHidden` tells apart from a switch nobody gave, and Groovy casts null and a blank to false for a
+`boolean` property, so `CodiqoExtension` keeps what the block wrote and refuses it once a Codiqo task asks. Maven makes the server in the goals' `doPrepare`; Gradle resolves the key in `GradleModelCollector`.
 `CodiqoAccess.halt`, for a run that died without halting its project, needs only the switch and takes one it cannot read
 for a hidden project's, so the halt is always recorded and at worst lacks its log.
 

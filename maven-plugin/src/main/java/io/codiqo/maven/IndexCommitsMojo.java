@@ -140,7 +140,7 @@ public class IndexCommitsMojo extends AbstractMojo {
                     apiUrl,
                     resourceUrl,
                     () -> MavenCredentials.resolve(apiKey, authUrl, resourceUrl, getLog()),
-                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, project),
+                    MojoSettings.sourceHidden(sourceHidden, mojoExecution, mavenSession),
                     Optional.ofNullable(sourceHashKey),
                     log).server(args, projectCode);
             server.login();
