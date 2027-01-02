@@ -170,7 +170,7 @@ public class BuildFailures {
             }
 
             return Optional.of(new BuildFailure(
-                    StringUtils.abbreviate(Joiner.on(StringUtils.LF).join(details), DETAIL_LIMIT),
+                    BuildFailureClassifier.detail(Joiner.on(StringUtils.LF).join(details), DETAIL_LIMIT),
                     category,
                     classified.stream().map(BuildFailureClassifier::compilerCrash).flatMap(Optional::stream).findFirst()));
         }

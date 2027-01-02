@@ -1138,7 +1138,24 @@ class TypeScriptLanguageSpecTest {
         endProcess();
         assertEquals(chosen, chosenTokens(save), "the units chosen for copy-paste detection");
         endProcess();
+        assertThrows(IOException.class, () -> navigation.callers("save.ts", 1, "save"), "an agent's lookup runs beside the build, which may have rewritten the sources");
+        assertEquals(2, units("save.ts", Files.readString(save)).size());
         assertEquals(List.of("use.ts:2"), places(navigation.callers("save.ts", 1, "save")), "the open program");
+    }
+    /** a process that could not be given what the last one held must not answer without it */
+    @Test
+    void aRestartThatFailsIsTriedAgain() throws Exception {
+        Path save = write("save.ts", "export function save() { return 1 }\n");
+        CodeNavigation navigation = navigation("save.ts");
+        tokens(save, 0);
+        endProcess();
+        String source = Files.readString(save);
+        Files.delete(save);
+
+        assertThrows(IOException.class, () -> sidecar.ask("units", Map.of("files", List.of())));
+        write("save.ts", source);
+        assertEquals(Set.of("save"), units("save.ts", source).keySet());
+        assertEquals(List.of(), places(navigation.callers("save.ts", 1, "save")));
     }
     /** a question the process ends on fails, and the next one is answered */
     @Test

@@ -1845,7 +1845,8 @@ JDK's `HttpServer` with virtual threads, and clients stay on `java.net.http` or 
   writes them). The server keeps it 90 days and shows it only to those who may act on the commit.
 - **A failed build's reason and detail are scrubbed by the same rules** where they are sent (`AnalysisSubmitter`, for the
   submission's `buildFailure` and for an exclusion), as a halt's are: a plugin that cannot reach a registry prints its URL
-  with the password. Compile errors are sent as they are, since they quote the source and the server compares them.
+  with the password. Whatever shortens such a text does it through `BuildFailureClassifier.detail`, which scrubs it first,
+  since a password cut in half matches no secret. Compile errors are sent as they are, since they quote the source and the server compares them.
 - **The build's secrets reach neither the agents' environment nor the model**, by the same rules (`SecretRedaction`):
   `OpenCodeServer.closeEnvironment` starts OpenCode without the variables that hold or contain one, and `LlmRelay`
   takes their values out of every chat completion, and those of the same files, since reviewers print

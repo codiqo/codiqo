@@ -41,6 +41,7 @@ import io.codiqo.maven.populator.MavenModuleDependencies;
 import io.codiqo.maven.populator.SubmissionSummaryPrinter;
 import io.codiqo.submit.ModuleDependencies;
 import io.codiqo.submit.SubmissionContext;
+import io.codiqo.submit.outcome.BuildFailureClassifier;
 import io.codiqo.submit.outcome.BuildVerdict;
 import io.codiqo.submit.outcome.CommitBuild;
 import io.codiqo.util.JGit;
@@ -413,7 +414,7 @@ public final class MavenCommitBuild implements CommitBuild {
     private static String attemptEntry(String label, BuildVerdict.Failed skipped) {
         String toReturn = label + ": " + skipped.getReason();
         if (StringUtils.isNotBlank(skipped.getDetail())) {
-            toReturn += CharUtils.LF + StringUtils.abbreviate(skipped.getDetail(), ATTEMPT_DETAIL_LIMIT);
+            toReturn += CharUtils.LF + BuildFailureClassifier.detail(skipped.getDetail(), ATTEMPT_DETAIL_LIMIT);
         }
         return toReturn;
     }

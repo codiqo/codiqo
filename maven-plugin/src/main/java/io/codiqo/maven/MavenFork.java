@@ -38,8 +38,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
-import org.apache.commons.io.IOUtils;
-import org.apache.commons.io.input.BoundedReader;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.CharUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -700,9 +698,8 @@ public final class MavenFork implements AutoCloseable {
     private Optional<String> readBuildFailureReport(RunArgs args) {
         File reportFile = buildFailureReportFile;
         if (Objects.nonNull(reportFile) && reportFile.isFile() && reportFile.length() > 0L) {
-            try (BoundedReader reader = new BoundedReader(Files.newBufferedReader(reportFile.toPath()), args.getBuildErrorCaptureLimit())) {
-                String content = IOUtils.toString(reader);
-                return StringUtils.isNotEmpty(content) ? Optional.of(content) : Optional.empty();
+            try {
+                return Optional.of(BuildFailureClassifier.detail(Files.readString(reportFile.toPath()), args.getBuildErrorCaptureLimit()));
             } catch (IOException err) {
                 log.debug("failed to read build-failure report " + reportFile, err);
             }
@@ -1067,7 +1064,7 @@ public final class MavenFork implements AutoCloseable {
             return errorProneWarningLines;
         }
         public Optional<String> capturedDetail() {
-            return capturedLines.isEmpty() ? Optional.empty() : Optional.of(StringUtils.abbreviate(Joiner.on(CharUtils.LF).join(capturedLines), captureLimit));
+            return capturedLines.isEmpty() ? Optional.empty() : Optional.of(BuildFailureClassifier.detail(Joiner.on(CharUtils.LF).join(capturedLines), captureLimit));
         }
     }
 }
